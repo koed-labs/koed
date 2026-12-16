@@ -292,5 +292,8 @@ export * from "./history-management.js";
 export { performanceChoiceSchema } from "./performance-schema.js";
 export { createPerformanceManagement } from "./performance-management.js";
 
-export type { GrokBuildReport } from "./grok-build-product.js";
+export {
+  resolveGrokBuildExecutable,
+  type GrokBuildReport
+} from "./grok-build-product.js";
 export { readGrokBuildRegistration } from "./grok-build-integration.js";

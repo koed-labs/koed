@@ -1,4 +1,6 @@
 import {
+  existsSync,
+  readFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -8,6 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
+import { inspectHistoricalIngestion } from "./status.js";
+import {
+  confirmPendingHistory,
+  readAiClientConnections
+} from "@koed-labs/shared/ai-client-connections";
 import { manageGrokBuild } from "./grok-build-product.js";
 import { readGrokBuildRegistration } from "./grok-build-integration.js";
 
@@ -150,12 +157,35 @@ it("allows Connect while Historical Import is disabled", async () => {
   });
 });
 
+it.each([true, false])(
+  "waits for the shared history choice during onboarding (%s)",
+  async (allow) => {
+    const { run, home } = fixture({ KOED_ONBOARDING_DEFER_HISTORY: "1" });
+    const setup = await run("setup", ["cli", "desktop"]);
+    expect(
+      setup.installations.every((e) => e.historyPending && !e.historyEnabled)
+    ).toBe(true);
+    await run("disableHistory", ["cli"]);
+    confirmPendingHistory(home, allow);
+    const repaired = await run("repair");
+    expect(repaired.installations.map((e) => e.historyEnabled)).toEqual([
+      false,
+      allow
+    ]);
+    expect(repaired.installations.some((e) => e.historyPending)).toBe(false);
+  }
+);
 it("changes history on an existing connection without reinstalling or exposing its consent ID", async () => {
   const { run, home } = fixture();
   expect((await run("enableHistory", ["desktop"])).ok).toBe(false);
   const setup = await run("setup", ["cli", "desktop"]);
   const original = readGrokBuildRegistration(home, "desktop");
-  expect(setup.installations.every((row) => !row.historyEnabled)).toBe(true);
+  expect(setup.installations.every((row) => row.historyEnabled)).toBe(true);
+  await run("disableHistory", ["cli"]);
+  await run("disableHistory", ["desktop"]);
+  expect(
+    (await run("repair")).installations.every((e) => !e.historyEnabled)
+  ).toBe(true);
   expect((await run("enableHistory", ["cli", "desktop"])).ok).toBe(false);
   const enabled = await run("enableHistory", ["desktop"]);
   expect(enabled.ok).toBe(true);
@@ -171,4 +201,32 @@ it("changes history on an existing connection without reinstalling or exposing i
     (await run("disableHistory", ["desktop"])).installations[1]?.historyEnabled
   ).toBe(false);
   expect(readGrokBuildRegistration(home, "desktop")).toEqual(original);
+});
+
+it("only shows import progress for the current installation and history grant", async () => {
+  const { run, home } = fixture();
+  await run("setup", ["cli", "desktop"]);
+  const cli = readAiClientConnections(home)?.clients["grok-build"]?.cli;
+  expect(cli?.historyId).toBeTruthy();
+  for (const installation of ["cli", "desktop"]) {
+    writeFileSync(
+      path.join(
+        home,
+        "state",
+        "grok-build-" + installation + "-historical-ingestion.json"
+      ),
+      JSON.stringify({ selectionScope: cli?.historyId })
+    );
+  }
+  const status = () =>
+    inspectHistoricalIngestion(
+      { koedHome: home },
+      { existsSync, readFileSync, now: () => new Date() }
+    );
+  expect(status()["grok-build-cli"]).toBeDefined();
+  expect(status()["grok-build-desktop"]).toBeUndefined();
+  await run("disableHistory", ["cli"]);
+  expect(status()["grok-build-cli"]).toBeUndefined();
+  await run("enableHistory", ["cli"]);
+  expect(status()["grok-build-cli"]).toBeUndefined();
 });

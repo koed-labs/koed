@@ -58,6 +58,7 @@ export const isAntigravityConnectionId = (
 // One local product revision serializes setup and removal. The installations
 // keep independent live boundaries. Do not put these in the remote harness list.
 const grokBuildGrant = z.strictObject({
+  historyPending: z.literal(true).optional(),
   historyId: z.uuid().optional(),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   revision: z.number().int().positive(),
@@ -409,7 +410,10 @@ export const grantAiClientConnection = (
 
 /** The confirmed range applies to all connected clients in this profile.
  * Preserve independent permissions and the original live capture boundary. */
-export const confirmPendingHistory = (koedHome: string): void =>
+export const confirmPendingHistory = (
+  koedHome: string,
+  allowGrokHistory = true
+): void =>
   withConnectionsLock(koedHome, () => {
     const parsed = parse(koedHome);
     if (parsed.kind === "invalid")
@@ -419,6 +423,17 @@ export const confirmPendingHistory = (koedHome: string): void =>
     if (parsed.kind !== "valid") return;
     const { record } = parsed;
     let changed = false;
+    const grok = record.clients["grok-build"];
+    if (grok) {
+      for (const installation of installations) {
+        const grant = grok[installation];
+        if (!grant?.historyPending) continue;
+        delete grant.historyPending;
+        if (allowGrokHistory) grant.historyId = randomUUID();
+        grok.revision++;
+        changed = true;
+      }
+    }
     for (const id of AI_CLIENT_CONNECTION_IDS) {
       const entry = record.clients[id];
       if (!entry?.connected || !entry.historyPending) continue;
@@ -539,7 +554,9 @@ export function setGrokBuildHistory(
     const grant = product?.[installation];
     if (!product || !grant || product.revision !== expectedRevision)
       return false;
-    if (Boolean(grant.historyId) === enabled) return true;
+    if (!grant.historyPending && Boolean(grant.historyId) === enabled)
+      return true;
+    delete grant.historyPending;
     if (enabled) grant.historyId = randomUUID();
     else delete grant.historyId;
     product.revision++;
@@ -548,12 +565,15 @@ export function setGrokBuildHistory(
   });
 }
 
+export type GrokBuildHistoryChoice = "enabled" | "pending" | "off";
+
 type GrokBuildChange = Partial<Record<GrokBuildInstallation, string | null>>;
 
 function updateGrokBuild(
   koedHome: string,
   changes: GrokBuildChange,
-  expectedRevision?: number
+  expectedRevision?: number,
+  history: GrokBuildHistoryChoice = "off"
 ) {
   return withConnectionsLock(koedHome, () => {
     const state = parse(koedHome);
@@ -577,7 +597,16 @@ function updateGrokBuild(
         next[installation] = {
           fingerprint,
           updatedAt,
-          revision: next.revision
+          revision: next.revision,
+          // Only a new connection gets the default. A repaired registration
+          // retains the previous choice, with a fresh scope for changed files.
+          ...(prior?.[installation]?.historyPending ||
+          (!prior?.[installation] && history === "pending")
+            ? { historyPending: true as const }
+            : prior?.[installation]?.historyId ||
+                (!prior?.[installation] && history === "enabled")
+              ? { historyId: randomUUID() }
+              : {})
         };
       changed = true;
     }
@@ -593,11 +622,12 @@ function updateGrokBuild(
 export function grantGrokBuildConsent(
   koedHome: string,
   expectedRevision: number,
-  verified: Partial<Record<GrokBuildInstallation, string>>
+  verified: Partial<Record<GrokBuildInstallation, string>>,
+  history?: GrokBuildHistoryChoice
 ) {
   if (!installations.some((installation) => verified[installation]))
     return false;
-  return updateGrokBuild(koedHome, verified, expectedRevision);
+  return updateGrokBuild(koedHome, verified, expectedRevision, history);
 }
 
 export function revokeGrokBuildConsent(

@@ -46,9 +46,17 @@ type Operation =
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const label = (id: GrokBuildInstallation) => (id === "cli" ? "CLI" : "Desktop");
 const permissions =
-  "Connect allows local Capture and Personal Project Recall. For Desktop Capture, use the editor chat. The Agents Window does not provide the required transcript. Desktop shares the .cursor profile with Cursor. Historical Import needs separate permission. Desktop history includes compatible Cursor Conversations.";
+  "Connect allows local Capture and Personal Project Recall. For Desktop Capture, use the editor chat. The Agents Window does not provide the required transcript. Desktop shares the .cursor profile with Cursor. New connections import eligible history using your Koed history settings. Desktop history includes compatible Cursor Conversations.";
 const reload =
   "Restart the selected Grok Build client and review its Koed MCP and hook permissions.";
+
+export function resolveGrokBuildExecutable(environment: NodeJS.ProcessEnv) {
+  return realpathSync(
+    resolveExecutablePath("grok", environment, {}, [
+      path.join(environment.HOME ?? homedir(), ".local", "bin")
+    ])
+  );
+}
 
 function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
   const home = realpathSync(environment.HOME ?? homedir());
@@ -59,16 +67,16 @@ function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
   if (!path.isAbsolute(configured) || !lstatSync(configured).isDirectory())
     throw new Error("Missing profile");
   const profile = realpathSync(configured);
-  const executable = resolveExecutablePath(
-    cli ? "grok" : "Cursor",
-    cli ? environment : { PATH: "" },
-    {},
-    cli
-      ? [path.join(home, ".local", "bin")]
-      : ["/Applications", path.join(home, "Applications")].map((root) =>
+  const executable = cli
+    ? resolveGrokBuildExecutable(environment)
+    : resolveExecutablePath(
+        "Cursor",
+        { PATH: "" },
+        {},
+        ["/Applications", path.join(home, "Applications")].map((root) =>
           path.join(root, "Grok Build.app", "Contents", "MacOS")
         )
-  );
+      );
   const inspect = (args: string[]) => {
     const result = spawnSync(executable, args, {
       cwd: home,
@@ -268,6 +276,7 @@ export async function manageGrokBuild(
         connected,
         historyAllowed,
         historyLookbackDays,
+        historyPending: Boolean(grants?.[installation]?.historyPending),
         historyEnabled: Boolean(grants?.[installation]?.historyId),
         historyBefore: grants?.[installation]?.updatedAt,
         historyProgress: historyProgress(
@@ -405,7 +414,12 @@ export async function manageGrokBuild(
       specs,
       (spec) =>
         Promise.resolve(detected.get(spec.installation)?.verify(spec) === true),
-      initial?.revision ?? 0
+      initial?.revision ?? 0,
+      environment.KOED_ONBOARDING_DEFER_HISTORY === "1"
+        ? "pending"
+        : historyAllowed
+          ? "enabled"
+          : "off"
     );
     return report(
       result.ok

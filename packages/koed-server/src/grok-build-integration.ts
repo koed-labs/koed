@@ -18,7 +18,8 @@ import { z } from "zod";
 import {
   grokBuildRevision,
   readGrokBuildConsent,
-  type GrokBuildInstallation
+  type GrokBuildInstallation,
+  type GrokBuildHistoryChoice
 } from "@koed-labs/shared/ai-client-connections";
 import {
   connectAiClientAfterSetup,
@@ -232,7 +233,8 @@ export async function installGrokBuildRegistrations(
   koedHome: string,
   specs: readonly GrokBuildRegistrationSpec[],
   verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>,
-  expectedRevision?: number
+  expectedRevision?: number,
+  history?: GrokBuildHistoryChoice
 ) {
   // Serialize installers through verification and rollback. Disconnect uses
   // the shorter write lock so it can revoke while verification is pending.
@@ -245,7 +247,7 @@ export async function installGrokBuildRegistrations(
     return failure(koedHome);
   }
   try {
-    return await install(koedHome, specs, verify, expectedRevision);
+    return await install(koedHome, specs, verify, expectedRevision, history);
   } finally {
     release();
   }
@@ -255,7 +257,8 @@ async function install(
   koedHome: string,
   specs: readonly GrokBuildRegistrationSpec[],
   verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>,
-  expectedRevision?: number
+  expectedRevision?: number,
+  history?: GrokBuildHistoryChoice
 ) {
   const written: Edit[] = [];
   let edits: Edit[] = [];
@@ -271,6 +274,7 @@ async function install(
       client: "grok-build",
       koedHome,
       registrations,
+      history,
       run: () => {
         withFileLock(lock(koedHome), () => {
           // Disconnect may have finished before the installer acquired its lock.

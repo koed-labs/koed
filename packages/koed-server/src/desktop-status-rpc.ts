@@ -38,12 +38,15 @@ export const createDesktopStatusRpcHandler = (options: {
   const setupOptions = { ...dependencies, environment: options.environment };
   const grokBuild = (
     operation: "setup" | "repair",
-    installation: "cli" | "desktop"
+    installation: "cli" | "desktop",
+    deferHistory: boolean
   ) =>
     manageGrokBuild(
       operation,
       [installation],
-      options.environment,
+      deferHistory
+        ? { ...options.environment, KOED_ONBOARDING_DEFER_HISTORY: "1" }
+        : options.environment,
       options.capability
     );
   const antigravityPreference = (action: AntigravityPreferenceAction) =>
@@ -105,10 +108,14 @@ export const createDesktopStatusRpcHandler = (options: {
       });
     },
     "setup-core": () => setupCore(setupOptions),
-    "setup-grok-build-cli": () => grokBuild("setup", "cli"),
-    "repair-grok-build-cli": () => grokBuild("repair", "cli"),
-    "setup-grok-build-desktop": () => grokBuild("setup", "desktop"),
-    "repair-grok-build-desktop": () => grokBuild("repair", "desktop"),
+    "setup-grok-build-cli": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "cli", defer),
+    "repair-grok-build-cli": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "cli", defer),
+    "setup-grok-build-desktop": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "desktop", defer),
+    "repair-grok-build-desktop": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "desktop", defer),
     "setup-codex": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "codex", () => setupCodex(setupOptions)),
     "repair-codex": (_startup: boolean, deferHistory: boolean) =>
@@ -174,7 +181,7 @@ export const createDesktopStatusRpcHandler = (options: {
       typeof item.startup !== "boolean" ||
       (item.deferHistory !== undefined &&
         (item.deferHistory !== true ||
-          !/^(setup|repair)-(codex|claude|pi|antigravity)$/.test(
+          !/^(setup|repair)-(codex|claude|pi|antigravity|grok-build-(cli|desktop))$/.test(
             item.action
           ))) ||
       (item.replaceMcpEntryNamed !== undefined &&

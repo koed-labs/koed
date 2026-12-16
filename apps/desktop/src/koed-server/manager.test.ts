@@ -276,17 +276,23 @@ describe("Koed server desktop manager", () => {
           const supplied = await handlers[`${operation}_grok_build`]({
             installation,
             operatorConsented: true,
-            profile: "/ignored"
+            profile: "/ignored",
+            deferHistory: operation !== "remove"
           });
           if (packaged && operation !== "remove") {
             expect(requests.at(-1)).toMatchObject({
               type: "koed.desktop.status.request",
+              deferHistory: true,
               action: `${operation}-grok-build-${installation}`
             });
             expect(requests.at(-1)).not.toHaveProperty("profile");
             continue;
           }
           expect(supplied).toEqual(result);
+          if (operation !== "remove")
+            expect(execFile.mock.calls.at(-1)?.[2]).toMatchObject({
+              env: { KOED_ONBOARDING_DEFER_HISTORY: "1" }
+            });
           expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
             operation,
             "grok-build",

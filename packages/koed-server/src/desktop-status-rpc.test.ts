@@ -115,6 +115,18 @@ describe("private Desktop AI Client setup", () => {
       });
     }
   );
+  it("defers Grok Build history through the packaged onboarding path", async () => {
+    const { capability, environment } = await runSetup(
+      "setup-grok-build-desktop",
+      true
+    );
+    expect(setup.grokBuild).toHaveBeenLastCalledWith(
+      "setup",
+      ["desktop"],
+      { ...environment, KOED_ONBOARDING_DEFER_HISTORY: "1" },
+      capability
+    );
+  });
   it("holds history when onboarding connects Antigravity, including after a repair", async () => {
     await runSetup("setup-antigravity", true);
     expect(

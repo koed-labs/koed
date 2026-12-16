@@ -5,6 +5,7 @@ import {
   grokBuildRevision,
   revokeGrokBuildConsent,
   type GrokBuildInstallation,
+  type GrokBuildHistoryChoice,
   revokeAiClientConnection,
   type AiClientConnectionId
 } from "@koed-labs/shared/ai-client-connections";
@@ -69,6 +70,7 @@ type SetupOptions<R> = {
     }
   | {
       client: "grok-build";
+      history?: GrokBuildHistoryChoice;
       registrations: Partial<Record<GrokBuildInstallation, string>>;
     }
 );
@@ -104,7 +106,12 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>(
   try {
     granted =
       options.client === "grok-build"
-        ? grantGrokBuildConsent(koedHome, revision, options.registrations)
+        ? grantGrokBuildConsent(
+            koedHome,
+            revision,
+            options.registrations,
+            options.history
+          )
         : grantAiClientConnection(
             koedHome,
             options.client,

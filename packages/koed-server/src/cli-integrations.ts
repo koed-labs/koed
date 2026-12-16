@@ -68,7 +68,7 @@ export const registerIntegrationCommands = (
               "Withdraw history permission and keep live Capture"
             )
             .description(
-              "Grant local Capture and Personal Project Recall for the selected Grok Build installations"
+              "Connect Grok Build and import history within your Koed range. Desktop includes compatible Cursor history."
             );
       }
       if (operation === "setup" && client === "codex")
