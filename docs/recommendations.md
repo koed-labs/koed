@@ -440,6 +440,13 @@ hidden pending review. Suppression and withdrawal override any queued result.
 
 ## Optional AI Client work
 
+An [offline replay planner](../packages/evals/src/recommendations/README.md#optional-semantic-review-in-a-frozen-replay)
+now supports an explicitly requested review of unresolved preferences. It
+excludes choices already established in the Project, bounds numbered evidence
+and validates the entire response against the current evidence. It does not
+enable model calls in the API, worker or Desktop. The following design
+describes the additional controls required for live review.
+
 Use a new, independently configurable review assignment following
 [Local AI Runtime settings](local-memory-agent-settings.md) and the
 [Curated Memory review lifecycle](curated-memory.md#flow). Leave existing

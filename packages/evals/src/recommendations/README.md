@@ -502,3 +502,39 @@ For workflow comparison, a request to work through review findings can
 supply a follow-up even when it lacks the verb “fix”. Keep both requests
 in order. A shared topic still needs a check that the two requests concern
 the same findings and that an instruction is affirmative.
+
+### Optional semantic review in a frozen replay
+
+The [ambiguity planner](ambiguity.ts) groups unresolved choices for a single
+Project into one optional AI Client review. It runs in the offline evaluator.
+It has no model connection, background job or Desktop enrolment path.
+
+1. Score the authorised window locally. Map a qualifying activity to a rule
+   only when its trigger and complete choice agree. Pass those rules in
+   `covered`. A refinement with a different condition needs its own evidence.
+   Keep approved examples, ratings and evaluation splits out of selection.
+2. Build a `ReviewSelection` per owner and Project. Keep `optedIn` false until
+   review is explicitly requested. Supply trusted criteria, current eligible
+   redacted examples, capture and selection generation, and a contract binding
+   detector, provider, model, effort, schema and redaction versions. Include
+   contrary evidence. For an ordered pair, pass the first request in `earlier`
+   and the second in `body`. Verify the linkage and time interval upstream.
+3. Call `planAmbiguityReview(selection, previous)`. A null prompt costs zero.
+   Otherwise the prompt contains numbered examples only, with at most ten
+   groups, ten examples per group and two complete turns of up to 780
+   characters per example. Each rule must independently meet the recurrence
+   gate. The caller must check provider isolation, resource and token limits
+   before sending the prompt. Count client overhead and output as well.
+4. Require a JSON object with an `answers` array in group order. Each element
+   has a one-based `group` and lists of one-based example numbers in `support`
+   and `oppose`. All remaining examples are abstentions. Never accept free
+   text from the model as a card or instruction.
+5. Rebuild the plan against current authority and evidence before acceptance.
+   Call `acceptAmbiguityReview(current, originalFence, result)`. Invalid labels,
+   stale evidence or missing groups invalidate the batch. Re-plan with the
+   returned cache to read `outcomes`. Store only the protected decisions.
+   Plans contain private evidence and must stay out of logs and Git.
+
+Count distinct suggestions, qualifying refinements, matches to previously
+reviewed examples and User ratings separately. A single combined window
+cannot establish performance on future incremental updates.
