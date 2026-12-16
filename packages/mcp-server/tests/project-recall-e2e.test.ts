@@ -308,6 +308,113 @@ describe.skipIf(!databaseUrl)(
       return synthesize;
     }
 
+    // Exercise the actual journal and the same restricted review as Desktop.
+    // The Desktop tests cover local checkout age and remote selection.
+    async function verifyGrokHistoryMembership(
+      repo: ReturnType<typeof createMemorySourceRepository>,
+      actor: { userId: string },
+      sessionId: string,
+      folder: string,
+      artifactId: string
+    ) {
+      const evidence = async () =>
+        (
+          await repo.getPersonalFolderHintEvidence(actor, {
+            sessionIds: [sessionId]
+          })
+        ).evidence[0]!;
+      const original = (await repo.getPersonalSourceContext(actor, sessionId))
+        .context;
+      const first = await evidence();
+      expect(first).toMatchObject({
+        gitInferenceEligibility: true,
+        firstConversationAt: "2026-01-05T09:00:00.000Z",
+        recordingDeviceProvenance: "assumed-local-import",
+        recordedCwd: folder,
+        importAuthority: { artifactId }
+      });
+      // A committed live turn or an uncommitted history record cannot
+      // substitute for the first imported user message.
+      const {
+        rows: [cursor]
+      } = await pool.query<{ source_line: number }>(
+        "select source_line from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_historical'",
+        [artifactId]
+      );
+      const setLine = (line: number) =>
+        pool.query(
+          "update conversation_source_consumer_cursors set source_line=$2 where artifact_id=$1 and consumer_kind='canonical_historical'",
+          [artifactId, line]
+        );
+      await setLine(0);
+      await expect(evidence()).resolves.toMatchObject({
+        firstConversationAt: null,
+        gitInferenceEligibility: false
+      });
+      await setLine(cursor!.source_line);
+      const repository = {
+        kind: "portable_repository",
+        key: "gr_" + randomUUID(),
+        root: folder,
+        branch: "main",
+        checkoutId: "checkout",
+        originatingDeviceId: first.importAuthority!.deviceId,
+        selectedRemote: "origin",
+        anchorDisplay: "example.test/history",
+        reason: "origin"
+      } as const;
+      await repo.createCapturedSession(actor, {
+        externalSessionId: randomUUID(),
+        repositoryIdentity: repository
+      });
+      const preview = () =>
+        repo.previewPersonalSourceCorrection(actor, sessionId, {
+          axis: "git",
+          action: "set",
+          expectedVersion: 1,
+          repository,
+          inferenceIntent: "assumed-local-import",
+          localImportBasis: first.importAuthority!
+        });
+      await expect(preview()).rejects.toMatchObject({ statusCode: 409 });
+      const project = await repo.createNamedPersonalProject(actor, {
+        name: "Historical Git Project"
+      });
+      await repo.addPersonalProjectRepositoryRule(actor, project.projectId, {
+        expectedVersion: project.version,
+        repository
+      });
+      const { preview: review } = await preview();
+      const apply = () =>
+        repo.applyPersonalSourceCorrection(actor, sessionId, review.reviewId, {
+          expectedVersion: 1
+        });
+      // A different directory invalidates the original journal fingerprint,
+      // including when it changes between Preview and Apply.
+      const setPath = (cwd: string) =>
+        pool.query("update sessions set cwd=$2 where id=$1", [sessionId, cwd]);
+      await setPath(folder + "-other");
+      await expect(evidence()).resolves.toMatchObject({
+        gitInferenceEligibility: false
+      });
+      await expect(apply()).rejects.toMatchObject({ statusCode: 409 });
+      await setPath(folder);
+      await apply();
+      const { context } = await repo.getPersonalSourceContext(actor, sessionId);
+      expect(context.folder).toEqual(original.folder);
+      expect(context.git.original).toEqual(original.git.original);
+      expect(context.git.original.state).toBe("unresolved");
+      await expect(evidence()).resolves.toMatchObject({
+        gitInferenceEligibility: false
+      });
+      const { target } = await repo.resolvePersonalProjectRecall(actor, {
+        sessionId
+      });
+      expect(target.projects.map((p) => p.projectId)).toEqual([
+        project.projectId
+      ]);
+    }
+
     it.skipIf(process.platform === "win32").each([
       ["cli", "cli"],
       ["desktop", "desktop"],
@@ -477,7 +584,8 @@ describe.skipIf(!databaseUrl)(
             folder,
             sessionId
           })!;
-          const created = Date.parse("2026-01-05T09:00Z");
+          // Native transcript times are rounded down to the minute.
+          const created = Date.parse("2026-01-05T09:00:25Z");
           mkdirSync(join(path, ".."), { recursive: true });
           writeFileSync(path, exampleTurn(!cli));
           utimesSync(path, created / 1000, created / 1000);
@@ -559,8 +667,8 @@ describe.skipIf(!databaseUrl)(
           expect(["source_exhausted", "completed"]).toContain(batch.state);
           const items = async () =>
             (
-              await pool.query<{ id: string }>(
-                "select id from conversation_items where owner_user_id=$1 and source_transport='historical_import'",
+              await pool.query<{ id: string; session_id: string }>(
+                "select id, session_id from conversation_items where owner_user_id=$1 and source_transport='historical_import'",
                 [actor.userId]
               )
             ).rows;
@@ -582,6 +690,13 @@ describe.skipIf(!databaseUrl)(
           });
           expect(projected.memoryEventScopes).toHaveLength(2);
           admission.mockRestore();
+          await verifyGrokHistoryMembership(
+            repo,
+            actor,
+            raw[0]!.session_id,
+            folder,
+            checkpoint.artifactId!
+          );
           // A later live turn must append to the original Conversation.
           mkdirSync(folder, { recursive: true });
           const { common } = captured.start(folder, "Continue", sessionId);
