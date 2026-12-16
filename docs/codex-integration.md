@@ -246,7 +246,8 @@ being hidden by an older directory snapshot. During initial activation, the
 watcher builds the baseline in memory across bounded pages. It publishes one
 atomic checkpoint before offering Historical Import or starting live Capture.
 An interruption before publication repeats discovery on restart. After
-activation, changes to the baseline still persist immediately.
+activation, the watcher checkpoints a deferred file and its Conversation
+boundary together so a plain or compressed replacement can resume after restart.
 
 The watcher does not poll after activation: a missed filesystem
 notification is recovered by the next Hook signal, source event, explicit

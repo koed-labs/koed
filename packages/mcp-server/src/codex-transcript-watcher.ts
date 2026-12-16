@@ -1455,12 +1455,14 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           !startedAfterActivation &&
           baselineFrontier === undefined
         ) {
-          this.rememberDeferredFile(fileKey, boundary);
           this.rememberConversationFrontier(
             identity.sessionId,
             readablePath,
             boundary
           );
+          // Persist both frontiers together so a replacement can resume by session.
+          this.baselineFileFrontiers.set(fileKey, boundary);
+          this.persistWatcherState();
           return;
         }
         const liveStartOffset = existingArtifact
@@ -1788,12 +1790,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     const frontier = boundary ?? null;
     if (this.baselineFileFrontiers.get(fileKey) === frontier) return;
     this.baselineFileFrontiers.set(fileKey, frontier);
-  }
-
-  private rememberDeferredFile(fileKey: string, boundary: number): void {
-    if (this.baselineFileFrontiers.has(fileKey)) return;
-    this.baselineFileFrontiers.set(fileKey, boundary);
-    this.persistWatcherState();
   }
 
   private rememberConversationFrontier(
