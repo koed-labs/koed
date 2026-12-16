@@ -178,7 +178,18 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
                   repositoryIdentity: undefined
                 }
         );
-      expect(await capture(false)).toMatchObject({ status: "ready" });
+      const initialOffset = installation === "cli" ? bytes.length : 0;
+      if (installation === "cli") {
+        paused = true;
+        expect(await capture(false)).toEqual({ status: "excluded" });
+        paused = false;
+        turnId = randomUUID();
+        offset = initialOffset;
+        expect(await capture(false)).toEqual({
+          status: "ready",
+          initialOffset
+        });
+      } else expect(await capture(false)).toMatchObject({ status: "ready" });
       original = false;
       await expect(capture(true)).rejects.toMatchObject({ statusCode: 409 });
       original = true;
@@ -189,12 +200,12 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
       create.mockRestore();
       expect(await capture(false)).toEqual({ status: "done" });
       expect(await capture(true)).toEqual({ status: "done" });
-      offset = bytes.length;
+      offset += bytes.length;
       turnId = second;
       expect(await capture(false)).toMatchObject({
         status: "ready",
         prefix: {
-          startOffset: 0,
+          startOffset: initialOffset,
           endOffset: offset,
           digest: grokBuildDigest(bytes)
         }
@@ -221,8 +232,8 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
           Number(row.provider_cursor_offset)
         ])
       ).toEqual([
-        [0, 2 * bytes.length],
-        [3 * bytes.length, 4 * bytes.length]
+        [initialOffset, initialOffset + 2 * bytes.length],
+        [initialOffset + 3 * bytes.length, initialOffset + 4 * bytes.length]
       ]);
       const events = await repo.listLcmGraphEvents(actor, {
         sessionId: artifacts.rows[0].session_id,

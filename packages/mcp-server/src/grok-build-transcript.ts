@@ -199,6 +199,8 @@ export async function readGrokBuildTurn(
     promptDigest: string;
     answerDigest?: string;
     rangeDigest?: string;
+    // The API may authorize the first retained range after an unsigned gap.
+    initialOffset?: number;
     signedPrefix?: SignedPrefix;
     // A successor can start after an excluded range. Verify the old
     // generation only, without opening the gap for Capture.
@@ -218,7 +220,9 @@ export async function readGrokBuildTurn(
     (start &&
       start.fileId !== end.fileId &&
       (source.installation !== "cli" ||
-        (!expected.signedPrefix && !expected.previousGeneration))) ||
+        (!expected.signedPrefix &&
+          !expected.previousGeneration &&
+          expected.initialOffset !== from))) ||
     (source.installation === "cli" && !expected.answerDigest)
   )
     return null;

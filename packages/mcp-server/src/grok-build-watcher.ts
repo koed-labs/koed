@@ -12,6 +12,7 @@ import {
 
 const result = z.strictObject({
   status: z.enum(["ready", "excluded", "done"]),
+  initialOffset: z.int().nonnegative().optional(),
   prefix: z
     .strictObject({
       startOffset: z.int().nonnegative(),
@@ -63,6 +64,7 @@ export async function drainGrokBuildInbox(
         const prefix = check.prefix;
         const range = await readGrokBuildTurn(turn, turn.start, turn.end, {
           ...turn,
+          initialOffset: check.initialOffset,
           ...(prefix && prefix.endOffset < (turn.start?.offset ?? 0)
             ? { previousGeneration: prefix }
             : { signedPrefix: prefix })

@@ -383,6 +383,55 @@ describe.each(["cli", "desktop"] as const)(
   }
 );
 
+it("starts CLI Capture after a paused first turn without uploading the excluded bytes", async () => {
+  const { registration, events, target } = await fixture("cli");
+  const inbox = grokBuildSignals(
+    registration.profile,
+    registration,
+    () => registration
+  );
+  const excluded = exampleTurn(false, "private");
+  const eligible = exampleTurn(false);
+  const uploads: Buffer[] = [];
+  const scan = () =>
+    drainGrokBuildInbox(
+      {
+        config: { apiUrl: "http://127.0.0.1:3300", apiToken: "synthetic" },
+        accessCheck: async () => ({
+          ok: true,
+          auth: "bearer_api_token" as const,
+          user: { id: second, email: "test@example.test", displayName: null },
+          canWritePersonal: true
+        }),
+        captureGrokBuildTurn: async ({ turnId, bytesBase64 }) => {
+          if (turnId === first) return { status: "excluded" };
+          if (!bytesBase64)
+            return { status: "ready", initialOffset: excluded.length };
+          uploads.push(Buffer.from(bytesBase64, "base64"));
+          return { status: "done" };
+        }
+      },
+      inbox,
+      () => false,
+      () => {
+        throw new Error("unexpected scan failure");
+      }
+    );
+  await inbox.observe({ ...events().request, prompt: "private" });
+  await writeFile(target, excluded);
+  await inbox.observe(events().complete);
+  await scan();
+  expect(uploads).toEqual([]);
+  await inbox.observe(events(true).request);
+  await writeFile(target + ".new", Buffer.concat([excluded, eligible]));
+  await rename(target + ".new", target);
+  await inbox.observe(events(true).complete);
+  await scan();
+  await scan();
+  expect(uploads).toEqual([eligible]);
+  expect(inbox.completed()).toEqual([]);
+});
+
 it("checks CLI session scope at both boundaries even when the hook reports only cwd", async () => {
   const { observe, events, append, folder, metadata, meta } =
     await fixture("cli");

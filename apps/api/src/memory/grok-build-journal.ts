@@ -238,6 +238,10 @@ export async function captureGrokBuildTurn(
   if (artifact && from < artifact.providerCursorOffset && !replay)
     return { status: "excluded" };
   if (!bytesBase64 && !replay) {
+    // A paused or pre-connection prefix has no signed bytes. Only the
+    // request offset can start the first live generation in that case.
+    if (installation === "cli" && !artifact && turn.start)
+      return { status: "ready", initialOffset: from };
     // The first CLI append replaces the file. The history component can
     // prove the prior bytes without reopening them in the API.
     if (
@@ -251,6 +255,9 @@ export async function captureGrokBuildTurn(
           externalSessionId,
           sourceComponentId: "history"
         });
+      // An interrupted first upload can leave an empty live artifact.
+      if (!history && artifact.journalStartOffset === from)
+        return { status: "ready", initialOffset: from };
       if (
         history &&
         history.sourceGenerationId === artifact.sourceGenerationId &&

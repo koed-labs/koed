@@ -171,6 +171,29 @@ describe.each(["cli", "desktop"] as const)("Grok Build %s", (installation) => {
   });
 });
 
+it("binds a fresh CLI generation to the request offset, both messages and the Stop file", async () => {
+  const { source, target, end: start, bytes } = await fixture("cli");
+  await rename(target, target + ".old");
+  const range = Buffer.concat([Buffer.alloc(bytes.length, 0xff), bytes]);
+  await writeFile(target, range);
+  const end = (await grokBuildBoundary(source, target))!;
+  const proof = { ...expected, initialOffset: start.offset };
+  expect((await readGrokBuildTurn(source, start, end, proof))?.bytes).toEqual(
+    bytes
+  );
+  for (const change of [
+    { initialOffset: 0 },
+    { promptDigest: "wrong" },
+    { answerDigest: "wrong" }
+  ])
+    expect(
+      await readGrokBuildTurn(source, start, end, { ...proof, ...change })
+    ).toBeNull();
+  await rename(target, target + ".replaced");
+  await writeFile(target, range);
+  expect(await readGrokBuildTurn(source, start, end, proof)).toBeNull();
+});
+
 it("accepts an atomic CLI rewrite only with proof of the prior live bytes", async () => {
   const { source, target, end: start, bytes } = await fixture("cli");
   await rename(target, target + ".old");
