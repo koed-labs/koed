@@ -6073,7 +6073,7 @@ export const conversationItems = pgTable(
         sql`${table.projectionWorkClass} = 'historical_import_backfill' and ${table.projectionStatus} in ('pending', 'error') and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
       ),
     index("conversation_items_sessionless_history_idx")
-      .on(table.id)
+      .on(table.ownerUserId)
       .where(
         sql`${table.sessionId} is null and ${table.projectionWorkClass} = 'historical_import_backfill' and ${table.projectionStatus} in ('pending', 'error') and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
       ),
@@ -6081,7 +6081,7 @@ export const conversationItems = pgTable(
       .on(
         table.sessionId,
         table.ownerUserId,
-        sql`(${table.metadata} #>> '{toolCall,id}')`,
+        sql`md5(${table.metadata} #>> '{toolCall,id}')`,
         table.observedAt,
         table.sourceSequence,
         table.id
