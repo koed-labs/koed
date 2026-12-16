@@ -237,7 +237,8 @@ const validSelection = (
 
 const loadState = (
   statePath: string,
-  selectionScope?: string
+  selectionScope?: string,
+  restoring = false
 ): HistoricalIngestionCoordinatorState => {
   try {
     const value = JSON.parse(readFileSync(statePath, "utf8")) as Record<
@@ -305,7 +306,7 @@ const loadState = (
     };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR")
+    if (!restoring && (code === "ENOENT" || code === "ENOTDIR"))
       return emptyState(selectionScope);
     throw new Error("historical_ingestion_state_unreadable", { cause: error });
   }
@@ -344,7 +345,7 @@ export const historicalPassErrorCode = (error: unknown): string => {
   return "historical_ingestion_pass_failed";
 };
 
-export const startHistoricalIngestionCoordinator = <Candidate>(input: {
+interface CoordinatorOptions<Candidate> {
   adapter: HistoricalProviderAdapter<Candidate>;
   koedHome: string;
   retryMs: number;
@@ -355,13 +356,79 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   now?: () => Date;
   onError?: (code: string) => void;
   settleExcluded?(candidateIds: ReadonlySet<string>): Promise<void>;
-}): HistoricalIngestionCoordinatorHandle<Candidate> => {
+}
+
+export const startHistoricalIngestionCoordinator = <Candidate>(
+  input: CoordinatorOptions<Candidate>
+): HistoricalIngestionCoordinatorHandle<Candidate> => {
+  try {
+    return openCoordinator(input, false);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      ![
+        "historical_ingestion_state_unreadable",
+        "codex_activation_checkpoint_unreadable"
+      ].includes(error.message)
+    )
+      throw error;
+    input.onError?.(error.message);
+  }
+
+  // A transient read error must not become a new selection. Keep only the
+  // latest inventory while waiting; do not hold the shared discovery lease.
+  type Handle = HistoricalIngestionCoordinatorHandle<Candidate>;
+  let resumed: Handle | undefined;
+  let pending: Parameters<Handle["offerCandidates"]> | undefined;
+  let stopped = false;
+  const retry = setInterval(
+    () => {
+      try {
+        resumed = openCoordinator(input, true);
+      } catch {
+        return;
+      }
+      clearInterval(retry);
+      const offer = pending;
+      pending = undefined;
+      if (offer) {
+        try {
+          resumed.offerCandidates(...offer);
+        } catch (error) {
+          input.onError?.(historicalPassErrorCode(error));
+        }
+      }
+    },
+    Math.max(30_000, input.retryMs)
+  );
+  retry.unref();
+  return {
+    offerCandidates(...args) {
+      if (stopped) return;
+      if (resumed) resumed.offerCandidates(...args);
+      else pending = args;
+    },
+    selectionFor: (id) => resumed?.selectionFor(id),
+    snapshot: () => resumed?.snapshot() ?? emptyState(input.selectionScope),
+    async stop() {
+      stopped = true;
+      clearInterval(retry);
+      pending = undefined;
+      await resumed?.stop();
+    }
+  };
+};
+
+const openCoordinator = <Candidate>(
+  input: CoordinatorOptions<Candidate>,
+  restoring: boolean
+): HistoricalIngestionCoordinatorHandle<Candidate> => {
   const statePath = path.join(
     input.koedHome,
     "state",
     `${input.adapter.aiClient}-historical-ingestion.json`
   );
-  let state = loadState(statePath, input.selectionScope);
+  let state = loadState(statePath, input.selectionScope, restoring);
   if (
     state.selectionFrozen &&
     !state.fullInventory &&

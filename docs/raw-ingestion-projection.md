@@ -660,6 +660,13 @@ plans the selection, `reading` while it reads selected sources, `processing`
 while it settles the run after raw reading, and `finished` once it records
 every outcome and closes the run. `window` is present during windowed reading.
 Its one-based `page` and `pages` are relative to that date range.
+If a saved Historical Import checkpoint cannot be read, Koed reports
+`historical_ingestion_state_unreadable` and holds that import without
+blocking other AI Clients. Restore access to the original file or a matching
+known-good copy. The coordinator retries at most once every 30 seconds
+while connected. Removing a damaged file during recovery does not start a
+fresh selection. Disconnecting the AI Client cancels recovery.
+
 When the coordinator has recorded a range, `lookbackDays` reports that range.
 Legacy frozen selections use 30 days. Desktop **Settings → History** refreshes
 this status while open. The inspector shows the selected client's recorded

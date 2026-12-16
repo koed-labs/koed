@@ -426,6 +426,69 @@ describe("historical window configuration", () => {
 });
 
 describe("provider-owned historical discovery", () => {
+  it.each(["repair", "disconnect"])(
+    "holds a damaged checkpoint until %s",
+    async (mode) => {
+      const koedHome = temporaryDirectory();
+      const directory = path.join(koedHome, "state");
+      mkdirSync(directory);
+      const file = path.join(directory, "held-historical-ingestion.json");
+      writeFileSync(file, "{");
+      const onError = vi.fn();
+      const seen: number[] = [];
+      const adapter: HistoricalProviderAdapter<string> = {
+        aiClient: "held",
+        candidateId: (id) => id,
+        selectCandidates: () => [],
+        async processNextBatch({ selection }) {
+          seen.push(selection.frontierOffset);
+          return { state: "completed", selection };
+        }
+      };
+      vi.useFakeTimers();
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter,
+        koedHome,
+        onError,
+        retryMs: 1000
+      });
+      try {
+        coordinator.offerCandidates(["saved"]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(onError).toHaveBeenCalledWith(
+          "historical_ingestion_state_unreadable"
+        );
+        expect(readFileSync(file, "utf8")).toBe("{");
+        expect(seen).toEqual([]);
+        rmSync(file);
+        await vi.advanceTimersByTimeAsync(30_000);
+        if (mode === "disconnect") await coordinator.stop();
+        writeFileSync(
+          file,
+          JSON.stringify({
+            version: 1,
+            selectionFrozen: true,
+            runCompleted: false,
+            selections: [
+              {
+                candidateId: "saved",
+                aiClient: "held",
+                frontierOffset: 123,
+                frontierLine: 2,
+                latestActivityAt: "2026-01-01T00:00:00Z"
+              }
+            ]
+          })
+        );
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(seen).toEqual(mode === "repair" ? [123] : []);
+      } finally {
+        await coordinator.stop();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it.each([0, 1])(
     "finishes %i skipped selections locally without scheduling retries",
     async (count) => {
