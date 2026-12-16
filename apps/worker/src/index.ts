@@ -45,6 +45,7 @@ import { createProjectionJobScheduler } from "./projection-job-scheduler.js";
 import { createRetentionPurgeService } from "./retention-purge-service.js";
 import { createCollaborationReplayPruneService } from "./collaboration-replay-prune-service.js";
 import { startWorkerBackgroundServices } from "./background-service-gate.js";
+import { settleAll } from "./settle-all.js";
 import {
   createPdsLocalSyncService,
   getInstalledPdsWorkerSecureRuntime
@@ -552,14 +553,26 @@ const shutdown = (): Promise<void> => {
       },
       "worker shutting down"
     );
-    await activeBackgroundServices.stop();
-    await pdsLocalSyncService?.stop();
-    await Promise.all([
-      queueRuntime.close(),
-      memoryEmbedQueue.close(),
-      lcmCompactQueue.close()
-    ]);
-    await Promise.all([pool?.end(), notificationPool?.end()]);
+    let failed = false;
+    const closeStage = async (...tasks: Array<() => unknown>) => {
+      try {
+        await settleAll(tasks.map((task) => Promise.resolve().then(task)));
+      } catch (err) {
+        failed = true;
+        logger.warn({ err }, "worker shutdown step failed");
+      }
+    };
+    await closeStage(() => activeBackgroundServices.stop());
+    await closeStage(() => pdsLocalSyncService?.stop());
+    await closeStage(
+      () => queueRuntime.close(),
+      () => memoryEmbedQueue.close(),
+      () => lcmCompactQueue.close()
+    );
+    await closeStage(
+      () => pool?.end(),
+      () => notificationPool?.end()
+    );
     logger.info(
       {
         event: {
@@ -569,7 +582,7 @@ const shutdown = (): Promise<void> => {
       },
       "worker stopped"
     );
-    process.exit(0);
+    process.exit(failed ? 1 : 0);
   })();
   return shutdownPromise;
 };

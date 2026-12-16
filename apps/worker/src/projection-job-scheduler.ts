@@ -1,3 +1,4 @@
+import { settleAll } from "./settle-all.js";
 import type { Visibility } from "@koed-labs/core";
 import {
   dispatchLocalProjectionJobs,
@@ -70,7 +71,7 @@ const mapWithConcurrency = async <T>(
       if (item !== undefined) await task(item);
     }
   };
-  await Promise.all(
+  await settleAll(
     Array.from({ length: Math.min(concurrency, items.length) }, worker)
   );
 };
@@ -109,7 +110,7 @@ const compactionJobs = async (
   actor: { userId: string },
   scopes: ProjectionScope[]
 ) => {
-  const jobs = await Promise.all(
+  const jobs = await settleAll(
     compactionGroups(scopes).map(async (group) => {
       const [dispatchScope] =
         await config.repository.listPendingLcmDispatchScopes({
@@ -185,8 +186,8 @@ const scheduleScopes = async (
     await config.embeddingQueue.add(job.jobName, job.data, job.options);
   });
   const compactions = await compactionJobs(config, actor, scopes);
-  await Promise.all(
-    compactions.map((job) =>
+  await settleAll(
+    compactions.map(async (job) =>
       config.compactionQueue.add(job.jobName, job.data, job.options)
     )
   );

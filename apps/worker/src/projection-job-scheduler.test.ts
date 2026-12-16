@@ -170,6 +170,37 @@ describe("projection job scheduler", () => {
     ).toHaveBeenCalledWith(["event-1", "event-2"]);
   });
 
+  it("waits for other writes before reporting an enqueue failure", async () => {
+    const { scheduler, embeddingQueue, repository } = createScheduler();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const error = new Error("queue degraded");
+    embeddingQueue.add
+      .mockRejectedValueOnce(error)
+      .mockReturnValueOnce(pending);
+    const failed = vi.fn();
+    const dispatch = scheduler
+      .enqueue({ userId: "user-1" }, [
+        historicalScope,
+        { ...historicalScope, eventId: "event-2" }
+      ])
+      .catch(failed);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(embeddingQueue.add).toHaveBeenCalledTimes(2);
+      expect(failed).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await dispatch;
+    }
+    expect(failed).toHaveBeenCalledWith(error);
+    expect(
+      repository.markConversationProjectionProcessingDispatched
+    ).not.toHaveBeenCalled();
+  });
+
   it("leaves outbox pending when either queue rejects", async () => {
     const { scheduler, compactionQueue, repository } = createScheduler();
     compactionQueue.add.mockRejectedValueOnce(new Error("queue degraded"));

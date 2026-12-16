@@ -1082,7 +1082,9 @@ available for retry. Other dispatch paths acknowledge the outbox only after
 every required job is admitted. Worker startup and each catch-up
 pass replay unacknowledged rows, so a queue failure or process restart cannot
 strand a projected Memory Event. Graceful Worker shutdown stops new catch-up
-passes and waits for the active pass before closing queues or Postgres. A stopped
+passes and waits for all started queue writes to settle, even if one fails.
+A failed dispatch is logged and remains recoverable. Shutdown still closes
+the queues and then the database connections. A stopped
 worker leaves unprojected historical rows pending; its next pass reevaluates
 pressure and resumes safely. Historical Projection propagates its work class to
 embedding and LCM queue jobs. Compaction selection is also class-scoped: a live

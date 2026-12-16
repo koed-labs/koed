@@ -820,7 +820,21 @@ export const createRawProjectionService = (
         client.release();
       }
       await currentRun;
-      await followUp.finish();
+      try {
+        await followUp.finish();
+      } catch (err) {
+        // The committed outbox will retry this dispatch on the next start.
+        config.logger.warn(
+          {
+            event: {
+              name: "worker.raw_projection.shutdown.dispatch_failed",
+              category: "projection"
+            },
+            err
+          },
+          "historical follow-up failed during shutdown"
+        );
+      }
     }
   };
 };

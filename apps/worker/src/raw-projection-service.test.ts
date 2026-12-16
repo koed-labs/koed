@@ -704,6 +704,40 @@ describe("raw Projection historical priority", () => {
     }
   });
 
+  it("logs a late dispatch failure without rejecting shutdown", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let reject!: (error: Error) => void;
+    const pending = new Promise<void>((_, fail) => {
+      reject = fail;
+    });
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(pending);
+    let stopping: Promise<void> | undefined;
+    repository.listSemanticMemoryRebuildActors
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(async () => {
+        stopping = service.stop();
+        void stopping.catch(() => undefined);
+        return [];
+      });
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopping).toBeDefined();
+      const failure = new Error("dispatch interrupted");
+      reject(failure);
+      await expect(stopping).resolves.toBeUndefined();
+      expect(options.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: failure }),
+        expect.any(String)
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("recovers a failed background dispatch after backoff without dropping progress", async () => {
     vi.useFakeTimers();
     const { service, repository, options } = automaticHistory();
