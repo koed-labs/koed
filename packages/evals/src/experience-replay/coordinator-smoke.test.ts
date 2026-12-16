@@ -1,10 +1,23 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  stat,
+  writeFile
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  HarborClientError,
+  parseHarborFailureDiagnostic,
+  type HarborFailureDiagnostic
+} from "./harbor-client.js";
+import {
   createProductPathProofRunPlan,
+  createColdBaselineRunPlan,
   createOracleSeededProductProofRunPlan,
   createOracleSeededRepeatedStudyRunPlan,
   createOracleSeededCampaignRunPlan,
@@ -17,6 +30,7 @@ import {
 } from "./core/index.js";
 import {
   materializeSanitizedAtifTrajectory,
+  sanitizeAtifTrajectory,
   type HarborFreezeManifest
 } from "./atif/index.js";
 import {
@@ -39,8 +53,13 @@ import { createOracleCorpusCollectionManifest } from "./oracle-corpus-collection
 import { mergeOracleCampaignRuns } from "./campaign-merge.js";
 import { qualifyOracleCorpusCollection } from "./oracle-corpus-qualifier.js";
 import { parseOracleQualificationManifest } from "./oracle-qualification-manifest.js";
-import { HarborClientError } from "./harbor-client.js";
 import type { RunLeaseSystem } from "./run-lease.js";
+import type { SourcePathPolicy } from "./source-path-policy.js";
+import {
+  SubscriptionQuotaExhaustedError,
+  writeSubscriptionPause
+} from "./subscription-pause.js";
+import { parseSubscriptionQuotaEvent } from "../benchmark/subscription-quota.js";
 
 const runLeaseSystem: RunLeaseSystem = {
   currentOwner: async () => ({
@@ -143,7 +162,7 @@ const trajectory = (taskName: string): string =>
   JSON.stringify({
     schema_version: "ATIF-v1.7",
     session_id: `source-${taskName}`,
-    agent: { name: "codex", version: "deterministic-fake-1" },
+    agent: { name: "codex", version: "deterministic-fake" },
     steps: [
       {
         step_id: 1,
@@ -162,22 +181,38 @@ const trajectory = (taskName: string): string =>
 
 const freezeManifest = (
   taskName: string,
-  frozen: string
+  frozen: string,
+  harness: "codex" | "claude" = "codex"
 ): HarborFreezeManifest => {
   const stepCount = (
     JSON.parse(frozen) as { steps: Array<Record<string, unknown>> }
   ).steps.length;
   return {
     schema_version: "koed-harbor-freeze-v1",
-    adapter: {
-      name: "harbor-codex",
-      version: "0.21.0",
-      commit: "64afbbcb62165950301e1a6407c729aa26d844ff",
-      raw_reasoning_capture_disabled: true
-    },
+    adapter:
+      harness === "claude"
+        ? {
+            name: "harbor-claude",
+            version: "0.21.0",
+            commit: "64afbbcb62165950301e1a6407c729aa26d844ff",
+            raw_reasoning_capture_disabled: false,
+            reasoning_retention: "scrubbed-before-artifact-publication",
+            scrubber_version: "koed-claude-atif-v1",
+            native_logs: "private-ephemeral-discarded",
+            agent_identity: {
+              version: "fixture",
+              binary_sha256: `sha256:${"a".repeat(64)}`
+            }
+          }
+        : {
+            name: "harbor-codex",
+            version: "0.21.0",
+            commit: "64afbbcb62165950301e1a6407c729aa26d844ff",
+            raw_reasoning_capture_disabled: true
+          },
     source_attempt: {
       trial_id: `source-${taskName}`,
-      task_name: `terminal-bench/${taskName}`
+      task_name: taskName
     },
     lifecycle: [
       {
@@ -475,6 +510,7 @@ const fakeDependencies = (
     template,
     sourceTaskDigest,
     runRoot,
+    config,
     developerInstructions,
     requireMemoryAnswer
   }) {
@@ -675,7 +711,11 @@ const fakeDependencies = (
           replayTrajectoryArtifact: {
             path: replayTrajectoryPath,
             sha256: `sha256:${createHash("sha256").update(rawTrajectory).digest("hex")}`,
-            freezeManifest: freezeManifest(task.name, rawTrajectory)
+            freezeManifest: freezeManifest(
+              task.name,
+              rawTrajectory,
+              config.coding_agent.harness ?? "codex"
+            )
           }
         };
       },
@@ -724,6 +764,451 @@ const fakeDependencies = (
 });
 
 describe("unified experience replay coordinator", () => {
+  it.each(["codex", "claude"] as const)(
+    "runs and resumes a cold-only %s baseline without sources, templates, or judging",
+    async (harness) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "koed-cold-test-"));
+      const config = smokeConfig(path.join(root, "run"));
+      config.coding_agent.harness = harness;
+      const base = await preflightExperienceReplay({ config });
+      if (harness === "claude")
+        config.dataset = {
+          version: "v4.0.0",
+          corpus_manifest: "/metadata-only-fixture.json",
+          corpus_sha256: "e".repeat(64)
+        };
+      config.semantic_config_hash = immutableHash(
+        Object.fromEntries(
+          Object.entries(config).filter(
+            ([key]) => key !== "output_dir" && key !== "semantic_config_hash"
+          )
+        )
+      );
+      const admitted = {
+        ...base,
+        runPlan: createColdBaselineRunPlan(
+          config,
+          base.runPlan.sourceTaskDigests,
+          2
+        )
+      };
+      const events: string[] = [];
+      const forbidden = vi.fn(() => {
+        throw new Error("Cold baseline invoked a source or Memory workflow");
+      });
+      const dependencies = fakeDependencies(events, {
+        runSource: forbidden,
+        prepareTemplate: forbidden,
+        prepareCampaignTemplate: forbidden,
+        judgeTrajectory: forbidden,
+        countEmbeddingTokens: forbidden
+      });
+      const createReplay = dependencies.createReplay;
+      dependencies.createReplay = async (input) => {
+        const replay = await createReplay(input);
+        return {
+          ...replay,
+          async run(args) {
+            const execution = await replay.run(args);
+            const raw = JSON.stringify({
+              schema_version: "ATIF-v1.7",
+              session_id: "retained-native-shape",
+              agent: {
+                name: harness === "claude" ? "claude-code" : "codex",
+                version: "fixture"
+              },
+              steps: [
+                {
+                  step_id: 1,
+                  source: "agent",
+                  message: "Added a public regression test.",
+                  tool_calls: [
+                    {
+                      tool_call_id: "test-call",
+                      function_name: "exec",
+                      arguments: {
+                        input: "Update /app/tests/submitLead.test.ts"
+                      }
+                    }
+                  ],
+                  observation: {
+                    results: [
+                      {
+                        source_call_id: "test-call",
+                        content: "Public task tests passed."
+                      }
+                    ]
+                  }
+                }
+              ]
+            });
+            await writeFile(
+              path.join(input.runRoot, execution.replayTrajectoryArtifact.path),
+              raw
+            );
+            return {
+              ...execution,
+              replayTrajectoryArtifact: {
+                ...execution.replayTrajectoryArtifact,
+                sha256: `sha256:${createHash("sha256").update(raw).digest("hex")}`,
+                freezeManifest: freezeManifest(input.task.name, raw, harness)
+              }
+            };
+          }
+        };
+      };
+      const result = await runExperienceReplay(config, {
+        preflight: admitted,
+        dependencies
+      });
+      const manifest = JSON.parse(
+        await readFile(path.join(config.output_dir, "manifest.json"), "utf8")
+      ) as { pins: { terminal_bench_commit: string } };
+      expect(manifest.pins.terminal_bench_commit).toBe(
+        harness === "claude"
+          ? "452bf305c6daa62fc59061d22133a7cbc7c1572e"
+          : "2b0442c3c583b710ca8da14c8e601b99f2f1f244"
+      );
+      expect(forbidden).not.toHaveBeenCalled();
+      expect(
+        events.filter((event) => event.startsWith("replay:"))
+      ).toHaveLength(4);
+      expect(
+        events
+          .filter((event) => event.startsWith("replay:"))
+          .every((event) => event.endsWith(":cold"))
+      ).toBe(true);
+      const report = JSON.parse(
+        await readFile(
+          path.join(path.dirname(result.reportPath), "summary.json"),
+          "utf8"
+        )
+      ) as { scope: string };
+      expect(report).toMatchObject({
+        benchmark_kind: "koed_cold_baseline",
+        attemptedReplayCount: 4,
+        preparationCostUsd: 0,
+        judgeOverheadCostUsd: 0,
+        comparisons: [],
+        trajectoryJudgments: []
+      });
+      expect(report).toMatchObject({
+        failureCount: 0,
+        baselineSummary: { attempted: 4, scored: 4 }
+      });
+      const published = await readdir(
+        path.join(config.output_dir, "attempts"),
+        { recursive: true }
+      );
+      expect(
+        published.some((entry) => entry.endsWith("sanitized-trajectory.json"))
+      ).toBe(false);
+      expect(report.scope).toContain("no Memory-effect estimate");
+      const replayCount = events.filter((event) =>
+        event.startsWith("replay:")
+      ).length;
+      await resumeExperienceReplay(config.output_dir, {
+        preflight: admitted,
+        dependencies
+      });
+      expect(
+        events.filter((event) => event.startsWith("replay:"))
+      ).toHaveLength(replayCount);
+      expect(events.filter((event) => event === "teardown")).toHaveLength(2);
+      expect(forbidden).not.toHaveBeenCalled();
+    }
+  );
+
+  it("rejects cold baseline guidance and tears down an aborted cold caller", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-cold-abort-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const base = await preflightExperienceReplay({ config });
+    const admitted = {
+      ...base,
+      runPlan: createColdBaselineRunPlan(config, base.runPlan.sourceTaskDigests)
+    };
+    await expect(
+      runExperienceReplay(config, {
+        preflight: admitted,
+        dependencies: fakeDependencies([]),
+        oracleBrief: "guidance"
+      })
+    ).rejects.toThrow("cannot use source");
+    const controller = new AbortController();
+    const reason = new Error("stop cold baseline");
+    controller.abort(reason);
+    const events: string[] = [];
+    await expect(
+      runExperienceReplay(config, {
+        preflight: admitted,
+        dependencies: fakeDependencies(events),
+        signal: controller.signal
+      })
+    ).rejects.toBe(reason);
+    expect(events).toEqual(["teardown"]);
+  });
+
+  it("retains a safe native postprocessing diagnostic without treating its snapshot as a score", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-native-failure-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const base = await preflightExperienceReplay({ config });
+    const admitted = {
+      ...base,
+      runPlan: createColdBaselineRunPlan(
+        config,
+        base.runPlan.sourceTaskDigests,
+        1
+      )
+    };
+    const diagnostic: HarborFailureDiagnostic = {
+      schema_version: "koed-harbor-failure-v1",
+      stage: "postprocessing",
+      code: "HARBOR_POSTPROCESSING_FAILED",
+      exception_kind: "type",
+      native_metadata_sha256: null
+    };
+    const dependencies = fakeDependencies([]);
+    const createReplay = dependencies.createReplay;
+    dependencies.createReplay = async (input) => {
+      const replay = await createReplay(input);
+      return {
+        ...replay,
+        async run(args) {
+          await replay.run(args);
+          throw new HarborClientError("process-exit", "Safe native failure", {
+            contractCode: diagnostic.code,
+            nativeDiagnostic: diagnostic
+          });
+        }
+      };
+    };
+    await runExperienceReplay(config, { preflight: admitted, dependencies });
+    const report = JSON.parse(
+      await readFile(
+        path.join(config.output_dir, "report/summary.json"),
+        "utf8"
+      )
+    ) as {
+      attempts: Array<{
+        reward: number | null;
+        failurePhase: string;
+        infrastructureCode: string;
+      }>;
+    };
+    expect(report.attempts).toHaveLength(base.runPlan.sourceTaskDigests.length);
+    expect(report.attempts[0]).toMatchObject({
+      reward: null,
+      failurePhase: "verifier",
+      infrastructureCode: "HARBOR_POSTPROCESSING_FAILED"
+    });
+    const attempts = path.join(config.output_dir, "attempts");
+    const files = await readdir(attempts, { recursive: true });
+    const file = files.find((entry) => entry.endsWith("native-failure.json"));
+    expect(file).toBeDefined();
+    expect(
+      JSON.parse(await readFile(path.join(attempts, file!), "utf8"))
+    ).toEqual(diagnostic);
+  });
+
+  it.each([
+    "MCP_BRIDGE_READINESS_TOOLS_UNAVAILABLE",
+    "MCP_BRIDGE_READINESS_TCP_TIMEOUT"
+  ])(
+    "retains %s as an ungraded pre-coding infrastructure outcome",
+    async (code) => {
+      const root = await mkdtemp(
+        path.join(os.tmpdir(), "koed-readiness-failure-")
+      );
+      const config = smokeConfig(path.join(root, "run"));
+      const base = await preflightExperienceReplay({ config });
+      const admitted = {
+        ...base,
+        runPlan: createColdBaselineRunPlan(
+          config,
+          base.runPlan.sourceTaskDigests,
+          1
+        )
+      };
+      const diagnostic = parseHarborFailureDiagnostic({
+        schema_version: "koed-harbor-failure-v1",
+        stage: "agent",
+        code,
+        exception_kind: "contract",
+        native_metadata_sha256: null
+      });
+      const events: string[] = [];
+      const dependencies = fakeDependencies(events);
+      const createReplay = dependencies.createReplay;
+      dependencies.createReplay = async (input) => {
+        const replay = await createReplay(input);
+        return {
+          ...replay,
+          run: async ({ lifecycle }) => {
+            const event = {
+              schema_version: "koed-harbor-lifecycle-v1" as const,
+              attempt_kind: "replay" as const,
+              event: "agent_started" as const,
+              trial_id: `preflight-${input.task.name}`,
+              task_name: input.task.name,
+              timestamp: new Date(0).toISOString()
+            };
+            await lifecycle.onAgentStarted?.(event);
+            try {
+              throw new HarborClientError(
+                "process-exit",
+                "Safe pre-coding failure",
+                {
+                  contractCode: diagnostic.code,
+                  nativeDiagnostic: diagnostic
+                }
+              );
+            } finally {
+              await lifecycle.onAgentEnded?.({
+                ...event,
+                event: "agent_ended"
+              });
+            }
+          }
+        };
+      };
+      await runExperienceReplay(config, { preflight: admitted, dependencies });
+      const report = JSON.parse(
+        await readFile(
+          path.join(config.output_dir, "report/summary.json"),
+          "utf8"
+        )
+      ) as {
+        attempts: Array<{
+          reward: number | null;
+          passed: boolean | null;
+          failureKind: string;
+          failurePhase: string;
+          infrastructureCode: string;
+        }>;
+      };
+      expect(report.attempts).toHaveLength(
+        base.runPlan.sourceTaskDigests.length
+      );
+      for (const attempt of report.attempts) {
+        expect(attempt).toMatchObject({
+          reward: null,
+          passed: null,
+          failureKind: "infrastructure",
+          failurePhase: "agent",
+          infrastructureCode: code
+        });
+      }
+      const attempts = path.join(config.output_dir, "attempts");
+      const files = (await readdir(attempts, { recursive: true })).filter(
+        (entry) => entry.endsWith("native-failure.json")
+      );
+      expect(files).toHaveLength(report.attempts.length);
+      for (const file of files)
+        expect(
+          JSON.parse(await readFile(path.join(attempts, file), "utf8"))
+        ).toEqual(diagnostic);
+      expect(events.filter((event) => event.startsWith("close:"))).toHaveLength(
+        report.attempts.length
+      );
+      expect(events.at(-1)).toBe("teardown");
+    }
+  );
+
+  it("cancels active cold work, closes its handle, and stops the remaining cohort", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-cold-cancel-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const base = await preflightExperienceReplay({ config });
+    const admitted = {
+      ...base,
+      runPlan: createColdBaselineRunPlan(
+        config,
+        base.runPlan.sourceTaskDigests,
+        2
+      )
+    };
+    const events: string[] = [];
+    const dependencies = fakeDependencies(events);
+    const createReplay = dependencies.createReplay;
+    const controller = new AbortController();
+    const reason = new Error("cancel active baseline");
+    let starts = 0;
+    dependencies.createReplay = async (input) => {
+      const handle = await createReplay(input);
+      return {
+        ...handle,
+        async run({ signal }) {
+          starts += 1;
+          expect(signal?.aborted).toBe(false);
+          controller.abort(reason);
+          expect(signal?.aborted).toBe(true);
+          throw reason;
+        }
+      };
+    };
+    await expect(
+      runExperienceReplay(config, {
+        preflight: admitted,
+        dependencies,
+        signal: controller.signal
+      })
+    ).rejects.toBe(reason);
+    expect(starts).toBe(1);
+    expect(events.filter((event) => event.startsWith("close:"))).toHaveLength(
+      1
+    );
+    expect(events.at(-1)).toBe("teardown");
+  });
+
+  it("starts no work for an aborted caller and still tears down", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    const events: string[] = [];
+    const controller = new AbortController();
+    const reason = new Error("Caller stopped the run");
+    controller.abort(reason);
+    await expect(
+      runExperienceReplay(config, {
+        preflight: admitted,
+        dependencies: fakeDependencies(events),
+        signal: controller.signal
+      })
+    ).rejects.toBe(reason);
+    expect(events).toEqual(["teardown"]);
+  });
+
+  it("forwards caller abort to source work and does not start preparation", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    const events: string[] = [];
+    const dependencies = fakeDependencies(events);
+    const controller = new AbortController();
+    const reason = new Error("Caller cancelled active source");
+    let sourceStarts = 0;
+    dependencies.runSource = async ({ signal }) => {
+      sourceStarts += 1;
+      expect(signal?.aborted).toBe(false);
+      controller.abort(reason);
+      expect(signal?.aborted).toBe(true);
+      throw reason;
+    };
+    await expect(
+      runExperienceReplay(config, {
+        preflight: admitted,
+        dependencies,
+        signal: controller.signal
+      })
+    ).rejects.toBe(reason);
+    expect(sourceStarts).toBe(1);
+    expect(events).toEqual(["teardown"]);
+    const journal = await readFile(
+      path.join(config.output_dir, "journal.jsonl"),
+      "utf8"
+    );
+    expect(journal).not.toContain('"phase":"canonical_koed_ingestion"');
+  });
+
   it("runs every phase through attested product boundaries without synthetic outcomes", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
     const output = path.join(root, "run");
@@ -1079,7 +1564,7 @@ describe("unified experience replay coordinator", () => {
     ).rejects.toThrow("brief differs from the run plan");
   }, 30_000);
 
-  it("hydrates a private oracle corpus for the repeated four-arm study", async () => {
+  it("hydrates audited sources and preserves native campaign failure when helper pricing is unknown", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "koed-oracle-repeat-"));
     const task = {
       name: "terminal-bench/synthetic-alpha",
@@ -1112,7 +1597,7 @@ describe("unified experience replay coordinator", () => {
       model: "gpt-5.6-luna",
       reasoningEffort: "low",
       task: { name: task.name, digest: task.task_digest },
-      codex: { version: "0.0.0-test" },
+      codex: { version: "deterministic-fake" },
       taskImage: {
         taskName: task.name,
         taskDigest: task.task_digest,
@@ -1150,7 +1635,71 @@ describe("unified experience replay coordinator", () => {
         identity: corpusIdentity
       }
     });
-    const corpusArtifact = await inspectOracleCorpusArtifact(corpusLocation);
+    const originalCorpusArtifact =
+      await inspectOracleCorpusArtifact(corpusLocation);
+    const auditedTrajectory = structuredClone(
+      originalCorpusArtifact.source.sanitization.trajectory
+    );
+    const message = "Added tests/public_regression.py";
+    const messageIndex = auditedTrajectory.steps.length - 1;
+    auditedTrajectory.steps[messageIndex]!.message = message;
+    const auditedRaw = JSON.stringify(auditedTrajectory);
+    const hash = (text: string) =>
+      createHash("sha256").update(text).digest("hex");
+    const sourcePathPolicy: SourcePathPolicy = {
+      schemaVersion: "koed-source-path-policy-v1",
+      taskDigest: task.task_digest,
+      agentImage: corpusIdentity.taskImage.immutableReference,
+      verifierImage: `registry.invalid/verifier@sha256:${"7".repeat(64)}`,
+      publicAgentRoot: "/app",
+      publicTestRoots: ["/app/tests"],
+      review: "public-agent-image-paths-no-verifier-mounts-or-symlinks",
+      captureAudit: {
+        schemaVersion: "koed-source-capture-audit-v1",
+        reviewNonce: "8".repeat(32),
+        captureSha256: hash(auditedRaw),
+        taskDigest: task.task_digest,
+        agentImage: corpusIdentity.taskImage.immutableReference,
+        verifierImage: `registry.invalid/verifier@sha256:${"7".repeat(64)}`,
+        review:
+          "operator-reviewed-exact-capture-public-paths-cwd-image-no-verifier-mounts-or-symlinks",
+        entries: [
+          {
+            jsonPointer: `/steps/${messageIndex}/message`,
+            stringSha256: hash(message),
+            lexemeStart: message.indexOf("tests/"),
+            pathLexeme: "tests/public_regression.py",
+            canonicalPublicPath: "/app/tests/public_regression.py"
+          }
+        ]
+      }
+    };
+    const auditedSource = {
+      ...originalCorpusArtifact.source,
+      sanitization: sanitizeAtifTrajectory(auditedRaw, {
+        taskDigest: task.task_digest,
+        sourceAttemptId: originalCorpusArtifact.source.sourceAttemptId,
+        freezeManifest: freezeManifest(task.name, auditedRaw),
+        countEmbeddingTokens: () => 1,
+        sourcePathPolicy
+      })
+    };
+    const corpusArtifact = await persistOracleCorpusArtifact(
+      {
+        ...corpusLocation,
+        corpusDirectory: path.join(root, "audited-corpus", "synthetic-alpha")
+      },
+      {
+        identity: { ...corpusIdentity, sourcePathPolicy },
+        oracleBrief: brief,
+        source: auditedSource,
+        corpus: buildOracleCorpus({
+          oracleBrief: brief,
+          oracleBriefSha256: briefSha256,
+          source: auditedSource
+        })
+      }
+    );
 
     const repeatedConfig = productProofConfig(path.join(root, "repeat-run"));
     const repeatedPlan = createOracleSeededRepeatedStudyRunPlan(
@@ -1205,6 +1754,20 @@ describe("unified experience replay coordinator", () => {
     });
 
     expect(result.replayAttemptCount).toBe(40);
+    const repeatedReport = JSON.parse(
+      await readFile(
+        path.join(repeatedConfig.output_dir, "report/summary.json"),
+        "utf8"
+      )
+    ) as {
+      attempts: Array<{ failureCategory: string | null }>;
+    };
+    expect(repeatedReport.attempts).toHaveLength(40);
+    expect(
+      repeatedReport.attempts.every(
+        (attempt) => attempt.failureCategory === null
+      )
+    ).toBe(true);
     expect(events.some((event) => event.startsWith("source:"))).toBe(false);
     expect(
       events.filter((event) => event.startsWith("template:"))
@@ -1234,19 +1797,22 @@ describe("unified experience replay coordinator", () => {
       )
     ).toEqual(corpusArtifact);
 
-    const campaign = campaignConfig(path.join(root, "campaign-run"));
+    const campaign = {
+      ...campaignConfig(path.join(root, "campaign-run")),
+      maximum_top_level_attempt_cost_usd: 0.25
+    };
     const secondTaskDigest = `sha256:${"b".repeat(64)}`;
     const secondSourceAttemptId = `oracle:qualified:${secondTaskDigest}`;
     const secondSource = {
-      ...corpusArtifact.source,
+      ...originalCorpusArtifact.source,
       taskDigest: secondTaskDigest,
       sourceAttemptId: secondSourceAttemptId,
       sanitization: materializeSanitizedAtifTrajectory(
-        corpusArtifact.source.sanitization.trajectory,
+        originalCorpusArtifact.source.sanitization.trajectory,
         {
           taskDigest: secondTaskDigest,
           sourceAttemptId: secondSourceAttemptId,
-          sourceManifest: corpusArtifact.source.sanitization.manifest
+          sourceManifest: originalCorpusArtifact.source.sanitization.manifest
         }
       )
     };
@@ -1313,6 +1879,11 @@ describe("unified experience replay coordinator", () => {
       requireMemoryAnswer?: boolean;
     }> = [];
     const campaignDependencies = fakeDependencies(campaignEvents);
+    campaignDependencies.countEmbeddingTokens = async () => {
+      throw new Error(
+        "Native-outcome campaign must not require target tokenization"
+      );
+    };
     const prepareCampaignTemplate =
       campaignDependencies.prepareCampaignTemplate!;
     campaignDependencies.prepareCampaignTemplate = async (input) => ({
@@ -1331,7 +1902,76 @@ describe("unified experience replay coordinator", () => {
           ? {}
           : { requireMemoryAnswer: input.requireMemoryAnswer })
       });
-      return createCampaignReplay(input);
+      const handle = await createCampaignReplay(input);
+      return {
+        ...handle,
+        async run(options) {
+          const execution = await handle.run(options);
+          if (!execution.telemetry.codex?.metrics)
+            throw new Error("Missing native usage fixture");
+          execution.telemetry.codex.metrics = {
+            ...execution.telemetry.codex.metrics,
+            costs: {
+              providerBilledUsd: null,
+              apiEquivalentUsd: 0.5,
+              subscriptionUsd: null
+            },
+            tokens: {
+              uncachedInput: 11,
+              cachedInput: 3,
+              output: 7,
+              reasoning: 2
+            }
+          };
+          if (!execution.telemetry.harbor?.metrics)
+            throw new Error("Missing native verifier fixture");
+          execution.telemetry.harbor.metrics = {
+            ...execution.telemetry.harbor.metrics,
+            reward: 0,
+            passed: false
+          };
+          if (!execution.telemetry.modelWorkflows?.metrics)
+            throw new Error("Missing helper usage fixture");
+          execution.telemetry.modelWorkflows.metrics = {
+            ...execution.telemetry.modelWorkflows.metrics,
+            memoryAnswer: {
+              calls: 1,
+              failures: 0,
+              durationMs: 1,
+              tokens: {
+                uncachedInput: 5,
+                cachedInput: 2,
+                output: 3,
+                reasoning: 1
+              },
+              costs: {
+                providerBilledUsd: null,
+                apiEquivalentUsd: null,
+                subscriptionUsd: null
+              }
+            }
+          };
+          const capturePath = path.join(
+            input.runRoot,
+            execution.replayTrajectoryArtifact.path
+          );
+          const raw = JSON.parse(await readFile(capturePath, "utf8")) as {
+            steps: Array<{ message: string }>;
+          };
+          raw.steps.at(-1)!.message =
+            "Checked tests/new_public_case.py after recalling tests/public_regression.py";
+          const frozen = JSON.stringify(raw);
+          await writeFile(capturePath, frozen);
+          return {
+            ...execution,
+            replayTrajectoryArtifact: {
+              ...execution.replayTrajectoryArtifact,
+              sha256: `sha256:${hash(frozen)}`,
+              freezeManifest: freezeManifest(input.task.name, frozen)
+            }
+          };
+        }
+      };
     };
     const campaignResult = await runExperienceReplay(campaign, {
       preflight: {
@@ -1349,6 +1989,44 @@ describe("unified experience replay coordinator", () => {
       ])
     });
     expect(campaignResult.replayAttemptCount).toBe(1);
+    const nativeCampaignReport = JSON.parse(
+      await readFile(
+        path.join(campaign.output_dir, "report/summary.json"),
+        "utf8"
+      )
+    ) as {
+      attempts: Array<{
+        reward: number;
+        passed: boolean;
+        failureCategory: string | null;
+        tokenUsage: unknown;
+      }>;
+    };
+    expect(nativeCampaignReport.attempts[0]).toMatchObject({
+      reward: 0,
+      passed: false,
+      failureCategory: null,
+      costUsd: null,
+      costs: { apiEquivalentUsd: null },
+      tokenUsage: {
+        uncachedInput: 16,
+        cachedInput: 5,
+        output: 10,
+        reasoning: 3
+      }
+    });
+    const admission = JSON.parse(
+      await readFile(
+        path.join(campaign.output_dir, "cost-admission.json"),
+        "utf8"
+      )
+    ) as { jobs: Array<{ status: string; observedCostUsd: number }> };
+    expect(admission.jobs).toEqual([
+      expect.objectContaining({
+        status: "completed",
+        observedCostUsd: 0.5
+      })
+    ]);
     expect(
       campaignEvents.filter((event) => event.startsWith("source:"))
     ).toHaveLength(0);
@@ -1370,8 +2048,8 @@ describe("unified experience replay coordinator", () => {
     ) as { completedEvaluations: number; passedTasks: number; score: number };
     expect(progress).toMatchObject({
       completedEvaluations: 1,
-      passedTasks: 1,
-      score: 1
+      passedTasks: 0,
+      score: 0
     });
     const merged = await mergeOracleCampaignRuns({
       runDirectories: [campaign.output_dir],
@@ -1382,8 +2060,8 @@ describe("unified experience replay coordinator", () => {
     expect(merged.progress).toMatchObject({
       selectedTasks: 1,
       completedEvaluations: 1,
-      passedTasks: 1,
-      score: 1
+      passedTasks: 0,
+      score: 0
     });
 
     const qualification = campaignConfig(path.join(root, "qualification-run"));
@@ -1447,6 +2125,105 @@ describe("unified experience replay coordinator", () => {
     expect(
       qualificationEvents.filter((event) => event.startsWith("source:"))
     ).toHaveLength(2);
+    const quotaConfig = campaignConfig(
+      path.join(root, "qualification-quota-run")
+    );
+    const quotaPreflight = {
+      ...base,
+      config: quotaConfig,
+      runPlan: createOracleCorpusQualificationRunPlan(
+        quotaConfig,
+        [task.task_digest],
+        qualificationManifest.manifestSha256,
+        2
+      ),
+      pins: { ...base.pins, selectedTasks: [task] },
+      recordedRunAttestation: {
+        taskImages: [corpusIdentity.taskImage],
+        hostCodex: base.recordedRunAttestation?.hostCodex as never,
+        containerCodex: base.recordedRunAttestation?.containerCodex as never
+      }
+    };
+    const quotaDependencies = fakeDependencies([]);
+    const quotaSource = quotaDependencies.runSource;
+    let quotaCalls = 0;
+    quotaDependencies.runSource = async (input) => {
+      quotaCalls += 1;
+      if (quotaCalls === 2)
+        throw new SubscriptionQuotaExhaustedError({
+          provider: "codex",
+          source: "native_error",
+          kind: "subscription_exhausted",
+          scope: null,
+          status: "exhausted",
+          usedPercent: null,
+          resetsAt: null,
+          windowMinutes: null,
+          observedAt: new Date().toISOString()
+        });
+      const source = await quotaSource(input);
+      return { ...source, passed: false, reward: 0 };
+    };
+    const quotaCorpus = path.join(root, "quota-corpora");
+    await expect(
+      qualifyOracleCorpusCollection({
+        preflight: quotaPreflight,
+        dependencies: quotaDependencies,
+        manifest: qualificationManifest,
+        corpusDirectory: quotaCorpus
+      })
+    ).rejects.toThrow("Subscription quota exhausted");
+    const failedSourcePath = path.join(
+      quotaConfig.output_dir,
+      "qualification",
+      task.name
+        .replace(/^terminal-bench\//u, "")
+        .replace(/[^a-zA-Z0-9._-]/gu, "-"),
+      "attempt-1/result.json"
+    );
+    const failedSourceBytes = await readFile(failedSourcePath, "utf8");
+    const resumedEvents: string[] = [];
+    const quotaResumed = await qualifyOracleCorpusCollection({
+      preflight: quotaPreflight,
+      dependencies: fakeDependencies(resumedEvents),
+      manifest: qualificationManifest,
+      corpusDirectory: quotaCorpus,
+      resume: true,
+      acknowledgeUnknownQuotaReset: true
+    });
+    expect(quotaResumed.results).toEqual([
+      expect.objectContaining({ status: "qualified", attempts: 2 })
+    ]);
+    expect(
+      resumedEvents.filter((event) => event.startsWith("source:"))
+    ).toHaveLength(1);
+    expect(await readFile(failedSourcePath, "utf8")).toBe(failedSourceBytes);
+    const quotaJournal = (
+      await readFile(path.join(quotaConfig.output_dir, "journal.jsonl"), "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type: string;
+            attemptId: string;
+            executionGeneration: number;
+            failureCategory: string | null;
+          }
+      );
+    expect(
+      quotaJournal
+        .filter(
+          (entry) =>
+            entry.type === "attempt_result" &&
+            entry.attemptId === `qualify:${task.task_digest}:2`
+        )
+        .map((entry) => [entry.executionGeneration, entry.failureCategory])
+    ).toEqual([
+      [1, "subscription_quota_interrupted"],
+      [2, null]
+    ]);
     const qualifiedCollection =
       await import("./oracle-corpus-collection.js").then(
         ({ inspectOracleCorpusCollection }) =>
@@ -1573,6 +2350,113 @@ describe("unified experience replay coordinator", () => {
         infrastructureCode: "OUTPUT_ALREADY_EXISTS"
       })
     ]);
+
+    const fatalConfig = campaignConfig(
+      path.join(root, "qualification-fatal-run")
+    );
+    const fatalDependencies = fakeDependencies([]);
+    let fatalAttempts = 0;
+    const fatal = new Error("Wrapped qualification failure", {
+      cause: new AggregateError(
+        [
+          Object.assign(new Error("Stop unconfirmed"), {
+            category: "cleanup-unconfirmed"
+          })
+        ],
+        "Cleanup failed"
+      )
+    });
+    fatalDependencies.runSource = async () => {
+      fatalAttempts += 1;
+      throw fatal;
+    };
+    const fatalTeardownFailure = new Error("Qualification teardown failed");
+    fatalDependencies.teardown = async () => {
+      throw fatalTeardownFailure;
+    };
+    await expect(
+      qualifyOracleCorpusCollection({
+        preflight: {
+          ...base,
+          config: fatalConfig,
+          runPlan: createOracleCorpusQualificationRunPlan(
+            fatalConfig,
+            [task.task_digest],
+            qualificationManifest.manifestSha256,
+            2
+          ),
+          pins: { ...base.pins, selectedTasks: [task] },
+          recordedRunAttestation: {
+            taskImages: [corpusIdentity.taskImage],
+            hostCodex: base.recordedRunAttestation?.hostCodex as never,
+            containerCodex: base.recordedRunAttestation?.containerCodex as never
+          }
+        },
+        dependencies: fatalDependencies,
+        manifest: qualificationManifest,
+        corpusDirectory: path.join(root, "fatal-qualified-corpora")
+      })
+    ).rejects.toMatchObject({
+      cause: fatal,
+      errors: [fatal, fatalTeardownFailure]
+    });
+    expect(fatalAttempts).toBe(1);
+    expect(
+      JSON.parse(
+        await readFile(
+          path.join(
+            fatalConfig.output_dir,
+            "qualification-scheduler-failure.json"
+          ),
+          "utf8"
+        )
+      )
+    ).toMatchObject({
+      stopReason: "cleanup_unconfirmed",
+      activeJobs: 0
+    });
+    for (const abortBeforeStart of [true, false]) {
+      const cancelledConfig = campaignConfig(
+        path.join(root, `qualification-cancelled-${abortBeforeStart}`)
+      );
+      const cancelledEvents: string[] = [];
+      const cancelledDependencies = fakeDependencies(cancelledEvents);
+      const controller = new AbortController();
+      const reason = new Error("Caller cancelled qualification");
+      let attempts = 0;
+      if (abortBeforeStart) controller.abort(reason);
+      cancelledDependencies.runSource = async ({ signal }) => {
+        attempts += 1;
+        expect(signal?.aborted).toBe(false);
+        controller.abort(reason);
+        expect(signal?.aborted).toBe(true);
+        throw reason;
+      };
+      await expect(
+        qualifyOracleCorpusCollection({
+          preflight: {
+            ...base,
+            config: cancelledConfig,
+            runPlan: createOracleCorpusQualificationRunPlan(
+              cancelledConfig,
+              [task.task_digest],
+              qualificationManifest.manifestSha256,
+              2
+            ),
+            pins: { ...base.pins, selectedTasks: [task] }
+          },
+          dependencies: cancelledDependencies,
+          manifest: qualificationManifest,
+          corpusDirectory: path.join(
+            root,
+            `cancelled-corpora-${abortBeforeStart}`
+          ),
+          signal: controller.signal
+        })
+      ).rejects.toBe(reason);
+      expect(attempts).toBe(abortBeforeStart ? 0 : 1);
+      expect(cancelledEvents).toEqual(["teardown"]);
+    }
   }, 30_000);
 
   it("rejects database clone reuse and revokes through the Harbor lifecycle", async () => {
@@ -1720,13 +2604,19 @@ describe("unified experience replay coordinator", () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
     const config = smokeConfig(path.join(root, "run"));
     const admitted = await preflightExperienceReplay({ config });
-    const interrupted = fakeDependencies([]);
+    const events: string[] = [];
+    const interrupted = fakeDependencies(events);
     const prepareTemplate = interrupted.prepareTemplate;
+    const preparationFailure = new Error(
+      "synthetic template preparation interruption"
+    );
+    const createReplay = vi.spyOn(interrupted, "createReplay");
+    const judgeTrajectory = vi.spyOn(interrupted, "judgeTrajectory");
     let failed = false;
     interrupted.prepareTemplate = async (input) => {
       if (!failed) {
         failed = true;
-        throw new Error("synthetic template preparation interruption");
+        throw preparationFailure;
       }
       return prepareTemplate(input);
     };
@@ -1736,7 +2626,51 @@ describe("unified experience replay coordinator", () => {
         preflight: admitted,
         dependencies: interrupted
       })
-    ).rejects.toThrow("synthetic template preparation interruption");
+    ).rejects.toBe(preparationFailure);
+    expect(events.at(-1)).toBe("teardown");
+    expect(createReplay).not.toHaveBeenCalled();
+    expect(judgeTrajectory).not.toHaveBeenCalled();
+    const failurePaths = await readdir(
+      path.join(config.output_dir, "preparation-failures")
+    );
+    expect(failurePaths).toHaveLength(1);
+    const failurePath = path.join(
+      config.output_dir,
+      "preparation-failures",
+      failurePaths[0]!
+    );
+    const failureBytes = await readFile(failurePath, "utf8");
+    expect(JSON.parse(failureBytes)).toMatchObject({
+      schema: "koed-experience-replay-preparation-failure-v1",
+      status: "failed",
+      phase: "template_creation",
+      failureCategory: "preparation_failed",
+      cancelled: false
+    });
+    const failureReceipt = JSON.parse(failureBytes) as {
+      attemptSequence: number;
+      failureDiagnosticPath: string;
+    };
+    expect(Number.isSafeInteger(failureReceipt.attemptSequence)).toBe(true);
+    expect(
+      JSON.parse(
+        await readFile(
+          path.join(config.output_dir, failureReceipt.failureDiagnosticPath),
+          "utf8"
+        )
+      )
+    ).toMatchObject({
+      phase: "template_creation",
+      primary: { type: "error", message: "[redacted]" }
+    });
+    expect(
+      JSON.parse(
+        await readFile(
+          path.join(config.output_dir, "attestations/cleanup.json"),
+          "utf8"
+        )
+      )
+    ).toMatchObject({ complete: true });
     await expect(
       readFile(path.join(config.output_dir, "preparation-telemetry.json"))
     ).rejects.toMatchObject({ code: "ENOENT" });
@@ -1747,6 +2681,18 @@ describe("unified experience replay coordinator", () => {
     const journalBeforeWrongCommand = await readFile(
       path.join(config.output_dir, "journal.jsonl"),
       "utf8"
+    );
+    expect(
+      journalBeforeWrongCommand
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as unknown)
+    ).toContainEqual(
+      expect.objectContaining({
+        type: "phase",
+        phase: "template_creation",
+        status: "blocked"
+      })
     );
     await expect(
       runExperienceReplay(config, {
@@ -1800,6 +2746,128 @@ describe("unified experience replay coordinator", () => {
       completedJobs: 1,
       failedJobs: 0
     });
+    expect(await readFile(failurePath, "utf8")).toBe(failureBytes);
+  });
+
+  it("retains the preparation error and failed cleanup receipt when teardown also fails", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    const dependencies = fakeDependencies([]);
+    const preparationFailure = new Error("preparation connection lost", {
+      cause: Object.assign(new Error("out of memory"), {
+        code: "53200",
+        query: "select private_content"
+      })
+    });
+    const teardownFailure = Object.assign(
+      new Error("database cleanup unavailable"),
+      { code: "ECONNRESET" }
+    );
+    dependencies.prepareTemplate = async () => {
+      throw preparationFailure;
+    };
+    dependencies.teardown = async () => {
+      throw teardownFailure;
+    };
+    await expect(
+      runExperienceReplay(config, { preflight: admitted, dependencies })
+    ).rejects.toMatchObject({
+      cause: preparationFailure,
+      errors: [preparationFailure, teardownFailure]
+    });
+    const cleanupReceipt = JSON.parse(
+      await readFile(
+        path.join(config.output_dir, "attestations/cleanup.json"),
+        "utf8"
+      )
+    ) as { complete: boolean; failureDiagnosticPath: string };
+    expect(cleanupReceipt.complete).toBe(false);
+    const diagnosticPath = path.join(
+      config.output_dir,
+      cleanupReceipt.failureDiagnosticPath
+    );
+    const diagnosticBytes = await readFile(diagnosticPath, "utf8");
+    expect(JSON.parse(diagnosticBytes)).toMatchObject({
+      phase: "teardown",
+      primary: { cause: { code: "53200" } },
+      cleanup: { code: "ECONNRESET" }
+    });
+    expect((await stat(diagnosticPath)).mode & 0o777).toBe(0o600);
+    expect(diagnosticBytes).not.toContain("private_content");
+    expect(
+      await readdir(path.join(config.output_dir, "preparation-failures"))
+    ).toHaveLength(1);
+  });
+
+  it("publishes the latest resumed cleanup while retaining immutable attempt evidence", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    await runExperienceReplay(config, {
+      preflight: admitted,
+      dependencies: fakeDependencies([])
+    });
+    const latestPath = path.join(
+      config.output_dir,
+      "attestations/cleanup.json"
+    );
+    const firstBytes = await readFile(latestPath, "utf8");
+    const first = JSON.parse(firstBytes) as {
+      complete: boolean;
+      attemptPath: string;
+      attemptSequence: number;
+    };
+    expect(first.complete).toBe(true);
+    const resumed = fakeDependencies([]);
+    const cleanupFailure = new Error("resumed cleanup unavailable");
+    resumed.teardown = async () => {
+      throw cleanupFailure;
+    };
+    await expect(
+      resumeExperienceReplay(config.output_dir, {
+        preflight: admitted,
+        dependencies: resumed
+      })
+    ).rejects.toBe(cleanupFailure);
+    const latestBytes = await readFile(latestPath, "utf8");
+    const latest = JSON.parse(latestBytes) as typeof first;
+    expect(latest.complete).toBe(false);
+    expect(latest.attemptSequence).toBeGreaterThan(first.attemptSequence);
+    expect(
+      await readFile(path.join(config.output_dir, first.attemptPath), "utf8")
+    ).toBe(firstBytes);
+    expect(
+      await readFile(path.join(config.output_dir, latest.attemptPath), "utf8")
+    ).toBe(latestBytes);
+  });
+
+  it("reports cleanup receipt publication failure without losing the preparation cause", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    const dependencies = fakeDependencies([]);
+    const preparationFailure = new Error("preparation connection lost");
+    dependencies.prepareTemplate = async () => {
+      throw preparationFailure;
+    };
+    dependencies.teardown = async () => {
+      await mkdir(path.join(config.output_dir, "attestations/cleanup.json"), {
+        recursive: true
+      });
+    };
+    await expect(
+      runExperienceReplay(config, { preflight: admitted, dependencies })
+    ).rejects.toMatchObject({
+      cause: preparationFailure,
+      errors: [preparationFailure, { code: "EISDIR" }]
+    });
+    expect(
+      await readdir(path.join(config.output_dir, "attestations/cleanup"))
+    ).toHaveLength(1);
+    await expect(
+      readFile(path.join(config.output_dir, ".experience-replay.lease"))
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("resumes a completed run without duplicating source or replay attempts", async () => {
@@ -1989,6 +3057,154 @@ describe("unified experience replay coordinator", () => {
     ).toHaveLength(1);
   });
 
+  it("retains the official completed outcome when helper quota pauses the next admission", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    const dependencies = fakeDependencies([]);
+    const original = dependencies.createReplay;
+    let completedId = "";
+    dependencies.createReplay = async (input) => {
+      const replay = await original(input);
+      if (completedId) return replay;
+      completedId = `replay:${input.task.taskDigest}:${input.condition}:${input.repeat}`;
+      return {
+        ...replay,
+        run: async (runInput) => {
+          const completed = await replay.run(runInput);
+          await writeSubscriptionPause(
+            input.runRoot,
+            parseSubscriptionQuotaEvent("codex", {
+              type: "error",
+              message: "You've hit your usage limit"
+            })[0]!
+          );
+          return completed;
+        }
+      };
+    };
+    await expect(
+      runExperienceReplay(config, { preflight: admitted, dependencies })
+    ).rejects.toThrow("Subscription quota exhausted");
+    const adoptTemplate: NonNullable<
+      ExperienceReplayCoordinatorDependencies["adoptTemplate"]
+    > = async (template) => template;
+    await resumeExperienceReplay(config.output_dir, {
+      preflight: admitted,
+      dependencies: fakeDependencies([], { adoptTemplate }),
+      acknowledgeUnknownQuotaReset: true
+    });
+    const entries = (
+      await readFile(path.join(config.output_dir, "journal.jsonl"), "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type: string;
+            attemptId: string;
+            executionGeneration: number;
+            failureCategory: string | null;
+            reward: number | null;
+          }
+      );
+    const completedResults = entries.filter(
+      (entry) =>
+        entry.type === "attempt_result" && entry.attemptId === completedId
+    );
+    expect(completedResults).toHaveLength(1);
+    expect(completedResults[0]).toMatchObject({
+      executionGeneration: 1,
+      failureCategory: null
+    });
+    expect(typeof completedResults[0]?.reward).toBe("number");
+  });
+
+  it("resumes only quota interrupted work with retained generation evidence", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    const dependencies = fakeDependencies([]);
+    const original = dependencies.createReplay;
+    let interruptedId = "";
+    dependencies.createReplay = async (input) => {
+      const replay = await original(input);
+      if (interruptedId) return replay;
+      interruptedId = `replay:${input.task.taskDigest}:${input.condition}:${input.repeat}`;
+      return {
+        ...replay,
+        run: async ({ lifecycle }) => {
+          const event = {
+            schema_version: "koed-harbor-lifecycle-v1" as const,
+            attempt_kind: "replay" as const,
+            event: "agent_started" as const,
+            trial_id: "quota-test",
+            task_name: input.task.name,
+            timestamp: new Date().toISOString()
+          };
+          await lifecycle.onAgentStarted?.(event);
+          await lifecycle.onAgentEnded?.({ ...event, event: "agent_ended" });
+          await lifecycle.onTrialEnded?.({ ...event, event: "trial_ended" });
+          throw new SubscriptionQuotaExhaustedError(
+            parseSubscriptionQuotaEvent("claude", {
+              type: "rate_limit_event",
+              rate_limit_info: {
+                status: "rejected",
+                rateLimitType: "five_hour",
+                utilization: 1
+              }
+            })[0]!
+          );
+        }
+      };
+    };
+    await expect(
+      runExperienceReplay(config, { preflight: admitted, dependencies })
+    ).rejects.toThrow("Subscription quota exhausted");
+    const adoptTemplate: NonNullable<
+      ExperienceReplayCoordinatorDependencies["adoptTemplate"]
+    > = async (template) => template;
+    await expect(
+      resumeExperienceReplay(config.output_dir, {
+        preflight: admitted,
+        dependencies: fakeDependencies([], { adoptTemplate })
+      })
+    ).rejects.toThrow("Subscription quota exhausted");
+    await expect(
+      resumeExperienceReplay(config.output_dir, {
+        preflight: admitted,
+        dependencies: fakeDependencies([], { adoptTemplate }),
+        acknowledgeUnknownQuotaReset: true
+      })
+    ).resolves.toContain("summary.md");
+    const entries = (
+      await readFile(path.join(config.output_dir, "journal.jsonl"), "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type: string;
+            attemptId: string;
+            executionGeneration: number;
+            failureCategory: string | null;
+          }
+      );
+    expect(
+      entries
+        .filter(
+          (entry) =>
+            entry.type === "attempt_result" && entry.attemptId === interruptedId
+        )
+        .map((entry) => [entry.executionGeneration, entry.failureCategory])
+    ).toEqual([
+      [1, "subscription_quota_interrupted"],
+      [2, null]
+    ]);
+  });
+
   it("reruns a replay interrupted before agent start with a new execution generation", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
     const config = smokeConfig(path.join(root, "run"));
@@ -2111,6 +3327,97 @@ describe("unified experience replay coordinator", () => {
       failurePhase: "verifier",
       infrastructureCode: "HARBOR_POST_VERIFIER_FAILURE"
     });
+  });
+
+  it("stops the campaign on nested cleanup uncertainty after agent activation", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-smoke-test-"));
+    const config = smokeConfig(path.join(root, "run"));
+    const admitted = await preflightExperienceReplay({ config });
+    const dependencies = fakeDependencies([]);
+    const createReplay = dependencies.createReplay;
+    let starts = 0;
+    const fatal = Object.assign(new Error("Environment stop unconfirmed"), {
+      category: "cleanup-unconfirmed"
+    });
+    dependencies.createReplay = async (input) => {
+      const replay = await createReplay(input);
+      return {
+        ...replay,
+        async run({ lifecycle }) {
+          starts += 1;
+          await lifecycle.onAgentStarted?.({
+            schema_version: "koed-harbor-lifecycle-v1",
+            attempt_kind: "replay",
+            event: "agent_started",
+            trial_id: `cleanup-${input.task.name}`,
+            task_name: input.task.name,
+            timestamp: new Date(0).toISOString()
+          });
+          throw new Error("Wrapped runner failure", {
+            cause: new AggregateError([fatal], "Runner cleanup failed")
+          });
+        },
+        async close() {
+          await replay.close();
+          throw new Error("Additional replay close failure");
+        }
+      };
+    };
+
+    await expect(
+      runExperienceReplay(config, { preflight: admitted, dependencies })
+    ).rejects.toThrow("Replay cleanup failed");
+    expect(starts).toBe(1);
+    const scheduler = JSON.parse(
+      await readFile(
+        path.join(config.output_dir, "replay-scheduler-failure.json"),
+        "utf8"
+      )
+    ) as {
+      stopReason: string;
+      jobs: Array<{ status: string; reason?: string }>;
+    };
+    expect(scheduler.stopReason).toBe("cleanup_unconfirmed");
+    expect(
+      scheduler.jobs.filter((job) => job.status === "not_started")
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: "cleanup_unconfirmed" })
+      ])
+    );
+    const journal = await readFile(
+      path.join(config.output_dir, "journal.jsonl"),
+      "utf8"
+    );
+    const events = journal
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type: string;
+            attemptId?: string;
+            phase?: string;
+          }
+      );
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "attempt_result" &&
+          event.attemptId?.startsWith("replay:")
+      )
+    ).toEqual([]);
+    expect(events.some((event) => event.phase === "report_generation")).toBe(
+      false
+    );
+    expect(
+      JSON.parse(
+        await readFile(
+          path.join(config.output_dir, "attestations/cleanup.json"),
+          "utf8"
+        )
+      )
+    ).toMatchObject({ complete: false });
   });
 
   it("retains stable infrastructure codes without raw runner output", async () => {

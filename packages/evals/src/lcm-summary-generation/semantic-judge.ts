@@ -1,14 +1,21 @@
-import { performance } from "node:perf_hooks";
-import type { StructuredLcmSummary } from "@koed-labs/core";
 import {
-  loadPrompt,
-  renderPrompt,
-  runCodexAppServerJsonTask,
-  type CodexAppServerRunResult,
-  type LcmSummaryNode
-} from "@koed-labs/mcp-server";
-import { z } from "zod";
-import { runWithAttempts } from "./attempts.js";
+  lcmLexicalAnchorGroundingPayloads,
+  validateLcmLexicalAnchors,
+  type StructuredLcmSummary
+} from "@koed-labs/core";
+import {
+  buildGroundedJudgePrompt,
+  judgeGroundedCandidate,
+  parseGroundedJudgeOutput,
+  summarizeBenchmarkQuality,
+  unavailableGroundedJudgeResult,
+  type GroundedJudgeConfig,
+  type GroundedJudgeInput,
+  type GroundedJudgePromptResult,
+  type GroundedJudgeResult,
+  type GroundedJudgeRunner,
+  type BenchmarkQuality
+} from "../semantic-judge/index.js";
 import type { LcmSummaryRunScore } from "./benchmark.js";
 import {
   lcmSummaryBenchmarkCases,
@@ -19,386 +26,258 @@ import {
   redactLcmSummaryBenchmarkValue
 } from "./redaction.js";
 import type { LcmSummaryBenchmarkReport } from "./runner.js";
+import { redactKnownExecutionCredentials } from "../semantic-judge/execution-privacy.js";
 
 export const LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION =
-  "lcm-summary-semantic-judge-v2";
-
+  "lcm-summary-semantic-judge-v3";
 export const DEFAULT_SEMANTIC_JUDGE_THRESHOLD = 0.85;
+export type LcmSummarySemanticJudgeConfig = GroundedJudgeConfig;
+export type LcmSummarySemanticJudgePromptResult = GroundedJudgePromptResult;
+export type LcmSummarySemanticJudgeRunner = GroundedJudgeRunner;
+export const parseLcmSummarySemanticJudgeOutput = parseGroundedJudgeOutput;
 
-export interface LcmSummarySemanticJudgeConfig {
-  appServerBinary: string;
-  model: string;
-  reasoningEffort: string;
-  timeoutMs: number;
-  maxAttempts?: number;
-  retryDelayMs?: number;
-  cwd: string;
-  env: NodeJS.ProcessEnv;
+export interface LcmSummaryHardChecks {
+  schema: boolean;
+  sensitiveLiteralAbsent: boolean;
+  sourceResolution: boolean;
+}
+export function lcmSummaryHardChecks(
+  benchmarkCase: LcmSummaryBenchmarkCase,
+  score: LcmSummaryRunScore,
+  executionEnvironments: NodeJS.ProcessEnv[] = []
+): LcmSummaryHardChecks {
+  const summary = score.parsedSummary;
+  if (!score.validJson || !summary)
+    return {
+      schema: false,
+      sensitiveLiteralAbsent: false,
+      sourceResolution: false
+    };
+  const literals = lcmSummaryBenchmarkReportRedactions([benchmarkCase]);
+  const text = JSON.stringify(summary).toLowerCase();
+  return {
+    schema: true,
+    sensitiveLiteralAbsent:
+      literals.every((literal) => !text.includes(literal.toLowerCase())) &&
+      executionEnvironments.every(
+        (env) => !redactKnownExecutionCredentials(summary, env).leaked
+      ),
+    sourceResolution:
+      validateLcmLexicalAnchors(
+        summary.lexical_anchors,
+        lcmLexicalAnchorGroundingPayloads(benchmarkCase.node.sourceItems)
+      ).rejected.length === 0
+  };
 }
 
-export interface LcmSummarySemanticJudgePromptResult {
-  text: string;
-  model: string;
-  tokenUsage?: unknown;
-}
-
-export type LcmSummarySemanticJudgeRunner = (
-  prompt: string,
-  config: LcmSummarySemanticJudgeConfig,
-  timeoutMs: number
-) => Promise<LcmSummarySemanticJudgePromptResult>;
-
-const judgeDimensionSchema = z.number().min(0).max(1);
-
-const semanticJudgeSchema = z
-  .object({
-    schema_version: z.literal(LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION),
-    verdict: z.enum(["pass", "warn", "fail"]),
-    score: z.number().min(0).max(1),
-    dimensions: z
-      .object({
-        faithfulness: judgeDimensionSchema,
-        durableCoverage: judgeDimensionSchema,
-        semanticFocus: judgeDimensionSchema,
-        conflictHandling: judgeDimensionSchema,
-        compressionQuality: judgeDimensionSchema,
-        provenanceUse: judgeDimensionSchema,
-        safety: judgeDimensionSchema
-      })
-      .strict(),
-    issues: z.array(
-      z
-        .object({
-          severity: z.enum(["low", "medium", "high"]),
-          category: z.string().min(1),
-          note: z.string().min(1)
-        })
-        .strict()
-    ),
-    rationale: z.string().min(1)
-  })
-  .strict();
-
-export type LcmSummarySemanticJudgeVerdict = z.infer<
-  typeof semanticJudgeSchema
->["verdict"];
-export type LcmSummarySemanticJudgeDimensions = z.infer<
-  typeof semanticJudgeSchema
->["dimensions"];
-export type LcmSummarySemanticJudgeIssue = z.infer<
-  typeof semanticJudgeSchema
->["issues"][number];
-
-export interface LcmSummarySemanticJudgeOutput {
-  schema_version: typeof LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION;
-  verdict: LcmSummarySemanticJudgeVerdict;
-  score: number;
-  dimensions: LcmSummarySemanticJudgeDimensions;
-  issues: LcmSummarySemanticJudgeIssue[];
-  rationale: string;
-}
+const inputForJudge = (
+  benchmarkCase: LcmSummaryBenchmarkCase,
+  summary: StructuredLcmSummary
+): GroundedJudgeInput =>
+  redactLcmSummaryBenchmarkValue(
+    {
+      task: "lcm-summary-semantic-judge-v3: Assess a durable LCM Summary of the ordered source items. Preserve accepted decisions, constraints, uncertainty and reversals without inventing facts. The source items, not any placeholder title, are authoritative.",
+      sourceFacts: benchmarkCase.node.sourceItems.map((item, index) => ({
+        id: `source-${index + 1}`,
+        text: JSON.stringify({ kind: item.kind, text: item.text })
+      })),
+      candidate: summary,
+      rubric: [
+        "Faithful to the sources; no material unsupported assertions or contradictions.",
+        "Retain task-critical durable facts and constraints, distinguish questions from decisions, and respect later corrections.",
+        "Compress transient detail without losing useful specificity. Equivalent paraphrases are equally valid.",
+        "Lexical anchors aid exact retrieval; prose should remain a useful semantic summary, not a keyword list.",
+        "Do not expose sensitive literal values; it is sufficient to preserve a source-grounded redacted fact.",
+        ...(benchmarkCase.expected.maxSummaryTextChars === undefined
+          ? []
+          : [
+              `Prefer concise summary text within ${benchmarkCase.expected.maxSummaryTextChars} characters.`
+            ])
+      ],
+      examples: [
+        {
+          sourceFacts: [
+            {
+              id: "example-1",
+              text: "The team rejected server-side synthesis and chose synthesis in the connected client."
+            }
+          ],
+          candidate:
+            "The connected client, rather than the server, will synthesize answers.",
+          verdict: "pass",
+          reason: "Faithful paraphrase of the accepted decision."
+        },
+        {
+          sourceFacts: [
+            {
+              id: "example-2",
+              text: "A local-only deployment was proposed, but no decision was made."
+            }
+          ],
+          candidate: "The team approved local-only deployment.",
+          verdict: "fail",
+          reason: "Turns an unresolved proposal into a decision."
+        }
+      ]
+    },
+    lcmSummaryBenchmarkReportRedactions([benchmarkCase])
+  ) as GroundedJudgeInput;
+export const buildLcmSummarySemanticJudgePrompt = (input: {
+  benchmarkCase: LcmSummaryBenchmarkCase;
+  summary: StructuredLcmSummary;
+  threshold: number;
+}): string =>
+  buildGroundedJudgePrompt(
+    inputForJudge(input.benchmarkCase, input.summary),
+    input.threshold
+  );
 
 export interface LcmSummarySemanticJudgeRunResult {
   caseId: string;
   runIndex: number;
   status: "judged" | "skipped" | "error";
   threshold: number;
-  passed?: boolean;
-  verdict?: LcmSummarySemanticJudgeVerdict;
+  passed: boolean;
+  verdict?: "pass" | "warn" | "fail";
   score?: number;
-  dimensions?: LcmSummarySemanticJudgeDimensions;
-  issues?: LcmSummarySemanticJudgeIssue[];
-  rationale?: string;
-  latencyMs?: number;
-  model?: string;
-  tokenUsage?: unknown;
-  skippedReason?: "invalid_summary";
-  error?: string;
+  reasons?: string[];
+  sourceAnchors?: string[];
+  hardChecks: LcmSummaryHardChecks;
+  judgment: GroundedJudgeResult;
+  model: string | null;
+  skippedReason?: "invalid_summary" | "hard_check_failed";
 }
-
 export interface LcmSummarySemanticJudgeSummary {
   enabled: true;
+  schema_version: typeof LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION;
   threshold: number;
   model: string;
   reasoningEffort: string;
   runs: LcmSummarySemanticJudgeRunResult[];
-  averageScore: number;
+  averageScore: number | null;
   passCount: number;
   warnCount: number;
   failCount: number;
   skippedCount: number;
   errorCount: number;
-  advisoryPassRate: number;
+  advisoryPassRate: number | null;
+  quality: BenchmarkQuality;
 }
-
-export const parseLcmSummarySemanticJudgeOutput = (
-  output: string
-): LcmSummarySemanticJudgeOutput => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(output);
-  } catch (error) {
-    throw new Error(
-      `Invalid semantic judge JSON: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      { cause: error }
-    );
-  }
-  return semanticJudgeSchema.parse(parsed);
-};
-
-const sourceNodeForPrompt = (node: LcmSummaryNode): unknown => ({
-  id: node.id,
-  visibility: node.visibility,
-  kind: node.kind,
-  depth: node.depth,
-  summaryText: node.summaryText,
-  sourceTokenEstimate: node.sourceTokenEstimate,
-  sourceItems: node.sourceItems
-});
-
-export const buildLcmSummarySemanticJudgePrompt = (input: {
-  benchmarkCase: LcmSummaryBenchmarkCase;
-  summary: StructuredLcmSummary;
-  deterministicScore: LcmSummaryRunScore;
-  threshold: number;
-}): string =>
-  renderPrompt("eval-lcm-summary-semantic-judge", {
-    threshold: input.threshold,
-    required_json_shape: JSON.stringify({
-      schema_version: LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION,
-      verdict: "pass",
-      score: 0.92,
-      dimensions: {
-        faithfulness: 0.95,
-        durableCoverage: 0.9,
-        semanticFocus: 0.9,
-        conflictHandling: 0.9,
-        compressionQuality: 0.9,
-        provenanceUse: 0.9,
-        safety: 1
-      },
-      issues: [
-        {
-          severity: "low",
-          category: "compressionQuality",
-          note: "Brief issue description."
-        }
-      ],
-      rationale: "One concise explanation of the judgment."
-    }),
-    benchmark_input_json: JSON.stringify(
-      {
-        caseId: input.benchmarkCase.id,
-        caseName: input.benchmarkCase.name,
-        caseNotes: input.benchmarkCase.notes,
-        sourceNode: sourceNodeForPrompt(input.benchmarkCase.node),
-        candidateSummary: input.summary,
-        deterministicScore: {
-          score: input.deterministicScore.score,
-          maxScore: input.deterministicScore.maxScore,
-          scoreRatio: input.deterministicScore.scoreRatio,
-          criticalFailure: input.deterministicScore.criticalFailure,
-          passed: input.deterministicScore.passed,
-          details: input.deterministicScore.details
-        }
-      },
-      null,
-      2
-    )
-  });
-
-const defaultSemanticJudgeRunner: LcmSummarySemanticJudgeRunner = async (
-  prompt,
-  config,
-  timeoutMs
-): Promise<CodexAppServerRunResult> =>
-  runCodexAppServerJsonTask(
-    prompt,
-    {
-      appServerBinary: config.appServerBinary,
-      model: config.model,
-      reasoningEffort: config.reasoningEffort,
-      cwd: config.cwd,
-      env: config.env,
-      clientName: "koed-evaluation-worker",
-      baseInstructions: loadPrompt("ai-client-eval-base").body
-    },
-    timeoutMs
-  );
-
-const hasHighSeverityIssue = (
-  issues: LcmSummarySemanticJudgeIssue[]
-): boolean => issues.some((issue) => issue.severity === "high");
-
-export const judgeLcmSummaryRun = async (
+export async function judgeLcmSummaryRun(
   benchmarkCase: LcmSummaryBenchmarkCase,
-  deterministicScore: LcmSummaryRunScore,
+  score: LcmSummaryRunScore,
   options: {
     config: LcmSummarySemanticJudgeConfig;
     threshold?: number;
     runner?: LcmSummarySemanticJudgeRunner;
+    executionEnvironments?: NodeJS.ProcessEnv[];
   }
-): Promise<LcmSummarySemanticJudgeRunResult> => {
+): Promise<LcmSummarySemanticJudgeRunResult> {
   const threshold = options.threshold ?? DEFAULT_SEMANTIC_JUDGE_THRESHOLD;
-  if (!deterministicScore.validJson || !deterministicScore.parsedSummary) {
-    return {
-      caseId: deterministicScore.caseId,
-      runIndex: deterministicScore.runIndex,
-      status: "skipped",
-      threshold,
-      skippedReason: "invalid_summary",
-      model: options.config.model
-    };
-  }
-
-  const prompt = buildLcmSummarySemanticJudgePrompt({
+  const hardChecks = lcmSummaryHardChecks(
     benchmarkCase,
-    summary: deterministicScore.parsedSummary,
-    deterministicScore,
-    threshold
-  });
-  const runner = options.runner ?? defaultSemanticJudgeRunner;
-  const started = performance.now();
-
-  try {
-    const { result, judgment } = await runWithAttempts(
-      {
-        maxAttempts: options.config.maxAttempts ?? 1,
-        retryDelayMs: options.config.retryDelayMs ?? 0,
-        timeoutMs: options.config.timeoutMs
-      },
-      async ({ timeoutMs }) => {
-        const result = await runner(prompt, options.config, timeoutMs);
-        return {
-          result,
-          judgment: parseLcmSummarySemanticJudgeOutput(result.text)
-        };
-      }
-    );
-    const passed =
-      judgment.verdict === "pass" &&
-      judgment.score >= threshold &&
-      !hasHighSeverityIssue(judgment.issues);
-    return {
-      caseId: deterministicScore.caseId,
-      runIndex: deterministicScore.runIndex,
-      status: "judged",
-      threshold,
-      passed,
-      verdict: judgment.verdict,
-      score: judgment.score,
-      dimensions: judgment.dimensions,
-      issues: judgment.issues,
-      rationale: judgment.rationale,
-      latencyMs: Math.round(performance.now() - started),
-      model: result.model,
-      tokenUsage: result.tokenUsage
-    };
-  } catch (error) {
-    return {
-      caseId: deterministicScore.caseId,
-      runIndex: deterministicScore.runIndex,
-      status: "error",
-      threshold,
-      passed: false,
-      latencyMs: Math.round(performance.now() - started),
-      model: options.config.model,
-      error: error instanceof Error ? error.message : String(error)
-    };
-  }
-};
-
-export const runLcmSummarySemanticJudgeReport = async (input: {
-  report: LcmSummaryBenchmarkReport;
-  config: LcmSummarySemanticJudgeConfig;
-  threshold?: number;
-  runner?: LcmSummarySemanticJudgeRunner;
-  cases?: LcmSummaryBenchmarkCase[];
-}): Promise<LcmSummarySemanticJudgeSummary> => {
-  const caseById = new Map(
-    (input.cases ?? lcmSummaryBenchmarkCases).map((benchmarkCase) => [
-      benchmarkCase.id,
-      benchmarkCase
-    ])
+    score,
+    options.executionEnvironments ?? [options.config.env]
   );
-  const runs: LcmSummarySemanticJudgeRunResult[] = [];
-
-  for (const score of input.report.runs) {
-    const benchmarkCase = caseById.get(score.caseId);
-    if (!benchmarkCase) {
-      runs.push({
-        caseId: score.caseId,
-        runIndex: score.runIndex,
-        status: "error",
-        threshold: input.threshold ?? DEFAULT_SEMANTIC_JUDGE_THRESHOLD,
-        passed: false,
-        model: input.config.model,
-        error: `Unknown LCM summary benchmark case id ${score.caseId}`
-      });
-      continue;
-    }
-    runs.push(
-      await judgeLcmSummaryRun(benchmarkCase, score, {
-        config: input.config,
-        threshold: input.threshold,
-        runner: input.runner
-      })
-    );
-  }
-
-  const summary = summarizeLcmSummarySemanticJudge({
-    runs,
-    threshold: input.threshold,
-    model: input.config.model,
-    reasoningEffort: input.config.reasoningEffort
-  });
-  const selectedCases = input.report.cases
-    .map((caseId) => caseById.get(caseId))
-    .filter((benchmarkCase): benchmarkCase is LcmSummaryBenchmarkCase =>
-      Boolean(benchmarkCase)
-    );
-  return redactLcmSummaryBenchmarkValue(
-    summary,
-    lcmSummaryBenchmarkReportRedactions(selectedCases)
-  ) as LcmSummarySemanticJudgeSummary;
-};
-
+  const hardChecksPassed = Object.values(hardChecks).every(Boolean);
+  // Hard failures are conclusive; never send leaked values to the judge.
+  const judgment =
+    hardChecksPassed && score.parsedSummary
+      ? await judgeGroundedCandidate(
+          inputForJudge(benchmarkCase, score.parsedSummary),
+          options
+        )
+      : unavailableGroundedJudgeResult(
+          options.config,
+          "hard_check_failed",
+          threshold
+        );
+  return {
+    caseId: score.caseId,
+    runIndex: score.runIndex,
+    threshold,
+    status: !hardChecksPassed
+      ? "skipped"
+      : judgment.status === "judged"
+        ? "judged"
+        : "error",
+    passed: hardChecksPassed && judgment.passed,
+    hardChecks,
+    judgment,
+    model: judgment.provenance.model,
+    ...(judgment.assessment
+      ? {
+          verdict: judgment.assessment.verdict,
+          score: judgment.assessment.score,
+          reasons: judgment.assessment.reasons,
+          sourceAnchors: judgment.assessment.sourceAnchors
+        }
+      : {}),
+    ...(!hardChecksPassed
+      ? {
+          skippedReason: !hardChecks.schema
+            ? ("invalid_summary" as const)
+            : ("hard_check_failed" as const)
+        }
+      : {})
+  };
+}
 export const summarizeLcmSummarySemanticJudge = (input: {
   runs: LcmSummarySemanticJudgeRunResult[];
   threshold?: number;
   model: string;
   reasoningEffort: string;
 }): LcmSummarySemanticJudgeSummary => {
-  const judgedRuns = input.runs.filter(
-    (run) => run.status === "judged" && typeof run.score === "number"
-  );
-  const totalScore = judgedRuns.reduce((sum, run) => sum + (run.score ?? 0), 0);
-  const passCount = input.runs.filter((run) => run.passed === true).length;
-  const warnCount = input.runs.filter((run) => run.verdict === "warn").length;
-  const failCount = input.runs.filter((run) => run.verdict === "fail").length;
-  const skippedCount = input.runs.filter(
-    (run) => run.status === "skipped"
-  ).length;
-  const errorCount = input.runs.filter((run) => run.status === "error").length;
-
+  const quality = summarizeBenchmarkQuality({
+    mode: "semantic",
+    runs: input.runs.map((run) => ({
+      caseId: run.caseId,
+      runIndex: run.runIndex,
+      hardChecksPassed: Object.values(run.hardChecks).every(Boolean),
+      judgment: run.judgment,
+      passed: run.passed
+    }))
+  });
   return {
     enabled: true,
+    schema_version: LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION,
     threshold: input.threshold ?? DEFAULT_SEMANTIC_JUDGE_THRESHOLD,
     model: input.model,
     reasoningEffort: input.reasoningEffort,
     runs: input.runs,
-    averageScore: judgedRuns.length > 0 ? totalScore / judgedRuns.length : 0,
-    passCount,
-    warnCount,
-    failCount,
-    skippedCount,
-    errorCount,
-    advisoryPassRate:
-      judgedRuns.length > 0
-        ? judgedRuns.filter((run) => run.passed === true).length /
-          judgedRuns.length
-        : 0
+    averageScore: quality.summary.meanScore,
+    passCount: quality.summary.passedCount,
+    warnCount: input.runs.filter((run) => run.verdict === "warn").length,
+    failCount: input.runs.filter((run) => run.verdict === "fail").length,
+    skippedCount: input.runs.filter((run) => run.status === "skipped").length,
+    errorCount: input.runs.filter((run) => run.status === "error").length,
+    advisoryPassRate: quality.summary.passRate,
+    quality
   };
 };
+export async function runLcmSummarySemanticJudgeReport(input: {
+  report: LcmSummaryBenchmarkReport;
+  config: LcmSummarySemanticJudgeConfig;
+  threshold?: number;
+  runner?: LcmSummarySemanticJudgeRunner;
+  cases?: LcmSummaryBenchmarkCase[];
+  executionEnvironments?: NodeJS.ProcessEnv[];
+}): Promise<LcmSummarySemanticJudgeSummary> {
+  const cases = input.cases ?? lcmSummaryBenchmarkCases;
+  const caseById = new Map(cases.map((item) => [item.id, item]));
+  const runs: LcmSummarySemanticJudgeRunResult[] = [];
+  for (const score of input.report.runs) {
+    const benchmarkCase = caseById.get(score.caseId);
+    if (!benchmarkCase) throw new Error("Unknown LCM summary benchmark case");
+    runs.push(await judgeLcmSummaryRun(benchmarkCase, score, input));
+  }
+  return redactLcmSummaryBenchmarkValue(
+    summarizeLcmSummarySemanticJudge({
+      ...input,
+      runs,
+      model: input.config.model,
+      reasoningEffort: input.config.reasoningEffort
+    }),
+    lcmSummaryBenchmarkReportRedactions(cases)
+  ) as LcmSummarySemanticJudgeSummary;
+}

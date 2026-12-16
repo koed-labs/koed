@@ -1,6 +1,55 @@
 # Durable Memory Answer Execution
 
 Personal and Team `memory_answer` calls use one durable execution path.
+
+## Evidence Delivery
+
+`memory_answer` chooses what to include inline. The caller can open the
+authorized Evidence Bundle on demand. The MCP Server accepts
+`include_evidence` and `response_detail` from existing callers and uses the
+same bounded delivery for those requests. The answer includes its task ID
+and supporting source references. Use the answer and any inline evidence directly.
+If the worker marks exact material as necessary and it fits, it is included
+whole. Otherwise, `next_evidence_reads` identifies the selections to open
+before acting. Keep the exact structured task ID in caller state. Use it
+with up to eight `selections` in one `memory_answer_evidence` call; use the
+returned pages and continue with any returned `next_evidence_reads`, retaining
+any original selections beyond this batch. A single-source read still takes
+`source` or `answer=true` and follows `next_offset`. Read the body, not merely
+its size or metadata. If the selected sources do not contain necessary exact
+material, ask a narrower Memory question instead of re-reading already delivered
+evidence.
+In Codex Code Mode, use `store` and `load` to pass the returned
+`structuredContent.task_id` unchanged between calls. Blocking and collected
+completions expose the task ID and any `next_evidence_reads` in
+`structuredContent`. The answer and evidence bodies remain in the text
+content and are not duplicated. With other AI Clients, keep the original
+task ID using the client's own state where available.
+Each read uses the normal task authorization and expiry checks and reads the
+existing task. The Pi native extension and Desktop use their own presentation.
+
+Both source listings report UTF-8 bytes and real token counts for each
+supported local tokenizer encoding. Counts describe the serialized source,
+not the enclosing tool call or the model's total input. Use only a count
+whose encoding matches the intended model. The list does not assign an
+OpenAI encoding to models whose tokenizer is unknown, including Haiku.
+
+The worker searches and expands through the existing retrieval
+pipeline. When a summary only names a requested artifact, the worker can
+use a filename, symbol, or output label to look up its original captured
+body in the same scope. This does not give the worker direct file access.
+Initial results, search, and expansion include leading complete
+sources when they fit; the remaining sources can be opened through bounded
+observations. Scratch source handles are local to the worker request and cannot be used to open
+arbitrary Memory. The worker may cite a record only after reading it. The
+legacy cumulative prompt counter is telemetry for this path, not a stop rule;
+wall time, operation, request storage and final persisted-result constraints
+still apply. The worker uses conservative page sizing, shrinking pages when
+Codex reports a small context window. This is not full context-headroom
+negotiation or a guarantee against an external client's output limit.
+
+## Execution Boundary
+
 PostgreSQL stores acceptance, lease, cancellation, retry, result, and retention
 state in `memory_answer_tasks`. For a Team Workspace request, the authoritative
 Team backend holds that record. The `koed-server`-supervised Local AI Runtime
@@ -47,31 +96,21 @@ collectable merely because its answer finished earlier.
 6. An attached waiter receives the result immediately. A disconnected waiter
    can read current state and resubscribe without affecting execution.
 
-The runtime's bounded database reconciliation is infrastructure work, not
-model polling. Koed exposes no task status, wait, or queue tool to the model.
+The runtime reconciles the queue on a bounded interval. An AI Client can observe
+one task through `memory_answer_result` using its receipt.
 
 ## Evidence Reference Lifetime
 
-Within one Memory Answer execution, the helper can select evidence it was
-shown earlier even after a later search replaces that candidate in the working
-set. Prompt and tool observations carry request-local stable `evidence_index`
-values. Indexes are not positions in the latest ranked list. Koed keeps the
-bounded evidence snapshots and their complete observed references for final
-selection, including references from earlier validation attempts.
+The worker can cite a source after it receives the complete inline body or
+reads all its pages. Complete observations supply a stable `evidence_index`
+for the current synthesis attempt. Later searches and expansions can add
+sources without invalidating earlier references in that attempt. During a
+validation retry, the worker must observe the source again before citing it.
 
-The configured working-set candidate, item and token limits still apply. Only admitted
-evidence is exposed as selectable tool results. The observation history is
-bounded by one initial evidence budget plus one for each permitted search or
-expansion: at most `(1 + maxSearches + maxExpansions)` times the configured
-evidence item and token limits. Duplicate observations reuse their indexes.
-Final selected support must still fit the normal answer item and evidence-token
-limits; retaining history does not allow fabricated references or a different
-visibility to pass validation. Retrieval authorization boundaries are unchanged.
-
-This history is execution-local, not another durable evidence store or an access
-grant. A separate Memory Answer starts a new helper task and retrieves evidence
-again through the normal authorized pipeline. Existing durable source records
-and final Memory Question persistence remain the source of later retrieval.
+Koed keeps the source list for one Memory Answer request. Each read is scoped
+to that request. Koed validates final selections against the observed indexes
+and source identities, then saves the selected Evidence Bundle with the
+Memory Answer. A separate Memory Answer retrieves its own authorized evidence.
 
 ## Queue And Failure Ownership
 
@@ -124,71 +163,23 @@ The removed `MEMORY_ANSWER_TIMEOUT_MS` name has no compatibility alias.
 
 ### Complete Evidence Admission
 
-The default evidence allowance is 24,000 tokens for the helper working set and,
-independently, final selected support. The default cumulative prompt budget is
-48,000 tokens. Both remain configurable; search, expansion and item-count limits
-are unchanged. Existing explicit environment overrides retain their values.
+Koed lists sources from initial retrieval, follow-up searches, and expansions.
+It can include leading sources inline when their full bodies fit. The worker
+uses `koed_memory.read_evidence` to open larger bodies and follows the returned
+`next_offset` until it receives an `evidence_index`.
 
-The helper receives complete source text with the identity, actor, timing and
-lineage needed to interpret and cite it. Repeated internal citation and
-retrieval metadata stays in Koed's Evidence Bundle rather than consuming the
-helper's evidence budget multiple times. Admission counts the serialized
-helper-visible representation; it does not discount bytes that are still sent
-to the AI Client. Provider-reported usage remains separate from this local
-tokenizer-based budget.
+The initial prompt for each synthesis attempt is subject to
+`MEMORY_ANSWER_MAX_PROMPT_TOKENS`. Evidence reads use a separate page limit.
+One request can retain up to 2,000 source records and 16 MiB in memory, with
+up to 120 evidence reads. The selected Evidence Bundle has its own evidence
+item limit and a 240,000-byte limit for the serialized selected sources. If a
+limit prevents the worker from reading required evidence, it reports an
+insufficient answer and identifies what is missing.
 
-For a follow-up search, Koed considers the new results in retrieval order
-before filling remaining space with earlier evidence. The same order applies
-when Koed trims the tool response to fit the cumulative prompt budget. Each
-event context window must fit as a whole. When two windows share an event,
-Koed replaces the earlier window only if the new window fits. Otherwise,
-the earlier window can still use the remaining space. Koed counts only the
-sources it sends in the new response as delivered by that request.
-
-An explicit expansion also prioritizes its requested sources. Earlier evidence
-already shown to the helper remains available for final reference selection
-through its stable execution-local identity. Changing the priority does
-not automatically select new evidence for the answer,
-discard a selected parent summary or treat a parent and its children as
-independent corroboration.
-
-When a broad expansion omits sources and another expansion is available, prompt
-packing reserves room for one independently fitting omitted source and its
-navigation envelope. This prevents the broad response from consuming all space
-needed for targeted recovery. A request that explicitly selects sources uses the
-remaining budget normally. The reservation does not increase the configured
-limit or guarantee that every source can fit.
-
-Search and expansion disclose bounded navigation information for omitted sources,
-including the applicable item or token limit. They also report configured and
-remaining evidence and prompt budgets. Navigation information contains no
-omitted source body and is not observed, selectable support. The helper can
-narrow a later expansion to identifiers returned by that authorized node.
-Every request still expands through the normal repository authorization path;
-an unavailable selector fails closed rather than falling back to all sources.
-Team selectors refer only to the returned shared representation, not Personal
-source identifiers.
-
-In the initial prompt, Koed shows one example per omission reason for sources
-that have no node to expand. It uses the same format when a search response
-would exceed the remaining prompt budget. Sources with expansion targets
-keep their navigation entries, subject to the existing 50-entry display limit.
-The helper still receives the total omission count and a truncation flag.
-
-Complete sources and raw event-context windows are never shortened to make them
-fit. Initial admission may omit oversized evidence while allowing the helper to
-inspect the omission information and attempt a supported narrower retrieval.
-If the relevant complete source still cannot fit, the answer must report
-insufficient bounded evidence rather than imply that no matching Memory exists.
-Final selected support remains subject to the same item and token limits.
-Expansion diagnostics count sources actually delivered after prompt admission,
-not the sources returned by the backend before packing.
-
-Helper observation accounting does not reduce the final Evidence Bundle's
-budget. Final selected support retains its full reference metadata and is
-checked independently against the existing final item and token limits. A set
-that the helper read across several operations may still be too large to return
-as one selected Evidence Bundle.
+The worker can still narrow an expansion to exact source identities returned
+by an authorized node. Expansion validates each requested source against the
+current allowed representation. For Team recall, selectors use the shared
+source identity supplied by the Team Backend.
 
 ### Event Context
 
@@ -205,13 +196,10 @@ LCM leaf and rollup hits remain summary evidence. They are not replaced by all
 of their underlying events or admitted as one large raw-event window. The worker
 can request source expansion separately when it needs the underlying detail.
 
-Each event keeps its own source identity, actor and citation. Overlapping windows
-are deduplicated, and complete windows are admitted against existing evidence
-and prompt-token budgets. Canonical event text is not shortened to a preview to
-make it fit. If no complete window fits, the worker reports insufficient bounded
-context rather than presenting a cut statement as complete evidence. Direct
-diagnostic searches may opt in with `include_event_context: true`; ordinary
-diagnostic search behaviour is unchanged.
+Each event keeps its own source identity, actor and citation. Overlapping
+windows are deduplicated. The worker receives a complete event inline or reads
+its pages in order. Direct diagnostic searches can request event context with
+`include_event_context: true`.
 
 Adjacency is determined before eligibility checks: a directly adjacent row that
 is excluded or inaccessible creates a gap, even when a more distant eligible

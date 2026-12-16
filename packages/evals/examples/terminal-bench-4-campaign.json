@@ -1,0 +1,12 @@
+{
+  "schema_version": "koed-oracle-campaign-definition-v1",
+  "campaign_id": "tb4-frozen-memory-example",
+  "task_universe_digests": [
+    "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "shard_id": "single-task-example",
+  "shard_task_digests": [
+    "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "reference_score": 0
+}

@@ -1,4 +1,19 @@
 import { createHash } from "node:crypto";
+import {
+  captureAuditPointerValue,
+  captureAuditSpanMatches,
+  hasCaptureAuditSensitiveComponent,
+  sourceCaptureAuditSha256,
+  parseSourcePathPolicy,
+  isReviewedPublicTestPath,
+  sourcePathPolicySha256,
+  type SourcePathPolicy
+} from "../source-path-policy.js";
+import { parseCodexCaBundle, type CodexCaBundle } from "../codex-ca-bundle.js";
+import {
+  parseTaskInstructionAdaptation,
+  type TaskInstructionAdaptation
+} from "../task-instruction-adaptation.js";
 
 export const ATIF_SCHEMA_VERSION = "ATIF-v1.7" as const;
 
@@ -41,14 +56,29 @@ export interface AtifCutoffAttestation {
   agentPhaseEndedAt?: string;
 }
 
+export type HarborFreezeAdapter =
+  | {
+      name: "harbor-codex";
+      version: string;
+      commit: string;
+      raw_reasoning_capture_disabled: true;
+      codex_ca_bundle?: CodexCaBundle;
+    }
+  | {
+      name: "harbor-claude";
+      version: string;
+      commit: string;
+      raw_reasoning_capture_disabled: false;
+      reasoning_retention: "scrubbed-before-artifact-publication";
+      scrubber_version: "koed-claude-atif-v1";
+      native_logs: "private-ephemeral-discarded";
+      agent_identity: { version: string; binary_sha256: string };
+    };
+
 export interface HarborFreezeManifest {
   schema_version: "koed-harbor-freeze-v1";
-  adapter: {
-    name: "harbor-codex";
-    version: string;
-    commit: string;
-    raw_reasoning_capture_disabled: true;
-  };
+  task_instruction_adaptation?: TaskInstructionAdaptation;
+  adapter: HarborFreezeAdapter;
   source_attempt: { trial_id: string; task_name: string };
   lifecycle: readonly {
     ordinal: number;
@@ -79,6 +109,7 @@ export interface HarborFreezeManifest {
 }
 
 export interface AtifSanitizationOptions {
+  sourcePathPolicy?: SourcePathPolicy;
   taskDigest: string;
   sourceAttemptId: string;
   freezeManifest?: HarborFreezeManifest;
@@ -113,7 +144,7 @@ export interface SanitizedAtifTrajectory {
   schema_version: typeof ATIF_SCHEMA_VERSION;
   session_id?: string;
   trajectory_id?: string;
-  agent: { name: "codex"; version: string };
+  agent: { name: "codex" | "claude-code"; version: string };
   steps: SanitizedAtifStep[];
 }
 
@@ -140,6 +171,17 @@ export interface NormalizedTranscriptItem {
 }
 
 export interface AtifSanitizationManifest {
+  sourcePathPolicy?: SourcePathPolicy;
+  sourcePathPolicySha256?: string;
+  sourceCaptureAuditSha256?: string;
+  tokenAccounting?: {
+    schemaVersion: "koed-exact-embedding-token-accounting-v1";
+    implementation: "llama-tokenize";
+    binarySha256: string;
+    modelArtifactSha256: string;
+    addSpecial: false;
+    parseSpecial: true;
+  };
   inputSha256: string;
   outputSha256: string | null;
   schemaVersion: string | null;
@@ -536,7 +578,7 @@ const credentialKeyType = (key: string): CredentialType | null => {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_|_$/g, "");
   if (
-    /^(?:authorization|proxy_authorization|bearer_token|access_token|auth_token)$/.test(
+    /^(?:authorization|proxy_authorization|bearer_token|access_token|refresh_token|id_token|auth_token)$/.test(
       normalized
     )
   ) {
@@ -634,16 +676,19 @@ const containsCredential = (value: string): boolean =>
   ) ||
   /(?:^|[;\s])(?:session(?:id)?|auth|token|jwt)=[^;\s]{8,}(?:;|$)/i.test(value);
 
-const containsProhibitedPath = (value: string): boolean => {
+const containsProhibitedPath = (
+  value: string,
+  policy?: SourcePathPolicy
+): boolean => {
   // Require path syntax before matching sensitive components. Ordinary prose
   // such as "run the hidden tests" is intentionally not classified as a path.
   const paths = value.match(
-    /(?:file:\/\/|(?:^|[\s"'=(]))(?:\.{0,2}\/|\/[A-Za-z0-9_.-]|[A-Za-z]:\\)[^\s"'<>)]*/g
+    /(?:file:\/\/|(?:^|[\s"'`=(]))(?:\.{0,2}\/|\/[A-Za-z0-9_.-]|[A-Za-z]:\\|[A-Za-z0-9_.-]+\/)[^\s"'`<>)]*/g
   );
   if (paths === null) return false;
   return paths.some((candidate) => {
     const normalized = candidate
-      .replace(/^.*?(?=file:\/\/|\.{0,2}\/|\/|[A-Za-z]:\\)/, "")
+      .replace(/^[\s"'`=(]+/, "")
       .replace(/^file:\/\//i, "")
       .replace(/\\/g, "/");
     const components = normalized.split("/").filter(Boolean);
@@ -657,10 +702,73 @@ const containsProhibitedPath = (value: string): boolean => {
         lower === "gold.patch" ||
         (lower === "verifier" &&
           components[index - 1]?.toLowerCase() === "logs") ||
-        lower === "tests"
+        (lower === "tests" &&
+          !(
+            policy &&
+            !candidate.includes("\\") &&
+            isReviewedPublicTestPath(normalized, policy)
+          ))
       );
     });
   });
+};
+
+const pointerChild = (pointer: string, key: string | number): string =>
+  `${pointer}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
+
+// An audit masks only exact reviewed spans for path classification, never output.
+const auditedPathValue = (
+  value: string,
+  pointer: string,
+  policy?: SourcePathPolicy,
+  projection = false
+): string => {
+  // Only trusted materialization may reanchor unchanged strings after step-only
+  // projection. Raw capture admission always requires the original full pointer.
+  const field = (location: string): string =>
+    location.replace(/^\/steps\/[0-9]+\//, "");
+  const entries =
+    policy?.captureAudit?.entries.filter((entry) =>
+      projection
+        ? /^\/steps\/[0-9]+\//.test(pointer) &&
+          field(entry.jsonPointer) === field(pointer) &&
+          entry.stringSha256 === sha256(value)
+        : entry.jsonPointer === pointer
+    ) ?? [];
+  if (entries.length === 0) return value;
+  // Check the original text independently: a public-path approval cannot hide
+  // traversal, credentials, private paths, or encoded path construction.
+  if (
+    containsCredential(value) ||
+    /\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/i.test(value) ||
+    value.split(/\\[nrt]|[\s"'`=(),;<>[\]{}]+/).some(
+      (part) =>
+        // Bare prose nouns are not paths; separators or filename syntax
+        // still require the stricter sensitive-component check.
+        (/[\\/]/.test(part) || part.includes(".")) &&
+        hasCaptureAuditSensitiveComponent(part)
+    )
+  )
+    throw new Reject("INVALID_SOURCE_CAPTURE_AUDIT");
+  let masked = value;
+  for (const entry of [...entries].sort(
+    (a, b) => b.lexemeStart - a.lexemeStart
+  )) {
+    if (!captureAuditSpanMatches(value, entry))
+      throw new Reject("INVALID_SOURCE_CAPTURE_AUDIT");
+    masked =
+      masked.slice(0, entry.lexemeStart) +
+      " ".repeat(entry.pathLexeme.length) +
+      masked.slice(entry.lexemeStart + entry.pathLexeme.length);
+  }
+  // Treat encoded text boundaries only as additional rejection boundaries.
+  // Never decode them to resolve or approve another path.
+  if (
+    containsProhibitedPath(masked, policy) ||
+    masked.split(/\\[nrt]/).some((part) => containsProhibitedPath(part, policy))
+  )
+    throw new Reject("PROHIBITED_PATH");
+  return masked;
 };
 
 class SanitizationContext {
@@ -672,7 +780,8 @@ class SanitizationContext {
 
   constructor(
     private readonly limits: Limits,
-    private readonly countEmbeddingTokens: (text: string) => number
+    private readonly countEmbeddingTokens: (text: string) => number,
+    readonly sourcePathPolicy?: SourcePathPolicy
   ) {}
 
   allowed(field: string): void {
@@ -687,10 +796,16 @@ class SanitizationContext {
     }
   }
 
-  text(value: string): string {
+  text(value: string, pointer = ""): string {
     if (containsCredential(value))
       throw new Reject("UNSAFE_EMBEDDED_CREDENTIAL");
-    if (containsProhibitedPath(value)) throw new Reject("PROHIBITED_PATH");
+    if (
+      containsProhibitedPath(
+        auditedPathValue(value, pointer, this.sourcePathPolicy),
+        this.sourcePathPolicy
+      )
+    )
+      throw new Reject("PROHIBITED_PATH");
     this.allowedTextBytes += utf8Bytes(value);
     const tokens = this.countEmbeddingTokens(value);
     if (!Number.isSafeInteger(tokens) || tokens < 0) {
@@ -712,12 +827,14 @@ class SanitizationContext {
     return this.text(`[REDACTED_${type}_${ordinal}]`);
   }
 
-  contentText(value: string): string {
+  contentText(value: string, pointer = ""): string {
     const exactType = exactCredentialType(value);
-    return exactType === null ? this.text(value) : this.redact(exactType);
+    return exactType === null
+      ? this.text(value, pointer)
+      : this.redact(exactType);
   }
 
-  sanitizeJson(value: unknown, key?: string): unknown {
+  sanitizeJson(value: unknown, key?: string, pointer = ""): unknown {
     const keyedType = key === undefined ? null : credentialKeyType(key);
     if (keyedType !== null) {
       if (typeof value !== "string" || value.length === 0) {
@@ -727,7 +844,9 @@ class SanitizationContext {
     }
     if (typeof value === "string") {
       const exactType = exactCredentialType(value);
-      return exactType === null ? this.text(value) : this.redact(exactType);
+      return exactType === null
+        ? this.text(value, pointer)
+        : this.redact(exactType);
     }
     if (
       value === null ||
@@ -737,15 +856,27 @@ class SanitizationContext {
       return value;
     }
     if (Array.isArray(value)) {
-      return value.map((item) => this.sanitizeJson(item));
+      return value.map((item, index) =>
+        this.sanitizeJson(item, undefined, pointerChild(pointer, index))
+      );
     }
     if (!isObject(value)) throw new Reject("NON_JSON_ARGUMENT");
     return Object.fromEntries(
       Object.entries(value).map(([entryKey, entryValue]) => {
-        if (containsCredential(entryKey) || containsProhibitedPath(entryKey)) {
+        if (
+          containsCredential(entryKey) ||
+          containsProhibitedPath(entryKey, this.sourcePathPolicy)
+        ) {
           throw new Reject("UNSAFE_JSON_PROPERTY_NAME");
         }
-        return [entryKey, this.sanitizeJson(entryValue, entryKey)];
+        return [
+          entryKey,
+          this.sanitizeJson(
+            entryValue,
+            entryKey,
+            pointerChild(pointer, entryKey)
+          )
+        ];
       })
     );
   }
@@ -769,7 +900,8 @@ const validateFreezeManifest = (
   manifest: HarborFreezeManifest | undefined,
   inputSha256: string,
   inputBytes: number,
-  steps: readonly JsonObject[]
+  steps: readonly JsonObject[],
+  agent: JsonObject
 ): void => {
   if (manifest === undefined) throw new Reject("MISSING_FREEZE_MANIFEST");
   if (!isObject(manifest)) throw new Reject("INVALID_FREEZE_MANIFEST");
@@ -781,27 +913,102 @@ const validateFreezeManifest = (
       "source_attempt",
       "lifecycle",
       "cutoff",
-      "frozen_artifact"
+      "frozen_artifact",
+      ...(manifest.task_instruction_adaptation !== undefined
+        ? ["task_instruction_adaptation"]
+        : [])
     ],
     "freeze_manifest"
   );
   if (manifest.schema_version !== "koed-harbor-freeze-v1")
     throw new Reject("INVALID_FREEZE_MANIFEST");
+  if (manifest.task_instruction_adaptation !== undefined) {
+    try {
+      const adaptation = parseTaskInstructionAdaptation(
+        manifest.task_instruction_adaptation
+      );
+      if (
+        adaptation.policy !== "koed-memory-eval-task-instruction-v3" &&
+        adaptation.policy !== "koed-memory-eval-task-instruction-v4"
+      )
+        throw new Error(
+          "Only current guidance attestation belongs in freeze metadata"
+        );
+    } catch {
+      throw new Reject("INVALID_FREEZE_MANIFEST");
+    }
+  }
   if (!isObject(manifest.adapter)) throw new Reject("INVALID_ADAPTER_IDENTITY");
+  const claude = manifest.adapter.name === "harbor-claude";
   exactKeys(
     manifest.adapter,
-    ["name", "version", "commit", "raw_reasoning_capture_disabled"],
+    [
+      "name",
+      "version",
+      "commit",
+      "raw_reasoning_capture_disabled",
+      ...(claude
+        ? [
+            "reasoning_retention",
+            "scrubber_version",
+            "native_logs",
+            "agent_identity"
+          ]
+        : Object.hasOwn(manifest.adapter, "codex_ca_bundle")
+          ? ["codex_ca_bundle"]
+          : [])
+    ],
     "freeze_adapter"
   );
   if (
-    manifest.adapter.name !== "harbor-codex" ||
+    (!claude && manifest.adapter.name !== "harbor-codex") ||
     typeof manifest.adapter.version !== "string" ||
     manifest.adapter.version.length === 0 ||
     !/^[a-f0-9]{40}$/.test(manifest.adapter.commit) ||
-    manifest.adapter.raw_reasoning_capture_disabled !== true
+    manifest.adapter.raw_reasoning_capture_disabled !== !claude
   ) {
     throw new Reject("INVALID_ADAPTER_IDENTITY");
   }
+  if (
+    manifest.adapter.name === "harbor-codex" &&
+    manifest.adapter.codex_ca_bundle !== undefined
+  ) {
+    try {
+      parseCodexCaBundle(manifest.adapter.codex_ca_bundle);
+    } catch {
+      throw new Reject("INVALID_CODEX_CA_ATTESTATION");
+    }
+  }
+  if (manifest.adapter.name === "harbor-claude") {
+    const adapter = manifest.adapter;
+    if (
+      adapter.reasoning_retention !== "scrubbed-before-artifact-publication" ||
+      adapter.scrubber_version !== "koed-claude-atif-v1" ||
+      adapter.native_logs !== "private-ephemeral-discarded" ||
+      !isObject(adapter.agent_identity)
+    )
+      throw new Reject("INVALID_CLAUDE_RETENTION_ATTESTATION");
+    exactKeys(
+      adapter.agent_identity,
+      ["version", "binary_sha256"],
+      "freeze_agent_identity"
+    );
+    if (
+      agent.name !== "claude-code" ||
+      typeof adapter.agent_identity.version !== "string" ||
+      !adapter.agent_identity.version ||
+      adapter.agent_identity.version !== agent.version ||
+      !/^sha256:[a-f0-9]{64}$/.test(adapter.agent_identity.binary_sha256)
+    )
+      throw new Reject("INVALID_CLAUDE_AGENT_IDENTITY");
+    if (
+      steps.some(
+        (step) =>
+          step.source === "agent" && Object.hasOwn(step, "reasoning_content")
+      )
+    )
+      throw new Reject("UNSCRUBBED_CLAUDE_REASONING");
+  } else if (agent.name !== "codex") throw new Reject("FREEZE_AGENT_MISMATCH");
   if (!isObject(manifest.source_attempt))
     throw new Reject("INVALID_SOURCE_ATTEMPT_IDENTITY");
   exactKeys(
@@ -976,7 +1183,8 @@ const sanitizeTrajectory = (
     ["name", "version", "model_name", "tool_definitions", "extra"],
     "agent"
   );
-  if (root.agent.name !== "codex") throw new Reject("UNSUPPORTED_AGENT");
+  if (root.agent.name !== "codex" && root.agent.name !== "claude-code")
+    throw new Reject("UNSUPPORTED_AGENT");
   const agentVersion = context.text(
     requireNonEmpty(root.agent.version, "INVALID_AGENT_VERSION")
   );
@@ -1009,7 +1217,8 @@ const sanitizeTrajectory = (
     options.freezeManifest,
     inputSha256,
     inputBytes,
-    rawSteps
+    rawSteps,
+    root.agent
   );
 
   if (
@@ -1074,7 +1283,7 @@ const sanitizeTrajectory = (
     const sanitized: SanitizedAtifStep = {
       step_id: index + 1,
       source: step.source,
-      message: context.contentText(step.message)
+      message: context.contentText(step.message, `/steps/${index}/message`)
     };
     if (step.timestamp !== undefined && step.timestamp !== null) {
       const timestamp = requireString(step.timestamp, "INVALID_STEP_TIMESTAMP");
@@ -1135,7 +1344,10 @@ const sanitizeTrajectory = (
       throw new Reject("INVALID_DETERMINISTIC_AGENT_STEP");
     }
     if (step.source === "agent" && typeof step.reasoning_content === "string") {
-      sanitized.reasoning_content = context.contentText(step.reasoning_content);
+      sanitized.reasoning_content = context.contentText(
+        step.reasoning_content,
+        `/steps/${index}/reasoning_content`
+      );
       context.allowed("step.reasoning_content");
     } else if (
       step.reasoning_content !== undefined &&
@@ -1178,7 +1390,11 @@ const sanitizeTrajectory = (
         calls.push({
           tool_call_id: id,
           function_name: name,
-          arguments: context.sanitizeJson(call.arguments) as JsonObject
+          arguments: context.sanitizeJson(
+            call.arguments,
+            undefined,
+            `/steps/${index}/tool_calls/${callIndex}/arguments`
+          ) as JsonObject
         });
         context.allowed("tool_call.tool_call_id");
         context.allowed("tool_call.function_name");
@@ -1197,39 +1413,44 @@ const sanitizeTrajectory = (
       context.allowed("step.observation");
       context.allowed("observation.results");
       const resultIds = new Set<string>();
-      const results: SanitizedAtifResult[] = rawResults.map((result) => {
-        if (!isObject(result)) throw new Reject("INVALID_TOOL_RESULT");
-        exactKeys(
-          result,
-          ["source_call_id", "content", "subagent_trajectory_ref", "extra"],
-          "result"
-        );
-        if (Object.hasOwn(result, "subagent_trajectory_ref"))
-          throw new Reject("SUBAGENT_TRAJECTORY_REFERENCE");
-        if (
-          result.extra !== undefined &&
-          result.extra !== null &&
-          !isObject(result.extra)
-        ) {
-          throw new Reject("INVALID_TOOL_RESULT_EXTRA");
+      const results: SanitizedAtifResult[] = rawResults.map(
+        (result, resultIndex) => {
+          if (!isObject(result)) throw new Reject("INVALID_TOOL_RESULT");
+          exactKeys(
+            result,
+            ["source_call_id", "content", "subagent_trajectory_ref", "extra"],
+            "result"
+          );
+          if (Object.hasOwn(result, "subagent_trajectory_ref"))
+            throw new Reject("SUBAGENT_TRAJECTORY_REFERENCE");
+          if (
+            result.extra !== undefined &&
+            result.extra !== null &&
+            !isObject(result.extra)
+          ) {
+            throw new Reject("INVALID_TOOL_RESULT_EXTRA");
+          }
+          const id = context.text(
+            requireNonEmpty(result.source_call_id, "UNLINKED_TOOL_RESULT")
+          );
+          if (seenCalls.get(id) !== index + 1)
+            throw new Reject("UNRESOLVED_OR_CROSS_STEP_CALL_ID");
+          if (resultIds.has(id)) throw new Reject("DUPLICATE_TOOL_RESULT_ID");
+          resultIds.add(id);
+          if (typeof result.content !== "string")
+            throw new Reject("MULTIMODAL_TOOL_RESULT");
+          context.allowed("result.source_call_id");
+          context.allowed("result.content");
+          context.removed("result.extra", result);
+          return {
+            source_call_id: id,
+            content: context.contentText(
+              result.content,
+              `/steps/${index}/observation/results/${resultIndex}/content`
+            )
+          };
         }
-        const id = context.text(
-          requireNonEmpty(result.source_call_id, "UNLINKED_TOOL_RESULT")
-        );
-        if (seenCalls.get(id) !== index + 1)
-          throw new Reject("UNRESOLVED_OR_CROSS_STEP_CALL_ID");
-        if (resultIds.has(id)) throw new Reject("DUPLICATE_TOOL_RESULT_ID");
-        resultIds.add(id);
-        if (typeof result.content !== "string")
-          throw new Reject("MULTIMODAL_TOOL_RESULT");
-        context.allowed("result.source_call_id");
-        context.allowed("result.content");
-        context.removed("result.extra", result);
-        return {
-          source_call_id: id,
-          content: context.contentText(result.content)
-        };
-      });
+      );
       if (calls.some((call) => !resultIds.has(call.tool_call_id))) {
         throw new Reject("MISSING_TOOL_RESULT");
       }
@@ -1242,7 +1463,7 @@ const sanitizeTrajectory = (
 
   const output: SanitizedAtifTrajectory = {
     schema_version: ATIF_SCHEMA_VERSION,
-    agent: { name: "codex", version: agentVersion },
+    agent: { name: root.agent.name, version: agentVersion },
     steps
   };
   for (const field of ["session_id", "trajectory_id"] as const) {
@@ -1347,13 +1568,53 @@ const normalizedItems = (
 
 /**
  * Re-materializes an already sanitized trajectory after a structural
- * projection. This deliberately does not inspect or redact content: callers
- * may only supply the sanitizer's allowlisted trajectory type.
+ * projection. Policy-bound content is rechecked against its attested path
+ * boundary; legacy projections retain their original materialization behavior.
  */
 export const materializeSanitizedAtifTrajectory = (
   trajectory: SanitizedAtifTrajectory,
   options: SanitizedAtifMaterializationOptions
 ): AtifSanitizationResult => {
+  if (options.sourceManifest.sourcePathPolicy) {
+    const policy = parseSourcePathPolicy(
+      options.sourceManifest.sourcePathPolicy
+    );
+    if (
+      policy.taskDigest !== options.taskDigest ||
+      options.sourceManifest.sourcePathPolicySha256 !==
+        sourcePathPolicySha256(policy) ||
+      options.sourceManifest.sourceCaptureAuditSha256 !==
+        (policy.captureAudit
+          ? sourceCaptureAuditSha256(policy.captureAudit)
+          : undefined) ||
+      (policy.captureAudit &&
+        policy.captureAudit.captureSha256 !==
+          options.sourceManifest.inputSha256) ||
+      !options.sourceManifest.cutoffAttested ||
+      options.sourceManifest.rejectionReason !== null
+    )
+      throw new Error("Invalid source path policy provenance");
+    const inspect = (value: unknown, pointer = ""): void => {
+      if (
+        typeof value === "string" &&
+        containsProhibitedPath(
+          auditedPathValue(value, pointer, policy, true),
+          policy
+        )
+      )
+        throw new Error("Prohibited path in policy-bound source");
+      if (Array.isArray(value))
+        value.forEach((child, index) =>
+          inspect(child, pointerChild(pointer, index))
+        );
+      else if (isObject(value))
+        for (const [key, child] of Object.entries(value)) {
+          inspect(key);
+          inspect(child, pointerChild(pointer, key));
+        }
+    };
+    inspect(trajectory);
+  }
   const canonicalJson = canonicalize(trajectory);
   const manifest: AtifSanitizationManifest = {
     ...options.sourceManifest,
@@ -1387,6 +1648,7 @@ export const sanitizeAtifTrajectory = (
   let parser: StrictJsonParser | undefined;
   let context: SanitizationContext | undefined;
   let schemaVersion: string | null = null;
+  let sourcePathPolicy: SourcePathPolicy | undefined;
   const baseManifest = (): AtifSanitizationManifest => ({
     inputSha256,
     outputSha256: null,
@@ -1404,10 +1666,32 @@ export const sanitizeAtifTrajectory = (
       allowedTextTokens: context?.allowedTextTokens ?? 0
     },
     cutoffAttested: false,
-    rejectionReason: null
+    rejectionReason: null,
+    ...(sourcePathPolicy
+      ? {
+          sourcePathPolicy,
+          sourcePathPolicySha256: sourcePathPolicySha256(sourcePathPolicy),
+          ...(sourcePathPolicy.captureAudit
+            ? {
+                sourceCaptureAuditSha256: sourceCaptureAuditSha256(
+                  sourcePathPolicy.captureAudit
+                )
+              }
+            : {})
+        }
+      : {})
   });
 
   try {
+    if (options.sourcePathPolicy !== undefined) {
+      try {
+        sourcePathPolicy = parseSourcePathPolicy(options.sourcePathPolicy);
+        if (sourcePathPolicy.taskDigest !== options.taskDigest)
+          throw new Error("mismatch");
+      } catch {
+        throw new Reject("INVALID_SOURCE_PATH_POLICY");
+      }
+    }
     const limits = resolvedLimits(options.limits);
     if (bytes.byteLength > limits.rawBytes) throw new Reject("RAW_JSON_LIMIT");
     // Fatal decoding rejects malformed UTF-8 instead of replacing bytes before hashing/parsing.
@@ -1415,9 +1699,24 @@ export const sanitizeAtifTrajectory = (
     parser = new StrictJsonParser(text, limits);
     const parsed = parser.parse();
     if (!isObject(parsed)) throw new Reject("ROOT_NOT_OBJECT");
+    const audit = sourcePathPolicy?.captureAudit;
+    if (audit) {
+      if (audit.captureSha256 !== inputSha256)
+        throw new Reject("INVALID_SOURCE_CAPTURE_AUDIT");
+      for (const entry of audit.entries) {
+        const value = captureAuditPointerValue(parsed, entry.jsonPointer);
+        if (typeof value !== "string" || !captureAuditSpanMatches(value, entry))
+          throw new Reject("INVALID_SOURCE_CAPTURE_AUDIT");
+        auditedPathValue(value, entry.jsonPointer, sourcePathPolicy);
+      }
+    }
     schemaVersion =
       typeof parsed.schema_version === "string" ? parsed.schema_version : null;
-    context = new SanitizationContext(limits, options.countEmbeddingTokens);
+    context = new SanitizationContext(
+      limits,
+      options.countEmbeddingTokens,
+      sourcePathPolicy
+    );
     const trajectory = sanitizeTrajectory(
       parsed,
       options,

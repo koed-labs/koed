@@ -6,7 +6,7 @@
     "composite": true,
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.json"],
   "references": [
     { "path": "../../apps/api" },
     { "path": "../../apps/worker" },

@@ -34,7 +34,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   createLocalTestKeyEnvelopeEncryptionProvider,
-  personalSourceContextStateSchema
+  personalSourceContextStateSchema,
+  type MemoryAnswerTask
 } from "@koed-labs/shared";
 import {
   createDbPool,
@@ -71,7 +72,10 @@ import * as antigravitySessionList from "../src/antigravity-session-list.js";
 import { antigravityCaptureRegistrationContext } from "../src/capture-repository-context.js";
 import { MemoryApiClient } from "../src/index.js";
 import { LocalRecallMemoryApiClient } from "../src/local-recall-client.js";
-import { createKoedMcpServer } from "../src/mcp-server-factory.js";
+import {
+  createKoedMcpServer,
+  type KoedMcpRuntimeClient
+} from "../src/mcp-server-factory.js";
 import {
   MemoryToolExecutor,
   type MemoryToolExecutorServices
@@ -269,6 +273,52 @@ describe.skipIf(!databaseUrl)(
       vi.unstubAllEnvs();
       if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
     });
+
+    function fixtureRuntime(
+      executor: MemoryToolExecutor
+    ): KoedMcpRuntimeClient {
+      const tasks = new Map<string, MemoryAnswerTask>();
+      return {
+        capabilities: async () => ({
+          protocolVersion: 1,
+          supportedTools: ["memory_answer"],
+          curatedMemoryIntakeAvailable: false
+        }),
+        callTool: (name, input, context, signal) =>
+          executor.execute(name, input, context, signal),
+        startMemoryAnswerTask: async (
+          input,
+          callerContext,
+          invocationKey,
+          signal
+        ) => {
+          const result = await executor.execute(
+            "memory_answer",
+            input,
+            callerContext,
+            signal
+          );
+          const task = {
+            id: randomUUID(),
+            status: "completed",
+            version: 1,
+            invocationKey: invocationKey ?? null,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            result
+          } as MemoryAnswerTask;
+          tasks.set(task.id, task);
+          return task;
+        },
+        getMemoryAnswerTask: async (id) => {
+          const task = tasks.get(id);
+          if (!task) throw new Error("Unknown fixture task.");
+          return task;
+        },
+        cancelMemoryAnswerTask: async () => {
+          throw new Error("Unexpected task cancellation");
+        }
+      };
+    }
 
     function testSynthesis(observed: Hit[][]) {
       // Replace only AI Client synthesis. Retrieval, selection and persistence use HTTP.
@@ -831,24 +881,7 @@ describe.skipIf(!databaseUrl)(
           (context) =>
             createKoedMcpServer(context, {
               environment,
-              runtimeClient: {
-                capabilities: async () => ({
-                  protocolVersion: 1,
-                  supportedTools: ["memory_answer"],
-                  curatedMemoryIntakeAvailable: false
-                }),
-                callTool: (name, input, caller, signal) =>
-                  executor.execute(name, input, caller, signal),
-                startMemoryAnswerTask: async () => {
-                  throw new Error("Expected blocking Recall");
-                },
-                getMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected polling");
-                },
-                cancelMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected cancellation");
-                }
-              }
+              runtimeClient: fixtureRuntime(executor)
             }),
           { transport: serverTransport, legacy: "reject" }
         );
@@ -1331,6 +1364,7 @@ describe.skipIf(!databaseUrl)(
           { answerWithMemoryWorker: synthesize }
         );
         let activeSession = caller.session;
+
         const [clientTransport, serverTransport] =
           InMemoryTransport.createLinkedPair();
         const mcpServer = serveStdio(
@@ -1345,24 +1379,7 @@ describe.skipIf(!databaseUrl)(
                     })
                   }
                 : {}),
-              runtimeClient: {
-                capabilities: async () => ({
-                  protocolVersion: 1,
-                  supportedTools: ["memory_answer"],
-                  curatedMemoryIntakeAvailable: false
-                }),
-                callTool: (name, input, context, signal) =>
-                  executor.execute(name, input, context, signal),
-                startMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected asynchronous submission");
-                },
-                getMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected task polling");
-                },
-                cancelMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected task cancellation");
-                }
-              }
+              runtimeClient: fixtureRuntime(executor)
             }),
           { transport: serverTransport, legacy: "reject" }
         );

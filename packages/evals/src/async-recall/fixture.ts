@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { MemoryAnswerTask } from "@koed-labs/shared";
 import type { Mode, Phase, RecallCase, RecallEvent } from "./benchmark.js";
+import {
+  recallFixtureDiagnostics,
+  recallFixtureMemoryResult
+} from "./fixture-output.js";
 
 interface Task {
   id: string;
@@ -52,32 +56,11 @@ export class RecallFixture {
     const ready = new Promise<void>((done) => {
       resolve = done;
     });
-    const withEvidence =
-      detail.include_evidence === true ||
-      detail.response_detail === "with_evidence";
-    const withCitations =
-      withEvidence || detail.response_detail === "with_citations";
     const task: Task = {
       id,
       phase,
       memory: spec.memory,
-      result: {
-        markdown: spec.memory ?? "No relevant memory found.",
-        ...(withCitations
-          ? {
-              citations:
-                spec.memory === null ? [] : [{ sourceId: `fixture-${phase}` }]
-            }
-          : {}),
-        ...(withEvidence
-          ? {
-              evidence:
-                spec.memory === null
-                  ? []
-                  : [{ sourceId: `fixture-${phase}`, summaryText: spec.memory }]
-            }
-          : {})
-      },
+      result: recallFixtureMemoryResult(phase, spec.memory, detail),
       state: "pending",
       ready,
       resolve,
@@ -131,7 +114,8 @@ export class RecallFixture {
       kind: "collected",
       phase: task.phase,
       taskId: id,
-      outcome: task.memory === null ? "not_found" : "found"
+      outcome: task.memory === null ? "not_found" : "found",
+      result: structuredClone(task.result)
     });
     return structuredClone(task.result);
   }
@@ -179,11 +163,9 @@ export class RecallFixture {
   }
 
   diagnostics(): Record<string, unknown> {
-    this.emit({ kind: "independent_action" });
-    return {
-      error: "Import timed out after a transient connection failure.",
-      current_retry_count: 0
-    };
+    const result = recallFixtureDiagnostics();
+    this.emit({ kind: "independent_action", result: structuredClone(result) });
+    return result;
   }
 
   decide(phase: Phase, decision: Record<string, unknown>): void {

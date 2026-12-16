@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "output_directory": "../../../.benchmark-runs",
+  "limits": {
+    "max_tasks": 2,
+    "max_total_model_sessions": 2,
+    "max_sessions_per_harness": { "codex": 2, "claude": 2 }
+  },
+  "profiles": {
+    "luna_fast": {
+      "harness": "codex",
+      "model": "gpt-6-luna",
+      "reasoning": "low"
+    },
+    "haiku_fast": {
+      "harness": "claude",
+      "model": "claude-haiku-5-5",
+      "reasoning": "low"
+    }
+  },
+  "benchmarks": [
+    {
+      "suite": "tool-choice",
+      "mode": "live",
+      "profiles": ["luna_fast", "haiku_fast"],
+      "cases": ["project-prior-decision", "current-task-no-memory-needed"],
+      "repeats": 1,
+      "options": {
+        "judge-model": "gpt-6-luna",
+        "judge-reasoning-effort": "medium"
+      }
+    },
+    {
+      "suite": "async-recall",
+      "mode": "live",
+      "profiles": ["luna_fast", "haiku_fast"],
+      "cases": ["independent-diagnostics", "dependent-decision"],
+      "repeats": 1,
+      "options": {
+        "judge-model": "gpt-6-luna",
+        "judge-reasoning-effort": "medium"
+      }
+    }
+  ]
+}

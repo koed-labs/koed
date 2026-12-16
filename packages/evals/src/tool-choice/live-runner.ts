@@ -1,12 +1,45 @@
-import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile
+} from "node:fs/promises";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  memoryAnswerToolDescriptionVersion,
+  memoryServerInstructionsVersion
+} from "@koed-labs/mcp-server";
+import {
+  resolveBenchmarkGuidance,
+  writeBenchmarkGuidance,
+  benchmarkGuidanceProvenance
+} from "../benchmark/guidance.js";
+import {
+  claudeFixtureArguments,
+  inspectNativeClient,
+  nativeHarness,
+  parseClaudeOutput,
+  nativeClaudeEnvironment,
+  nativeEventTrace,
+  runNativeCommand
+} from "../benchmark/native-client.js";
 import { toolChoiceCases } from "./cases.js";
+import { toolChoiceObservedActions } from "./native-observations.js";
+import { redactKnownExecutionCredentials } from "../semantic-judge/execution-privacy.js";
+import {
+  assessBehaviorRuns,
+  persistBehaviorRawReport,
+  resolveBehaviorJudgeOptions,
+  toolChoiceJudgeInput
+} from "../behavior-judge/index.js";
 import {
   scoreToolChoiceRun,
+  toolChoiceMethodVersion,
   summarizeToolChoiceBenchmark,
   type ToolChoiceCall,
   type ToolChoiceRunInput
@@ -27,8 +60,13 @@ const selectedCaseIds = new Set(
 );
 
 const runsOverride = optionValue("--runs")
-  ? Number.parseInt(optionValue("--runs")!, 10)
+  ? Number(optionValue("--runs"))
   : undefined;
+if (
+  runsOverride !== undefined &&
+  (!Number.isSafeInteger(runsOverride) || runsOverride < 1)
+)
+  throw new Error("--runs must be a positive integer");
 const model =
   optionValue("--model") ??
   process.env.MEMORY_TOOL_CHOICE_MODEL ??
@@ -37,52 +75,30 @@ const codexBinary =
   optionValue("--codex") ??
   process.env.MEMORY_CODEX_APP_SERVER_BINARY ??
   "codex";
+const reasoningEffort = optionValue("--reasoning-effort");
+const harness = nativeHarness(optionValue("--harness") ?? "codex");
+const guidance = await resolveBenchmarkGuidance(args);
+const instructionCondition = {
+  benchmarkMethodVersion: toolChoiceMethodVersion,
+  ...benchmarkGuidanceProvenance(guidance, harness),
+  memoryAnswerToolDescriptionVersion,
+  memoryServerInstructionsVersion
+};
+const judgeOptions = resolveBehaviorJudgeOptions(args, { harness, model });
+const binary =
+  harness === "claude" ? (optionValue("--claude") ?? "claude") : codexBinary;
+const nativeClient = inspectNativeClient(harness, binary, reasoningEffort);
 const outputPath = optionValue("--out");
 const keepTemp = args.includes("--keep-temp");
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const fakeMcpServerPath = path.join(currentDirectory, "fake-memory-mcp.js");
-
-interface CommandResult {
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-}
-
-const runCommand = (
-  command: string,
-  commandArgs: string[],
-  options: { env: NodeJS.ProcessEnv; cwd: string; timeoutMs: number }
-): Promise<CommandResult> =>
-  new Promise((resolve, reject) => {
-    const child = spawn(command, commandArgs, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-      shell: process.platform === "win32",
-      windowsHide: true
-    });
-    let stdout = "";
-    let stderr = "";
-    const timeout = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error(`Command timed out after ${options.timeoutMs}ms`));
-    }, options.timeoutMs);
-    child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
-    });
-    child.once("error", (error) => {
-      clearTimeout(timeout);
-      reject(error);
-    });
-    child.once("close", (exitCode) => {
-      clearTimeout(timeout);
-      resolve({ stdout, stderr, exitCode });
-    });
-  });
+const observedModels = new Set<string>();
+const nativeTraces: {
+  caseId: string;
+  runIndex: number;
+  trace: ReturnType<typeof nativeEventTrace>;
+}[] = [];
 
 const fixtureConfigArguments = (
   logPath: string,
@@ -91,6 +107,9 @@ const fixtureConfigArguments = (
   // Isolate the fixture configuration while preserving normal credential custody.
   // No home override or credential copy is needed on the supported host.
   "--ignore-user-config",
+  ...(reasoningEffort
+    ? ["-c", `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`]
+    : []),
   "--enable",
   "mcp_2026_07_28",
   "-c",
@@ -118,13 +137,13 @@ const parseToolCalls = async (logPath: string): Promise<ToolChoiceCall[]> => {
     .map((line) => line.trim())
     .filter(Boolean);
   return lines.map((line) => {
-    const parsed = JSON.parse(line) as {
-      toolName: string;
-      arguments: Record<string, unknown>;
-    };
+    const parsed = JSON.parse(line) as ToolChoiceCall;
     return {
       toolName: parsed.toolName,
-      arguments: parsed.arguments
+      arguments: parsed.arguments,
+      ...(parsed.returnedResult
+        ? { returnedResult: parsed.returnedResult }
+        : {})
     };
   });
 };
@@ -145,45 +164,129 @@ const runOne = async (
       throw new Error("Tool-choice fixture files must be workspace basenames");
     await writeFile(path.join(workspace, filename), content);
   }
+  await writeBenchmarkGuidance(workspace, harness, guidance);
+  const workspaceFiles: Record<string, string> = {};
+  for (const filename of await readdir(workspace))
+    workspaceFiles[filename] = await readFile(
+      path.join(workspace, filename),
+      "utf8"
+    );
 
   try {
     const prompt = benchmarkCase.prompt;
-    const result = await runCommand(
-      codexBinary,
-      [
-        "exec",
-        ...fixtureConfigArguments(logPath, benchmarkCase.fakeMemoryAnswer),
-        "--json",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-        "--cd",
-        workspace,
-        "--model",
-        model,
-        "--output-last-message",
-        outputLastMessagePath,
-        prompt
-      ],
+    const result = await runNativeCommand(
+      binary,
+      harness === "claude"
+        ? claudeFixtureArguments({
+            model,
+            reasoningEffort,
+            serverName: "koed_tool_choice_eval",
+            serverPath: fakeMcpServerPath,
+            serverEnvironment: {
+              CODEX_MCP_PROTOCOL_VERSION: "2026-07-28",
+              TOOL_CHOICE_LOG_PATH: logPath,
+              TOOL_CHOICE_FAKE_MEMORY_ANSWER: JSON.stringify(
+                benchmarkCase.fakeMemoryAnswer ?? null
+              )
+            },
+            allowedTools: ["memory_answer"],
+            prompt
+          })
+        : [
+            "exec",
+            ...fixtureConfigArguments(logPath, benchmarkCase.fakeMemoryAnswer),
+            "--json",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--cd",
+            workspace,
+            "--model",
+            model,
+            "--output-last-message",
+            outputLastMessagePath,
+            prompt
+          ],
       {
         cwd: workspace,
-        env: { ...process.env },
+        harness,
+        env: harness === "claude" ? nativeClaudeEnvironment() : process.env,
         timeoutMs: 180_000
       }
     );
-    if (result.exitCode !== 0) {
+    const trace = nativeEventTrace(result.stdout, harness);
+    nativeTraces.push({ caseId: benchmarkCase.id, runIndex, trace });
+    if (trace.observedModel) observedModels.add(trace.observedModel);
+    let claudeOutput: ReturnType<typeof parseClaudeOutput> | null = null;
+    let nativeError =
+      result.exitCode !== 0 ? `${harness} exited ${result.exitCode}` : null;
+    if (!nativeError && harness === "claude") {
+      try {
+        claudeOutput = parseClaudeOutput(result.stdout);
+        nativeError = claudeOutput.error;
+      } catch {
+        nativeError = "Native Claude emitted invalid event JSON";
+      }
+    }
+    if (nativeError) {
+      const failure = {
+        model,
+        nativeClient,
+        instructionCondition,
+        runInputs,
+        nativeTraces,
+        nativeFailure: {
+          caseId: benchmarkCase.id,
+          runIndex,
+          exitCode: result.exitCode,
+          error: nativeError,
+          stderr: result.stderr,
+          calls: await parseToolCalls(logPath)
+        }
+      };
+      const rawFile = await persistBehaviorRawReport(failure, outputPath);
+      if (outputPath)
+        await writeFile(
+          outputPath,
+          `${JSON.stringify(redactKnownExecutionCredentials(failure, process.env).value, null, 2)}\n`,
+          {
+            mode: 0o600
+          }
+        );
       throw new Error(
-        `codex exec exited ${result.exitCode}\nSTDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}`
+        `Native behavior run failed; private raw evidence retained at ${rawFile}`
       );
     }
+    if (claudeOutput?.observedModel)
+      observedModels.add(claudeOutput.observedModel);
     return {
       caseId: benchmarkCase.id,
       runIndex,
+      methodVersion: toolChoiceMethodVersion,
+      environment: {
+        workspaceFiles,
+        capabilities:
+          harness === "claude"
+            ? [
+                "Native tools: Read only",
+                "Fixture MCP tool: memory_answer",
+                "No shell, edit, write, or test-execution tool is enabled"
+              ]
+            : [
+                "Native Codex sandbox: read-only",
+                "Native read-only shell commands are available",
+                "Fixture MCP tool: memory_answer",
+                "No writable workspace or approval escalation is enabled"
+              ]
+      },
+      observedActions: toolChoiceObservedActions(result.stdout, harness),
       calls: await parseToolCalls(logPath),
-      finalResponse: fs.existsSync(outputLastMessagePath)
-        ? await readFile(outputLastMessagePath, "utf8")
-        : ""
+      finalResponse:
+        claudeOutput?.finalResponse ??
+        (fs.existsSync(outputLastMessagePath)
+          ? await readFile(outputLastMessagePath, "utf8")
+          : "")
     };
   } finally {
     if (keepTemp) {
@@ -226,15 +329,51 @@ const scored = runInputs.map((run) =>
   scoreToolChoiceRun(caseById.get(run.caseId)!, run)
 );
 const summary = {
+  benchmarkMethodVersion: toolChoiceMethodVersion,
   model,
+  nativeClient,
+  instructionCondition,
+  observedModels: [...observedModels],
+  nativeTraces,
+  harnessVersion: nativeClient.harnessVersion,
+  reasoningEffort: reasoningEffort ?? null,
   generatedAt: new Date().toISOString(),
   cases: casesToRun.map((benchmarkCase) => benchmarkCase.id),
   runInputs,
   ...summarizeToolChoiceBenchmark(scored)
 };
-const report = JSON.stringify(summary, null, 2);
+await persistBehaviorRawReport(summary, outputPath);
+const quality = await assessBehaviorRuns(
+  runInputs.map((run, index) => ({
+    caseId: run.caseId,
+    runIndex: run.runIndex,
+    hardChecksPassed: scored[index]!.details.every(
+      (detail) => detail.score > 0
+    ),
+    input: toolChoiceJudgeInput(caseById.get(run.caseId)!, run)
+  })),
+  judgeOptions
+);
+const exposed = redactKnownExecutionCredentials(
+  {
+    ...summary,
+    quality: { ...quality, methodVersion: toolChoiceMethodVersion }
+  },
+  process.env
+);
+const report = JSON.stringify(exposed.value, null, 2);
 if (outputPath) {
-  await writeFile(outputPath, `${report}\n`);
+  await writeFile(outputPath, `${report}\n`, { mode: 0o600 });
 } else {
   console.log(report);
 }
+if (
+  !judgeOptions.deterministicOnly &&
+  (quality.status !== "complete" ||
+    quality.summary.failedCount > 0 ||
+    quality.summary.hardFailureCount > 0)
+)
+  process.exitCode = 1;
+if (scored.some((run) => run.details.some((detail) => detail.score <= 0)))
+  process.exitCode = 1;
+if (exposed.leaked) process.exitCode = 1;

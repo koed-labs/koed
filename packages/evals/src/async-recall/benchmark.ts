@@ -34,6 +34,7 @@ export interface RecallEvent {
   invalidArgumentKeys?: string[];
   outcome?: "found" | "not_found";
   decision?: Record<string, unknown>;
+  result?: Record<string, unknown>;
 }
 
 export interface RecallScore {

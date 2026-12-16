@@ -1,7 +1,11 @@
 import path from "node:path";
-import type { ResolvedExperienceReplayConfig } from "./core/index.js";
+import type {
+  ExperienceReplayRunPlan,
+  ResolvedExperienceReplayConfig
+} from "./core/index.js";
 import type { ExperienceReplayCodexAuthMode } from "./core/index.js";
 import { resolveRecordedCodexAuthentication } from "./codex-auth.js";
+import { resolveRecordedClaudeAuthentication } from "./claude-auth.js";
 import type {
   TaskImageAttestation,
   TaskImageBuildInput,
@@ -10,6 +14,7 @@ import type {
 import {
   createRecordedRunPreflightAdapters,
   EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
+  experienceReplayCorpusManifest,
   ProductPathPrerequisiteError,
   type RecordedRunAttestation,
   type RecordedRunPreflightAdapters
@@ -22,10 +27,6 @@ import {
 const harborProject = path.join(
   EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
   "harbor"
-);
-const corpusManifest = path.join(
-  EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
-  "fixtures/tb3-v3.0.0.json"
 );
 const SHA256 = /^sha256:[a-f0-9]{64}$/u;
 
@@ -141,6 +142,7 @@ export interface RecordedPreflightRuntime {
 
 export interface RecordedPreflightRuntimeOperations {
   executor?: BoundedCommandExecutor;
+  listModels?: typeof import("@koed-labs/mcp-server/runtime-contracts").listCodexAppServerModels;
 }
 
 /**
@@ -152,8 +154,10 @@ export const createRecordedPreflightRuntime = (
   environment: Readonly<NodeJS.ProcessEnv>,
   operations: RecordedPreflightRuntimeOperations = {},
   codexAuthMode: ExperienceReplayCodexAuthMode = "api_key",
-  persistedTaskImages?: readonly TaskImageAttestation[]
+  persistedTaskImages?: readonly TaskImageAttestation[],
+  executionKind?: ExperienceReplayRunPlan["kind"]
 ): RecordedPreflightRuntime => {
+  const corpusManifest = experienceReplayCorpusManifest(config);
   if (config.profile === "smoke")
     throw new Error("Recorded preflight runtime cannot be used for smoke");
   const uvExecutable = absolute(
@@ -168,28 +172,38 @@ export const createRecordedPreflightRuntime = (
     throw new ProductPathPrerequisiteError([
       "KOED_EXPERIENCE_REPLAY_DOCKER_BINARY must name the docker executable"
     ]);
-  const registry = required(environment, "KOED_EXPERIENCE_REPLAY_OCI_REGISTRY");
-  const hostBinary = absolute(
-    environment,
-    "KOED_EXPERIENCE_REPLAY_HOST_CODEX_BINARY"
-  );
-  const containerBinary = absolute(
-    environment,
-    "KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_BINARY"
-  );
-  const authentication = resolveRecordedCodexAuthentication(
-    environment,
-    codexAuthMode
-  );
-  const hostCodexHome =
-    authentication.mode === "subscription"
+  const registry = config.dataset
+    ? undefined
+    : required(environment, "KOED_EXPERIENCE_REPLAY_OCI_REGISTRY");
+  const claude = config.coding_agent.harness === "claude";
+  const needsCodex = !claude || executionKind !== "cold_baseline";
+  const hostBinary = needsCodex
+    ? absolute(environment, "KOED_EXPERIENCE_REPLAY_HOST_CODEX_BINARY")
+    : undefined;
+  if (claude) resolveRecordedClaudeAuthentication(environment);
+  const containerBinary = claude
+    ? undefined
+    : absolute(environment, "KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_BINARY");
+  const authentication = needsCodex
+    ? resolveRecordedCodexAuthentication(environment, codexAuthMode)
+    : undefined;
+  const hostCodexHome = !authentication
+    ? undefined
+    : authentication.mode === "subscription"
       ? authentication.codexHome
       : absolute(environment, "KOED_EXPERIENCE_REPLAY_HOST_CODEX_HOME");
-  const containerCodexHome =
-    authentication.mode === "subscription"
+  const containerCodexHome = !authentication
+    ? undefined
+    : authentication.mode === "subscription"
       ? authentication.codexHome
-      : absolute(environment, "KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_HOME");
-  if (authentication.mode === "api_key" && hostCodexHome === containerCodexHome)
+      : claude
+        ? undefined
+        : absolute(environment, "KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_HOME");
+  if (
+    !claude &&
+    authentication?.mode === "api_key" &&
+    hostCodexHome === containerCodexHome
+  )
     throw new ProductPathPrerequisiteError([
       "host and container Codex auth homes must be separate"
     ]);
@@ -207,14 +221,18 @@ export const createRecordedPreflightRuntime = (
         "python",
         "runner.py",
         "provision-task-image",
+        "--task-hardware",
+        config.task_hardware ?? "cpu-only",
         "--manifest",
         corpusManifest,
         "--task-name",
         task.taskName,
         "--task-digest",
         task.taskDigest,
-        "--registry",
-        registry
+        ...(environment.KOED_BENCHMARK_DOCKER_RUN_LABEL !== undefined
+          ? ["--run-root", config.output_dir]
+          : []),
+        ...(registry ? ["--registry", registry] : [])
       ],
       cwd: harborProject,
       env: {
@@ -222,7 +240,11 @@ export const createRecordedPreflightRuntime = (
           .filter(Boolean)
           .join(path.delimiter),
         DOCKER_HOST: environment.DOCKER_HOST,
-        DOCKER_CONFIG: environment.DOCKER_CONFIG
+        DOCKER_CONFIG: environment.DOCKER_CONFIG,
+        KOED_BENCHMARK_DOCKER_RUN_LABEL:
+          environment.KOED_BENCHMARK_DOCKER_RUN_LABEL,
+        KOED_EXPERIENCE_REPLAY_TASK_CACHE_DIR:
+          environment.KOED_EXPERIENCE_REPLAY_TASK_CACHE_DIR
       },
       timeoutMs: config.timeouts.setup_seconds * 1_000,
       maxOutputBytes: 1024 * 1024
@@ -231,29 +253,73 @@ export const createRecordedPreflightRuntime = (
   };
   const adapters = createRecordedRunPreflightAdapters({
     config,
+    executionKind,
+    ...(operations.listModels
+      ? {
+          operations: {
+            attestCodex: async (input) =>
+              (await import("./toolchain.js")).attestCodexToolchain({
+                ...input,
+                listModels: operations.listModels
+              })
+          }
+        }
+      : {}),
     provisionTaskImage,
     ...(persistedTaskImages ? { persistedTaskImages } : {}),
     dockerExecutable,
-    hostCodex: {
-      binary: hostBinary,
-      cwd: path.dirname(hostBinary),
-      environment: {
-        CODEX_HOME: hostCodexHome,
-        ...(authentication.mode === "api_key"
-          ? { OPENAI_API_KEY: authentication.apiKey }
-          : {})
-      }
-    },
-    containerCodex: {
-      binary: containerBinary,
-      cwd: path.dirname(containerBinary),
-      environment: {
-        CODEX_HOME: containerCodexHome,
-        ...(authentication.mode === "api_key"
-          ? { OPENAI_API_KEY: authentication.apiKey }
-          : {})
-      }
-    },
+    ...(hostBinary && authentication
+      ? {
+          hostCodex: {
+            binary: hostBinary,
+            cwd: path.dirname(hostBinary),
+            environment: {
+              CODEX_HOME: hostCodexHome,
+              ...(authentication.mode === "api_key"
+                ? { OPENAI_API_KEY: authentication.apiKey }
+                : {})
+            }
+          }
+        }
+      : {}),
+    ...(claude
+      ? {
+          hostClaude: {
+            binary: absolute(
+              environment,
+              "KOED_EXPERIENCE_REPLAY_HOST_CLAUDE_BINARY"
+            ),
+            cwd: path.dirname(
+              absolute(environment, "KOED_EXPERIENCE_REPLAY_HOST_CLAUDE_BINARY")
+            ),
+            environment: {}
+          },
+          containerClaude: {
+            binary: absolute(
+              environment,
+              "KOED_EXPERIENCE_REPLAY_CONTAINER_CLAUDE_BINARY"
+            ),
+            cwd: path.dirname(
+              absolute(
+                environment,
+                "KOED_EXPERIENCE_REPLAY_CONTAINER_CLAUDE_BINARY"
+              )
+            ),
+            environment: {}
+          }
+        }
+      : {
+          containerCodex: {
+            binary: containerBinary!,
+            cwd: path.dirname(containerBinary!),
+            environment: {
+              CODEX_HOME: containerCodexHome,
+              ...(authentication?.mode === "api_key"
+                ? { OPENAI_API_KEY: authentication.apiKey }
+                : {})
+            }
+          }
+        }),
     executor
   });
   return Object.freeze({ adapters, productPathReady: true });
