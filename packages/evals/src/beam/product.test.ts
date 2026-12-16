@@ -311,7 +311,7 @@ describe("BEAM product import", () => {
             apiToken: "token",
             pepper: "pepper",
             projectId: "project",
-            historySha256: "other-history",
+            historySha256: "0".repeat(64),
             preparation: {
               embeddingArtifactHash: "artifact",
               embeddingModel: "qwen3-0.6b"

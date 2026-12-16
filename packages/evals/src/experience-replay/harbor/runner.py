@@ -66,7 +66,6 @@ CORPUS_TASK_COUNT = 74
 TB4_VERSION = "v4.0.0"
 TB4_COMMIT = "452bf305c6daa62fc59061d22133a7cbc7c1572e"
 TB4_TASK_COUNT = 66
-TB4_DATASET_SHA256 = "ecd296ba053840bd4c0068e8f84e8a6fa829d184d0fd9852becdc19f4c895fcf"
 TB4_HUB_DATASET_NAME = "terminal-bench/terminal-bench"
 TB4_HUB_DATASET_REF = (
     "sha256:39d9f44b40420cde8fdcc087579c0d72a7e14fa3656d603c3f0d22fb35e27732"
@@ -1194,58 +1193,6 @@ def write_manifests(source: Path, output_dir: Path) -> None:
     )
 
 
-def build_tb4_manifest(source: Path, reward_contracts: Path) -> dict[str, Any]:
-    source = source.resolve()
-    _verify_source_checkout(source, TB4_COMMIT)
-    dataset_path = source / "tasks" / "dataset.toml"
-    if _sha256_file(dataset_path) != f"sha256:{TB4_DATASET_SHA256}":
-        raise ContractError("TB4_DATASET_INVENTORY_MISMATCH")
-    inventory = tomllib.loads(dataset_path.read_text())["tasks"]
-    expected = {task["name"]: task["digest"] for task in inventory}
-    if len(expected) != TB4_TASK_COUNT or len(inventory) != TB4_TASK_COUNT:
-        raise ContractError("TB4_DATASET_INVENTORY_MISMATCH")
-    contracts = _load_reward_contracts(reward_contracts, TB4_COMMIT, TB4_TASK_COUNT)
-    if set(contracts) != set(expected):
-        raise ContractError("INCOMPLETE_REWARD_CONTRACT_MAPPING")
-    records = sorted(
-        (
-            _task_record(
-                source / "tasks" / name.removeprefix("terminal-bench/"), contracts
-            )
-            for name in expected
-        ),
-        key=lambda record: record["name"],
-    )
-    if {task["name"]: task["task_digest"] for task in records} != expected:
-        raise ContractError("TB4_TASK_CONTENT_MISMATCH")
-    ranked = sorted(
-        records, key=lambda record: (record["expert_time_seconds"], record["name"])
-    )
-    for index, record in enumerate(ranked):
-        record["expert_time_quartile"] = min(4, index * 4 // len(ranked) + 1)
-    return {
-        "schema_version": "koed-terminal-bench-corpus-v3",
-        "harbor": {"version": HARBOR_VERSION, "commit": HARBOR_COMMIT},
-        "reward_contracts": {
-            "schema_version": "koed-terminal-bench-reward-contracts-v1",
-            "sha256": _sha256_file(reward_contracts),
-        },
-        "terminal_bench": {
-            "version": TB4_VERSION,
-            "commit": TB4_COMMIT,
-            "repository": TB_GIT_URL,
-            "dataset": {
-                "kind": "implicit_git",
-                "repo": f"harbor-framework/terminal-bench@{TB4_COMMIT}",
-                "path": "tasks",
-            },
-            "dataset_inventory_sha256": TB4_DATASET_SHA256,
-        },
-        "task_count": len(records),
-        "tasks": records,
-    }
-
-
 def _published_hub_dataset() -> dict[str, str]:
     return {
         "kind": "published_hub",
@@ -1442,10 +1389,8 @@ async def build_tb4_published_hub_manifest(
 def load_and_verify_manifest(path: Path) -> dict[str, Any]:
     manifest = json.loads(path.read_text(), object_pairs_hook=_reject_duplicate_pairs)
     hub = manifest.get("schema_version") == TB4_HUB_SCHEMA
-    tb4 = hub
-    commit = TB4_COMMIT if tb4 else TB_COMMIT
-    count = TB4_TASK_COUNT if tb4 else CORPUS_TASK_COUNT
-    version = TB4_VERSION if tb4 else TB_VERSION
+    commit = TB4_COMMIT if hub else TB_COMMIT
+    count = TB4_TASK_COUNT if hub else CORPUS_TASK_COUNT
     if manifest.get("schema_version") not in {
         MANIFEST_SCHEMA,
         TB4_HUB_SCHEMA,
@@ -1458,7 +1403,7 @@ def load_and_verify_manifest(path: Path) -> dict[str, Any]:
     if harbor != {"version": HARBOR_VERSION, "commit": HARBOR_COMMIT}:
         raise ContractError("corpus manifest Harbor pin differs from the runner")
     if terminal_bench.get("commit") != commit or (
-        tb4 and terminal_bench.get("version") != version
+        hub and terminal_bench.get("version") != TB4_VERSION
     ):
         raise ContractError(
             "corpus manifest Terminal-Bench pin differs from the runner"
@@ -1487,13 +1432,9 @@ def load_and_verify_manifest(path: Path) -> dict[str, Any]:
     if len(names) != count or len(set(names)) != count:
         raise ContractError("corpus manifest task names are incomplete or duplicated")
     reward_mapping = manifest.get("reward_contracts")
-    if tb4:
+    if hub:
         if (
-            (
-                not hub
-                and terminal_bench.get("dataset_inventory_sha256") != TB4_DATASET_SHA256
-            )
-            or not isinstance(reward_mapping, dict)
+            not isinstance(reward_mapping, dict)
             or reward_mapping.get("schema_version")
             != "koed-terminal-bench-reward-contracts-v1"
             or not re.fullmatch(
@@ -1511,20 +1452,14 @@ def load_and_verify_manifest(path: Path) -> dict[str, Any]:
         "schema_version": "koed-terminal-bench-reward-contracts-v1",
         "sha256": _sha256_file(REWARD_CONTRACTS_PATH),
     }
-    if not tb4 and reward_mapping is not None and reward_mapping != expected_mapping:
+    if not hub and reward_mapping is not None and reward_mapping != expected_mapping:
         raise ContractError("REWARD_CONTRACT_MAPPING_MISMATCH")
-    if not tb4:
+    if not hub:
         manifest["reward_contracts"] = expected_mapping
     for task in tasks:
         name = task["name"]
-        if tb4 and (
+        if hub and (
             not re.fullmatch(r"terminal-bench/[a-z0-9][a-z0-9-]*", str(name))
-            or (
-                not hub
-                and not re.fullmatch(
-                    r"tasks/[a-z0-9][a-z0-9-]*", str(task.get("source_path", ""))
-                )
-            )
             or any(
                 not re.fullmatch(r"sha256:[a-f0-9]{64}", str(task.get(field, "")))
                 for field in ("task_digest", "harbor_task_checksum")

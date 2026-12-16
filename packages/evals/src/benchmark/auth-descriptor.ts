@@ -1,5 +1,6 @@
 import {
   lstat,
+  stat as statTarget,
   readFile,
   realpath,
   open,
@@ -132,7 +133,13 @@ export async function resolveBenchmarkAuthGrants(
           ".credentials.json"
         )
       ]) {
-        const primaryStat = await lstat(primary).catch(() => undefined);
+        // The everyday profile may link to an otherwise canonical grant file.
+        const primaryStat = await statTarget(primary).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return undefined;
+            throw new Error("Cannot verify primary authentication ownership");
+          }
+        );
         if (
           file === primary ||
           (primaryStat?.ino === stat.ino && primaryStat.dev === stat.dev)

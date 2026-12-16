@@ -83,6 +83,7 @@ async function fixture() {
   };
 }
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const directory of directories.splice(0))
     await rm(directory, { recursive: true, force: true });
@@ -132,6 +133,72 @@ function fakeHandle(): ProcessExecutionHandle {
 }
 
 describe("whole native adapter container execution", () => {
+  it("waits for adapter cleanup before closing services on cancellation", async () => {
+    const f = await fixture();
+    const scope = serviceScope();
+    const controller = new AbortController();
+    let release!: (value: ProcessExecutionAttestation) => void;
+    const terminal = new Promise<ProcessExecutionAttestation>((resolve) => {
+      release = resolve;
+    });
+    const native = fakeHandle();
+    await native.terminal;
+    const handle = await launchContainerJob(
+      f.job,
+      { ...f.context, signal: controller.signal },
+      {
+        prepareServices: async () => scope,
+        createBackend: async () => ({
+          spawn: () => ({ ...native, terminal, close: () => terminal })
+        })
+      }
+    );
+    controller.abort();
+    const closing = handle.close();
+    await Promise.resolve();
+    expect(scope.close).not.toHaveBeenCalled();
+    release(attestation());
+    await closing;
+    expect(scope.close).toHaveBeenCalledOnce();
+  });
+
+  it("runs with the private mount owner's non-default Linux identity", async () => {
+    const f = await fixture();
+    vi.spyOn(process, "getuid").mockReturnValue(1234);
+    vi.spyOn(process, "getgid").mockReturnValue(1235);
+    const handle = await launchContainerJob(f.job, f.context, {
+      prepareServices: async () => serviceScope(),
+      createBackend: async (options) => {
+        expect(options.user).toBe("1234:1235");
+        return { spawn: () => fakeHandle() };
+      }
+    });
+    await handle.terminal;
+  });
+
+  it("cleans services without spawning an adapter when cancelled during backend admission", async () => {
+    const f = await fixture();
+    const scope = serviceScope();
+    const controller = new AbortController();
+    const spawn = vi.fn(() => fakeHandle());
+    await expect(
+      launchContainerJob(
+        f.job,
+        { ...f.context, signal: controller.signal },
+        {
+          prepareServices: async () => scope,
+          createBackend: async () => {
+            controller.abort();
+            expect(scope.close).not.toHaveBeenCalled();
+            return { spawn };
+          }
+        }
+      )
+    ).rejects.toMatchObject({ cleanupRequired: false });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(scope.close).toHaveBeenCalledOnce();
+  });
+
   it("forwards the pinned native sandbox profile to the controlled backend", async () => {
     const f = await fixture();
     const runtime = f.job.execution!.runtime;

@@ -144,6 +144,31 @@ describe("native benchmark reporting view", () => {
     expect(unknown.summaryByMetric).toEqual([]);
   });
 
+  it("exports paired LongMemEval scores and diagnostics by distinct recall arm", () => {
+    const metric = "longmemeval-upstream-rubric-luna-adaptation";
+    const view = buildNativeReportView({
+      schemaVersion: "koed-reference-memory-report-v1",
+      runId: "paired",
+      setupHash: "setup",
+      status: "completed",
+      setup: { suite: "longmemeval" },
+      rows: ["koed", "koed-curated-only"].map((arm, value) => ({
+        id: "q1-" + arm,
+        questionId: "q1",
+        arm,
+        status: "completed",
+        grade: { metric, value },
+        memory: fixture().rows[0]!.memory
+      }))
+    });
+    expect(view.summaryByMetric).toMatchObject([
+      { arm: "koed", metric, mean: 0 },
+      { arm: "koed-curated-only", metric, mean: 1 }
+    ]);
+    expect(view.rows[1]!.memory).toEqual(view.rows[0]!.memory);
+    expect(renderNativeReportView(view)).toContain("| koed-curated-only |");
+  });
+
   it("reads reference-memory grades without substituting BEAM metrics", () => {
     const view = buildNativeReportView({
       schemaVersion: "koed-reference-memory-report-v1",

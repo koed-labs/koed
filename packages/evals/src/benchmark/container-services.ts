@@ -447,12 +447,9 @@ export const startContainerTrialRedis = async (
   let handle: ProcessExecutionHandle | undefined;
   let processAdmissionUnconfirmed = false;
   let closing: Promise<void> | undefined;
-  const abort = () => {
-    void close().catch(() => undefined);
-  };
+  // Startup owns cleanup until the handle is handed to its caller.
   const close = () =>
     (closing ??= (async () => {
-      context.signal?.removeEventListener("abort", abort);
       try {
         const admittedHandle = handle;
         await admittedHandle?.close();
@@ -463,7 +460,6 @@ export const startContainerTrialRedis = async (
       }
       await rm(directory, { recursive: true, force: true });
     })());
-  context.signal?.addEventListener("abort", abort, { once: true });
   try {
     await chmod(directory, 0o700);
     await mkdir(socketDirectory, { mode: 0o700 });
@@ -567,13 +563,10 @@ export const prepareContainerServices = async (
   let directory: string | undefined;
   let closing: ReturnType<ContainerServicesHandle["close"]> | undefined;
   const archiveLifetime = new AbortController();
-  const abort = () => {
-    void close().catch(() => undefined);
-  };
+  // The caller owns the launched scope and must stop its adapter before closing it.
   const close: ContainerServicesHandle["close"] = () =>
     (closing ??= (async () => {
       archiveLifetime.abort();
-      context.signal?.removeEventListener("abort", abort);
       const diagnosticFailures: unknown[] = [];
       if (postgresOwner && profile) {
         try {
@@ -656,7 +649,6 @@ export const prepareContainerServices = async (
         )
       };
     })());
-  context.signal?.addEventListener("abort", abort, { once: true });
   try {
     context.signal?.throwIfAborted();
     const attestation: ContainerServicesAttestation = Object.freeze({

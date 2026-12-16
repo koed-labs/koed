@@ -47,7 +47,7 @@ export const benchmarkConfigSchema = z.strictObject({
   task_hardware: z.enum(["cpu-only", "all"]).default("cpu-only"),
   subscription_quota: z
     .strictObject({
-      reserve_percent: z.number().finite().min(0).max(100)
+      reserve_percent: z.number().finite().min(0).lt(100)
     })
     .optional(),
   output_directory: z.string().min(1),

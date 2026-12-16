@@ -99,7 +99,7 @@ describe("benchmark run configuration", () => {
         subscription_quota: { reserve_percent: 10 }
       }).subscription_quota
     ).toEqual({ reserve_percent: 10 });
-    for (const reserve_percent of [-1, 101, Number.NaN])
+    for (const reserve_percent of [-1, 100, 101, Number.NaN])
       expect(() =>
         parseBenchmarkConfig({
           ...base(),

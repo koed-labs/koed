@@ -11,7 +11,7 @@ import {
 } from "../benchmark/provenance.js";
 import { acquireBeamRunLock } from "../beam/checkpoint.js";
 import { prepareBeamContainers } from "../beam/container.js";
-import type { BeamProductState } from "../beam/product.js";
+import { beamProductStateSchema } from "../beam/product-state.js";
 import { createRecordedLcmJobRunner } from "../experience-replay/recorded-runtime-lcm.js";
 import { prepareReferenceProduct } from "./product.js";
 import { loadPreparedQaRun, longMemEvalSourceSessions } from "./prepared-qa.js";
@@ -538,7 +538,7 @@ export async function runLongMemEvalRetrievalCli(
                 ...(state
                   ? {
                       restore: {
-                        state: state as unknown as BeamProductState,
+                        state: beamProductStateSchema.parse(state),
                         restoreDatabase: async (url: string) => {
                           if (
                             importedPreparation &&

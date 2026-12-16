@@ -230,7 +230,7 @@ describe("prompt loader", () => {
     );
   });
 
-  it("requires layer-specific attribution in partial-summary overrides", async () => {
+  it("supports legacy partial overrides while bundling layer-specific attribution", async () => {
     const directory = await tempPromptDir();
     const prompt = loadPrompt("lcm-summary-partial");
     expect(prompt.version).toBe("lcm-ai-client-summary-json-v5");
@@ -246,13 +246,15 @@ describe("prompt loader", () => {
         "Summarize this shard."
       ].join("\n")
     );
-    expect(() =>
-      loadPrompt("lcm-summary-partial", {
-        env: { [PROMPT_OVERRIDE_DIR_ENV]: directory }
-      })
-    ).toThrow(
-      /missing required placeholders for lcm-summary-partial: attribution_guidance/
-    );
+    expect(
+      renderPrompt(
+        "lcm-summary-partial",
+        { attribution_guidance: "Preserve attribution." },
+        {
+          env: { [PROMPT_OVERRIDE_DIR_ENV]: directory }
+        }
+      )
+    ).toBe("Summarize this shard.");
   });
 
   it("renders explicit placeholders and fails on missing values", () => {

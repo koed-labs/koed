@@ -27,10 +27,8 @@ import {
 } from "../benchmark/provenance.js";
 import { acquireBeamRunLock } from "../beam/checkpoint.js";
 import { prepareBeamContainers } from "../beam/container.js";
-import {
-  BeamMemoryAnswerFallbackError,
-  type BeamProductState
-} from "../beam/product.js";
+import { BeamMemoryAnswerFallbackError } from "../beam/product.js";
+import { beamProductStateSchema } from "../beam/product-state.js";
 import { createRecordedLcmJobRunner } from "../experience-replay/recorded-runtime-lcm.js";
 import { resolveReferenceConfig } from "./config.js";
 import {
@@ -689,7 +687,7 @@ export async function runReferenceCli(
                   state || curatedCheckpoint || importedHistory
                     ? {
                         state: state
-                          ? (state as unknown as BeamProductState)
+                          ? beamProductStateSchema.parse(state)
                           : (curatedCheckpoint?.state ??
                             importedHistory!.state),
                         enrichWithCuratedMemory:
@@ -970,8 +968,9 @@ export async function runReferenceCli(
                         try {
                           const query =
                             question.memoryQuery ?? question.question;
-                          if (arm === "koed") return product!.answer(query);
-                          return product!.answer(query, {
+                          if (arm === "koed")
+                            return await product!.answer(query);
+                          return await product!.answer(query, {
                             restrictClient: (client, request) =>
                               curatedOnlyClient(
                                 client,

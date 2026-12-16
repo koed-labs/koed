@@ -58,8 +58,11 @@ Paths in the final image:
 - `/opt/koed/embedding-service/dist/index.js` for the production Embedding Service.
 - `/usr/local/bin/{codex,codex-code-mode-host,claude,llama-tokenize,llama-server}`.
 
-Measured containers must select the attested immutable image ID, run as UID/GID
-1000 with a read-only root and private writable tmpfs HOME, drop capabilities,
+Measured containers must select the attested immutable image ID. The common
+job launcher uses the non-root Operator's UID and GID so that private bind
+mounts remain accessible without widening permissions. This requires a Docker
+host with matching file ownership. Keep a read-only root and private writable
+tmpfs HOME, drop capabilities,
 set no-new-privileges and bounded PID/CPU/memory/time limits, and carry ownership
 labels. Never mount the Docker socket, host HOME, broad repository parent, global
 instructions, plugins, or host configuration. Mount exact fixtures and model files

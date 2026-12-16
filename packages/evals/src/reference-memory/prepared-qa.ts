@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { beamProductStateSchema } from "../beam/product-state.js";
 import { hashValue } from "../benchmark/provenance.js";
 import {
   referenceSourceSha256,
@@ -32,17 +33,7 @@ export function longMemEvalSourceSessions(
   };
 }
 const object = z.record(z.string(), z.unknown());
-export const stateSchema = z
-  .object({
-    version: z.literal(1),
-    userId: z.string().min(1),
-    apiToken: z.string().min(1),
-    pepper: z.string().min(1),
-    projectId: z.string().min(1),
-    historySha256: z.string().regex(/^[a-f0-9]{64}$/),
-    preparation: object
-  })
-  .strict();
+export const stateSchema = beamProductStateSchema;
 const digest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 

@@ -7,6 +7,7 @@ import * as corpusCollections from "../experience-replay/oracle-corpus-collectio
 import * as campaigns from "../experience-replay/oracle-campaign-manifest.js";
 import * as qualifications from "../experience-replay/oracle-qualification-manifest.js";
 import { parseExperienceReplayConfig } from "../experience-replay/core/config.js";
+import * as replayConfig from "../experience-replay/core/config.js";
 import { toolChoiceMethodVersion } from "../tool-choice/benchmark.js";
 import { attestPinnedInputs } from "../experience-replay/preflight.js";
 import * as preflight from "../experience-replay/preflight.js";
@@ -578,7 +579,7 @@ describe("benchmark registry replay protocols", () => {
       ).rejects.toThrow();
   });
 
-  it("reuses inspected source artifacts independently of the Claude evaluation model", async () => {
+  it("prepares repeated replay jobs once, independently of the Claude evaluation model", async () => {
     const file = await paidReplayConfig("claude");
     const source = {
       identity: { model: "independent-source-luna-model" },
@@ -587,10 +588,16 @@ describe("benchmark registry replay protocols", () => {
     const inspect = vi
       .spyOn(corpusArtifacts, "inspectOracleCorpusArtifact")
       .mockResolvedValue(source);
+    const attest = vi.spyOn(preflight, "attestPinnedInputs");
+    const resolveConfig = vi.spyOn(
+      replayConfig,
+      "resolveExperienceReplayConfig"
+    );
     const result = await planSelection(
       {
         suite: "experience-replay",
         config: file,
+        repeats: 3,
         options: {
           protocol: "oracle-repeated-study",
           "oracle-corpus": "qualified-source",
@@ -600,6 +607,20 @@ describe("benchmark registry replay protocols", () => {
       },
       { ...context, configDirectory: "/private-benchmarks" }
     );
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(attest).toHaveBeenCalledTimes(1);
+    expect(resolveConfig).toHaveBeenCalledTimes(2);
+    expect(result.jobs.map((job) => job.repeat)).toEqual([1, 2, 3]);
+    expect(new Set(result.jobs.map((job) => job.id)).size).toBe(3);
+    for (const repeated of result.jobs.slice(1)) {
+      expect(repeated.command).toEqual(result.jobs[0]!.command);
+      expect(repeated.files).toEqual(result.jobs[0]!.files);
+      expect(repeated.files).not.toBe(result.jobs[0]!.files);
+      expect(repeated.task_cohort).toEqual(result.jobs[0]!.task_cohort);
+      expect(repeated.sessions_by_harness).toEqual(
+        result.jobs[0]!.sessions_by_harness
+      );
+    }
     expect(inspect).toHaveBeenCalledWith({
       corpusDirectory: "/private-benchmarks/qualified-source",
       repositoryRoot: root

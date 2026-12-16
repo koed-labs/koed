@@ -1309,72 +1309,7 @@ def test_tb4_manifest_rejects_release_pin_drift(
         runner.load_and_verify_manifest(filename)
 
 
-def test_tb4_exporter_matches_authoritative_inventory_digests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = tmp_path / "source"
-    task_dir = source / "tasks" / "example"
-    task_dir.mkdir(parents=True)
-    (task_dir / "task.toml").write_text("[task]\nname='terminal-bench/example'\n")
-    inventory = source / "tasks" / "dataset.toml"
-    digest = "sha256:" + "a" * 64
-    inventory.write_text(
-        f'[[tasks]]\nname="terminal-bench/example"\ndigest="{digest}"\n'
-    )
-    contract = {
-        "metrics": {"reward": {"minimum": 0, "maximum": 1}},
-        "primary_field": "reward",
-        "success": {"operator": "equals", "value": 1},
-    }
-    mapping = tmp_path / "reward-contracts.json"
-    mapping.write_text(
-        json.dumps(
-            {
-                "schema_version": "koed-terminal-bench-reward-contracts-v1",
-                "terminal_bench_commit": runner.TB4_COMMIT,
-                "extraction": "reviewed fixture",
-                "contract_groups": [
-                    {
-                        "id": "binary",
-                        "contract": contract,
-                        "tasks": ["terminal-bench/example"],
-                    }
-                ],
-            }
-        )
-    )
-    monkeypatch.setattr(runner, "TB4_TASK_COUNT", 1)
-    monkeypatch.setattr(
-        runner, "TB4_DATASET_SHA256", hashlib.sha256(inventory.read_bytes()).hexdigest()
-    )
-    monkeypatch.setattr(runner, "_verify_source_checkout", lambda path, commit: None)
-    monkeypatch.setattr(
-        runner,
-        "_task_record",
-        lambda path, contracts: {
-            "name": "terminal-bench/example",
-            "task_digest": digest,
-            "expert_time_seconds": 60,
-            "reward_contract": contracts["terminal-bench/example"],
-        },
-    )
-    manifest = runner.build_tb4_manifest(source, mapping)
-    assert manifest["tasks"][0]["task_digest"] == digest
-    assert manifest["tasks"][0]["reward_contract"] == contract
-    assert manifest["reward_contracts"]["sha256"] == runner._sha256_file(mapping)
-    monkeypatch.setattr(
-        runner,
-        "_task_record",
-        lambda path, contracts: {
-            "name": "terminal-bench/example",
-            "task_digest": "sha256:" + "b" * 64,
-        },
-    )
-    with pytest.raises(runner.ContractError, match="TB4_TASK_CONTENT_MISMATCH"):
-        runner.build_tb4_manifest(source, mapping)
-
-
-def test_locked_harbor_resolves_tb4_git_paths_without_changing_dataset_engine(
+def test_locked_harbor_resolves_tb3_git_paths_without_changing_dataset_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from harbor.registry.client import RegistryClientFactory
@@ -1382,15 +1317,15 @@ def test_locked_harbor_resolves_tb4_git_paths_without_changing_dataset_engine(
 
     task_id = GitTaskId(
         git_url=runner.TB_GIT_URL,
-        git_commit_id=runner.TB4_COMMIT,
-        path=Path("tasks/wdm-design"),
+        git_commit_id=runner.TB_COMMIT,
+        path=Path("tasks/cad-model"),
     )
     calls = []
 
     class Client:
         async def get_dataset_metadata(self, name: str):
             assert name == ""
-            return SimpleNamespace(task_ids=[task_id], name="tb4-pinned-test")
+            return SimpleNamespace(task_ids=[task_id], name="tb3-pinned-test")
 
     def create(**kwargs):
         calls.append(kwargs)
@@ -1398,15 +1333,15 @@ def test_locked_harbor_resolves_tb4_git_paths_without_changing_dataset_engine(
 
     monkeypatch.setattr(RegistryClientFactory, "create", create)
     dataset = runner.DatasetConfig(
-        repo=f"harbor-framework/terminal-bench@{runner.TB4_COMMIT}",
+        repo=runner.TB_REPO,
         path=Path("tasks"),
-        task_names=["wdm-design"],
+        task_names=["cad-model"],
     )
     configs = asyncio.run(dataset.get_task_configs())
     assert len(configs) == 1
-    assert configs[0].git_commit_id == runner.TB4_COMMIT
-    assert configs[0].path == Path("tasks/wdm-design")
-    assert calls[0]["repo"] == f"harbor-framework/terminal-bench@{runner.TB4_COMMIT}"
+    assert configs[0].git_commit_id == runner.TB_COMMIT
+    assert configs[0].path == Path("tasks/cad-model")
+    assert calls[0]["repo"] == runner.TB_REPO
 
 
 def test_subset_manifests_are_exact_ordered_profiles() -> None:
@@ -3962,6 +3897,8 @@ def test_published_export_uses_locked_native_dataset_and_task_client(
     assert manifest["terminal_bench"]["dataset"] == runner._published_hub_dataset()
     assert manifest["public_reference_job_id"] == runner.TB4_REFERENCE_JOB_ID
     assert manifest["published_dataset"]["content_hash"] == runner.TB4_HUB_DATASET_REF
+    assert manifest["reward_contracts"]["sha256"] == runner._sha256_file(rewards)
+    assert manifest["tasks"][0]["reward_contract"] == contracts[config.name]
     path = tmp_path / "hub-corpus.json"
     path.write_text(json.dumps(manifest))
     assert (
@@ -3979,6 +3916,8 @@ def test_published_export_uses_locked_native_dataset_and_task_client(
 @pytest.mark.parametrize(
     "mutation",
     [
+        lambda manifest: manifest["reward_contracts"].update(sha256="mutable"),
+        lambda manifest: manifest["reward_contracts"].update(schema_version="unknown"),
         lambda manifest: manifest["terminal_bench"]["dataset"].update(ref="latest"),
         lambda manifest: manifest["tasks"][0]["package"].update(
             ref="sha256:" + "0" * 64

@@ -590,6 +590,18 @@ export async function planSelection(
   if (options.guidance === "koed-standard")
     inputs.add(resolve(context.root, "prompts/codex-global-agent-guidance.md"));
   const planningWarnings = new Set<string>();
+  let replayPlan:
+    | {
+        args: string[];
+        files: Record<string, string> | undefined;
+        paid: boolean;
+        sessions: number;
+        reservations: BenchmarkJob["sessions_by_harness"];
+        taskCohort: BenchmarkJob["task_cohort"];
+        terminationGraceMs: number | undefined;
+        exclusive: string[];
+      }
+    | undefined;
   for (const profileName of profileNames) {
     const profile = profileName
       ? (context.profiles[profileName] ??
@@ -673,280 +685,311 @@ export async function planSelection(
             context.taskHardware === "all" ? "--include-gpu" : "--cpu-only"
           ];
         } else if (suite === "experience-replay") {
-          if (!configPath) fail("experience-replay requires config");
-          const rawNative = JSON.parse(
-            await readFile(configPath!, "utf8")
-          ) as Record<string, unknown>;
-          const taskHardware = context.taskHardware ?? "cpu-only";
-          if (rawNative.task_hardware === "all" && taskHardware === "cpu-only")
-            planningWarnings.add(
-              "The outer CPU-only task policy overrides task_hardware=all in the native replay config; explicitly select --include-gpu or task_hardware=all in the benchmark config to include GPU tasks."
-            );
-          rawNative.task_hardware = taskHardware;
-          const protocol = text("protocol") ?? "causal";
-          const coldBaseline = protocol === "cold-baseline";
-          const native = resolveExperienceReplayConfig(rawNative, {
-            coldBaseline
-          });
-          terminationGraceMs = (native.timeouts.teardown_seconds + 5) * 1000;
-          if (terminationGraceMs > 300_000)
-            fail(
-              "Replay teardown budget exceeds the common executor's 300-second cleanup bound"
-            );
-          const protocols: Record<string, string | undefined> = {
-            causal: undefined,
-            "cold-baseline": "--cold-baseline",
-            "product-path-proof": "--product-path-proof",
-            "oracle-seeded-proof": "--oracle-seeded-proof",
-            "oracle-repeated-study": "--oracle-repeated-study",
-            "oracle-qualify": "--oracle-qualify",
-            "oracle-campaign": "--oracle-campaign"
-          };
-          if (!Object.hasOwn(protocols, protocol))
-            fail(`Unsupported replay protocol: ${protocol}`);
-          if (
-            native.coding_agent.harness === "claude" &&
-            ![
-              "cold-baseline",
-              "oracle-repeated-study",
-              "oracle-campaign"
-            ].includes(protocol)
-          )
-            fail(
-              "Claude evaluation requires an existing qualified Codex source corpus via oracle-repeated-study or oracle-campaign; source generation is unsupported"
-            );
-          const isolated = {
-            ...rawNative,
-            output_dir: "__BENCHMARK_JOB_DIRECTORY__/native-replay"
-          };
-          if (
-            resolveExperienceReplayConfig(isolated, { coldBaseline })
-              .semantic_config_hash !== native.semantic_config_hash
-          )
-            fail(
-              "Isolating replay output unexpectedly changed native semantic configuration"
-            );
-          files = {
-            "native-config.json": `${JSON.stringify(isolated, null, 2)}\n`
-          };
-          args = [
-            "run",
-            "--config",
-            "__BENCHMARK_JOB_DIRECTORY__/native-config.json"
-          ];
-          paid = native.profile !== "smoke";
-          if (paid) args.push("--confirm-paid-run");
-          if (protocols[protocol]) args.push(protocols[protocol]!);
-          const baselineRepeats = value("baseline-repeats");
-          const baselineDigestsOption = value("baseline-task-digests");
-          if (
-            !coldBaseline &&
-            (baselineRepeats !== undefined ||
-              baselineDigestsOption !== undefined)
-          )
-            fail(
-              "baseline-repeats and baseline-task-digests require protocol cold-baseline"
-            );
-          let baselineTaskDigests: string[] | undefined;
-          if (coldBaseline) {
-            const count = baselineRepeats ?? 1;
+          if (replayPlan) {
+            const prepared = structuredClone(replayPlan);
+            ({
+              args,
+              files,
+              paid,
+              sessions,
+              reservations,
+              taskCohort,
+              terminationGraceMs
+            } = prepared);
+            exclusive.push(...prepared.exclusive);
+          } else {
+            if (!configPath) fail("experience-replay requires config");
+            const rawNative = JSON.parse(
+              await readFile(configPath!, "utf8")
+            ) as Record<string, unknown>;
+            const taskHardware = context.taskHardware ?? "cpu-only";
             if (
-              typeof count !== "number" ||
-              !Number.isSafeInteger(count) ||
-              count < 1 ||
-              count > 100
+              rawNative.task_hardware === "all" &&
+              taskHardware === "cpu-only"
             )
-              fail("baseline-repeats must be an integer from 1 to 100");
-            args.push("--baseline-repeats", String(count));
-            if (baselineDigestsOption !== undefined) {
+              planningWarnings.add(
+                "The outer CPU-only task policy overrides task_hardware=all in the native replay config; explicitly select --include-gpu or task_hardware=all in the benchmark config to include GPU tasks."
+              );
+            rawNative.task_hardware = taskHardware;
+            const protocol = text("protocol") ?? "causal";
+            const coldBaseline = protocol === "cold-baseline";
+            const native = resolveExperienceReplayConfig(rawNative, {
+              coldBaseline
+            });
+            terminationGraceMs = (native.timeouts.teardown_seconds + 5) * 1000;
+            if (terminationGraceMs > 300_000)
+              fail(
+                "Replay teardown budget exceeds the common executor's 300-second cleanup bound"
+              );
+            const protocols: Record<string, string | undefined> = {
+              causal: undefined,
+              "cold-baseline": "--cold-baseline",
+              "product-path-proof": "--product-path-proof",
+              "oracle-seeded-proof": "--oracle-seeded-proof",
+              "oracle-repeated-study": "--oracle-repeated-study",
+              "oracle-qualify": "--oracle-qualify",
+              "oracle-campaign": "--oracle-campaign"
+            };
+            if (!Object.hasOwn(protocols, protocol))
+              fail(`Unsupported replay protocol: ${protocol}`);
+            if (
+              native.coding_agent.harness === "claude" &&
+              ![
+                "cold-baseline",
+                "oracle-repeated-study",
+                "oracle-campaign"
+              ].includes(protocol)
+            )
+              fail(
+                "Claude evaluation requires an existing qualified Codex source corpus via oracle-repeated-study or oracle-campaign; source generation is unsupported"
+              );
+            const isolated = {
+              ...rawNative,
+              output_dir: "__BENCHMARK_JOB_DIRECTORY__/native-replay"
+            };
+            if (
+              resolveExperienceReplayConfig(isolated, { coldBaseline })
+                .semantic_config_hash !== native.semantic_config_hash
+            )
+              fail(
+                "Isolating replay output unexpectedly changed native semantic configuration"
+              );
+            files = {
+              "native-config.json": `${JSON.stringify(isolated, null, 2)}\n`
+            };
+            args = [
+              "run",
+              "--config",
+              "__BENCHMARK_JOB_DIRECTORY__/native-config.json"
+            ];
+            paid = native.profile !== "smoke";
+            if (paid) args.push("--confirm-paid-run");
+            if (protocols[protocol]) args.push(protocols[protocol]!);
+            const baselineRepeats = value("baseline-repeats");
+            const baselineDigestsOption = value("baseline-task-digests");
+            if (
+              !coldBaseline &&
+              (baselineRepeats !== undefined ||
+                baselineDigestsOption !== undefined)
+            )
+              fail(
+                "baseline-repeats and baseline-task-digests require protocol cold-baseline"
+              );
+            let baselineTaskDigests: string[] | undefined;
+            if (coldBaseline) {
+              const count = baselineRepeats ?? 1;
               if (
-                !Array.isArray(baselineDigestsOption) ||
-                !baselineDigestsOption.length ||
-                baselineDigestsOption.some(
-                  (digest) => !/^sha256:[a-f0-9]{64}$/u.test(digest)
-                ) ||
-                new Set(baselineDigestsOption).size !==
-                  baselineDigestsOption.length
+                typeof count !== "number" ||
+                !Number.isSafeInteger(count) ||
+                count < 1 ||
+                count > 100
               )
-                fail(
-                  "baseline-task-digests must be a unique nonempty SHA-256 task digest array"
+                fail("baseline-repeats must be an integer from 1 to 100");
+              args.push("--baseline-repeats", String(count));
+              if (baselineDigestsOption !== undefined) {
+                if (
+                  !Array.isArray(baselineDigestsOption) ||
+                  !baselineDigestsOption.length ||
+                  baselineDigestsOption.some(
+                    (digest) => !/^sha256:[a-f0-9]{64}$/u.test(digest)
+                  ) ||
+                  new Set(baselineDigestsOption).size !==
+                    baselineDigestsOption.length
+                )
+                  fail(
+                    "baseline-task-digests must be a unique nonempty SHA-256 task digest array"
+                  );
+                baselineTaskDigests = baselineDigestsOption as string[];
+                args.push(
+                  "--baseline-task-digests",
+                  baselineTaskDigests.join(",")
                 );
-              baselineTaskDigests = baselineDigestsOption as string[];
-              args.push(
-                "--baseline-task-digests",
-                baselineTaskDigests.join(",")
-              );
+              }
             }
-          }
-          const sourcePaths = new Map<string, string>();
-          for (const key of [
-            "oracle-corpus",
-            "oracle-brief",
-            "oracle-campaign-manifest",
-            "oracle-qualification-manifest"
-          ]) {
-            const supplied = pathOption(key);
-            if (supplied) {
-              sourcePaths.set(key, supplied);
-              args.push(`--${key}`, supplied);
+            const sourcePaths = new Map<string, string>();
+            for (const key of [
+              "oracle-corpus",
+              "oracle-brief",
+              "oracle-campaign-manifest",
+              "oracle-qualification-manifest"
+            ]) {
+              const supplied = pathOption(key);
+              if (supplied) {
+                sourcePaths.set(key, supplied);
+                args.push(`--${key}`, supplied);
+              }
             }
-          }
-          const oracleRepeats = value("oracle-repeats");
-          if (oracleRepeats !== undefined) {
-            if (
-              typeof oracleRepeats !== "number" ||
-              !Number.isSafeInteger(oracleRepeats) ||
-              oracleRepeats < 1 ||
-              oracleRepeats > 100
-            )
-              fail("oracle-repeats must be an integer from 1 to 100");
-            args.push("--oracle-repeats", String(oracleRepeats));
-          }
-          const subscription = value("codex-subscription");
-          if (subscription !== undefined && typeof subscription !== "boolean")
-            fail("codex-subscription must be boolean");
-          if (subscription === true) args.push("--codex-subscription");
-          parseExperienceReplayCommand(args);
-          const corpus = sourcePaths.get("oracle-corpus");
-          let campaignTaskDigests: readonly string[] | undefined;
-          let campaignTaskUniverseDigests: readonly string[] | undefined;
-          if (protocol === "oracle-repeated-study") {
-            const entry = await inspectOracleCorpusArtifact({
-              corpusDirectory: corpus!,
-              repositoryRoot: context.root
-            });
-            if (
-              native.coding_agent.harness === "claude" &&
-              entry.source.sanitization.trajectory.agent.name !== "codex"
-            )
-              fail(
-                "Claude evaluation currently requires an existing qualified Codex source corpus"
-              );
-            inputs.add(join(corpus!, ORACLE_CORPUS_ARTIFACT_FILE));
-          } else if (protocol === "oracle-campaign") {
-            const collection = await inspectOracleCorpusCollection({
-              corpusRoot: corpus!,
-              repositoryRoot: context.root
-            });
-            if (
-              native.coding_agent.harness === "claude" &&
-              [...collection.entries.values()].some(
-                (entry) =>
-                  entry.source.sanitization.trajectory.agent.name !== "codex"
+            const oracleRepeats = value("oracle-repeats");
+            if (oracleRepeats !== undefined) {
+              if (
+                typeof oracleRepeats !== "number" ||
+                !Number.isSafeInteger(oracleRepeats) ||
+                oracleRepeats < 1 ||
+                oracleRepeats > 100
               )
-            )
-              fail(
-                "Claude evaluation currently requires existing qualified Codex source corpora"
-              );
-            const campaign = await inspectOracleCampaignDefinition({
-              manifestPath: sourcePaths.get("oracle-campaign-manifest")!,
-              repositoryRoot: context.root
-            });
-            campaignTaskDigests = campaign.shardTaskDigests;
-            campaignTaskUniverseDigests = campaign.taskUniverseDigests;
-            if (
-              collection.entries.size !== campaign.taskUniverseDigests.length ||
-              campaign.taskUniverseDigests.some(
-                (digest) => !collection.entries.has(digest)
-              )
-            )
-              fail(
-                "Oracle campaign corpus must exactly cover the declared task universe"
-              );
-            for (const directory of collection.directories.values())
-              inputs.add(join(directory, ORACLE_CORPUS_ARTIFACT_FILE));
-          } else if (
-            protocol === "oracle-seeded-proof" ||
-            protocol === "oracle-qualify"
-          ) {
-            for (const artifact of await inspectGenerationDestination(
-              corpus!,
-              context.root,
-              protocol === "oracle-qualify"
-            ))
-              inputs.add(artifact);
-            if (protocol === "oracle-qualify") {
-              const qualification = await inspectOracleQualificationManifest({
-                manifestPath: sourcePaths.get("oracle-qualification-manifest")!,
+                fail("oracle-repeats must be an integer from 1 to 100");
+              args.push("--oracle-repeats", String(oracleRepeats));
+            }
+            const subscription = value("codex-subscription");
+            if (subscription !== undefined && typeof subscription !== "boolean")
+              fail("codex-subscription must be boolean");
+            if (subscription === true) args.push("--codex-subscription");
+            parseExperienceReplayCommand(args);
+            const corpus = sourcePaths.get("oracle-corpus");
+            let campaignTaskDigests: readonly string[] | undefined;
+            let campaignTaskUniverseDigests: readonly string[] | undefined;
+            if (protocol === "oracle-repeated-study") {
+              const entry = await inspectOracleCorpusArtifact({
+                corpusDirectory: corpus!,
                 repositoryRoot: context.root
               });
-              campaignTaskDigests = qualification.tasks.map(
-                (task) => task.taskDigest
-              );
+              if (
+                native.coding_agent.harness === "claude" &&
+                entry.source.sanitization.trajectory.agent.name !== "codex"
+              )
+                fail(
+                  "Claude evaluation currently requires an existing qualified Codex source corpus"
+                );
+              inputs.add(join(corpus!, ORACLE_CORPUS_ARTIFACT_FILE));
+            } else if (protocol === "oracle-campaign") {
+              const collection = await inspectOracleCorpusCollection({
+                corpusRoot: corpus!,
+                repositoryRoot: context.root
+              });
+              if (
+                native.coding_agent.harness === "claude" &&
+                [...collection.entries.values()].some(
+                  (entry) =>
+                    entry.source.sanitization.trajectory.agent.name !== "codex"
+                )
+              )
+                fail(
+                  "Claude evaluation currently requires existing qualified Codex source corpora"
+                );
+              const campaign = await inspectOracleCampaignDefinition({
+                manifestPath: sourcePaths.get("oracle-campaign-manifest")!,
+                repositoryRoot: context.root
+              });
+              campaignTaskDigests = campaign.shardTaskDigests;
+              campaignTaskUniverseDigests = campaign.taskUniverseDigests;
+              if (
+                collection.entries.size !==
+                  campaign.taskUniverseDigests.length ||
+                campaign.taskUniverseDigests.some(
+                  (digest) => !collection.entries.has(digest)
+                )
+              )
+                fail(
+                  "Oracle campaign corpus must exactly cover the declared task universe"
+                );
+              for (const directory of collection.directories.values())
+                inputs.add(join(directory, ORACLE_CORPUS_ARTIFACT_FILE));
+            } else if (
+              protocol === "oracle-seeded-proof" ||
+              protocol === "oracle-qualify"
+            ) {
+              for (const artifact of await inspectGenerationDestination(
+                corpus!,
+                context.root,
+                protocol === "oracle-qualify"
+              ))
+                inputs.add(artifact);
+              if (protocol === "oracle-qualify") {
+                const qualification = await inspectOracleQualificationManifest({
+                  manifestPath: sourcePaths.get(
+                    "oracle-qualification-manifest"
+                  )!,
+                  repositoryRoot: context.root
+                });
+                campaignTaskDigests = qualification.tasks.map(
+                  (task) => task.taskDigest
+                );
+              }
             }
-          }
-          for (const [key, source] of sourcePaths)
-            if (key !== "oracle-corpus") {
-              await readFile(source);
-              inputs.add(source);
-            }
-          if (paid) {
-            const executionKinds: Record<
-              string,
-              NonNullable<Parameters<typeof attestPinnedInputs>[1]>
-            > = {
-              causal: "benchmark_profile",
-              "cold-baseline": "cold_baseline",
-              "product-path-proof": "product_path_proof",
-              "oracle-seeded-proof": "oracle_seeded_product_proof",
-              "oracle-repeated-study": "oracle_seeded_repeated_study",
-              "oracle-qualify": "oracle_corpus_qualification",
-              "oracle-campaign": "oracle_seeded_campaign"
-            };
-            const attestation = await attestPinnedInputs(
-              native.profile,
-              executionKinds[protocol]!,
-              campaignTaskDigests,
-              campaignTaskUniverseDigests,
-              native.dataset,
-              taskHardware,
-              ...(baselineTaskDigests
-                ? ([baselineTaskDigests] as const)
-                : ([] as const))
-            );
-            taskCohort = attestation.taskCohort;
-            if (taskCohort)
-              planningWarnings.add(
-                `Native replay ${taskCohort.policy} task cohort selects ${taskCohort.selectedTaskCount} of ${taskCohort.universeTaskCount} tasks; ${taskCohort.exclusions.length} GPU-required tasks excluded by policy.`
+            for (const [key, source] of sourcePaths)
+              if (key !== "oracle-corpus") {
+                await readFile(source);
+                inputs.add(source);
+              }
+            if (paid) {
+              const executionKinds: Record<
+                string,
+                NonNullable<Parameters<typeof attestPinnedInputs>[1]>
+              > = {
+                causal: "benchmark_profile",
+                "cold-baseline": "cold_baseline",
+                "product-path-proof": "product_path_proof",
+                "oracle-seeded-proof": "oracle_seeded_product_proof",
+                "oracle-repeated-study": "oracle_seeded_repeated_study",
+                "oracle-qualify": "oracle_corpus_qualification",
+                "oracle-campaign": "oracle_seeded_campaign"
+              };
+              const attestation = await attestPinnedInputs(
+                native.profile,
+                executionKinds[protocol]!,
+                campaignTaskDigests,
+                campaignTaskUniverseDigests,
+                native.dataset,
+                taskHardware,
+                ...(baselineTaskDigests
+                  ? ([baselineTaskDigests] as const)
+                  : ([] as const))
               );
+              taskCohort = attestation.taskCohort;
+              if (taskCohort)
+                planningWarnings.add(
+                  `Native replay ${taskCohort.policy} task cohort selects ${taskCohort.selectedTaskCount} of ${taskCohort.universeTaskCount} tasks; ${taskCohort.exclusions.length} GPU-required tasks excluded by policy.`
+                );
+            }
+            if (native.dataset)
+              inputs.add(resolve(context.root, native.dataset.corpus_manifest));
+            const controlled = context.executionKind === "docker";
+            if (
+              selection.auth_roles?.coding_max_concurrent_readers !==
+                undefined &&
+              native.coding_agent.harness !== "claude"
+            )
+              fail("Shared coding readers require Claude");
+            if (paid && controlled && native.concurrency !== 1)
+              fail(
+                "Controlled TB4 currently requires coding concurrency1 and independent coding/helper grants"
+              );
+            // Controlled helpers share one full-process lease, including cleanup.
+            const controlledHelpers =
+              !coldBaseline && protocol !== "oracle-qualify" ? 1 : 0;
+            sessions = paid
+              ? controlled
+                ? native.concurrency + controlledHelpers
+                : coldBaseline
+                  ? native.concurrency
+                  : native.concurrency *
+                      (2 +
+                        native.admission.max_memory_answer_calls_per_attempt +
+                        native.admission.max_preparation_calls_per_source) +
+                    1
+              : 0;
+            if (sessions)
+              reservations = coldBaseline
+                ? { [native.coding_agent.harness ?? "codex"]: sessions }
+                : native.coding_agent.harness === "claude"
+                  ? {
+                      claude: native.concurrency,
+                      codex: sessions - native.concurrency
+                    }
+                  : { codex: sessions };
+            if (!coldBaseline && !controlled)
+              exclusive.push("experience-replay-product-runtime");
+            replayPlan = structuredClone({
+              args,
+              files,
+              paid,
+              sessions,
+              reservations,
+              taskCohort,
+              terminationGraceMs,
+              exclusive
+            });
           }
-          if (native.dataset)
-            inputs.add(resolve(context.root, native.dataset.corpus_manifest));
-          const controlled = context.executionKind === "docker";
-          if (
-            selection.auth_roles?.coding_max_concurrent_readers !== undefined &&
-            native.coding_agent.harness !== "claude"
-          )
-            fail("Shared coding readers require Claude");
-          if (paid && controlled && native.concurrency !== 1)
-            fail(
-              "Controlled TB4 currently requires coding concurrency1 and independent coding/helper grants"
-            );
-          // Controlled helpers share one full-process lease, including cleanup.
-          const controlledHelpers =
-            !coldBaseline && protocol !== "oracle-qualify" ? 1 : 0;
-          sessions = paid
-            ? controlled
-              ? native.concurrency + controlledHelpers
-              : coldBaseline
-                ? native.concurrency
-                : native.concurrency *
-                    (2 +
-                      native.admission.max_memory_answer_calls_per_attempt +
-                      native.admission.max_preparation_calls_per_source) +
-                  1
-            : 0;
-          if (sessions)
-            reservations = coldBaseline
-              ? { [native.coding_agent.harness ?? "codex"]: sessions }
-              : native.coding_agent.harness === "claude"
-                ? {
-                    claude: native.concurrency,
-                    codex: sessions - native.concurrency
-                  }
-                : { codex: sessions };
-          if (!coldBaseline && !controlled)
-            exclusive.push("experience-replay-product-runtime");
         } else if (suite === "retrieval-arena") {
           if (profile)
             fail(

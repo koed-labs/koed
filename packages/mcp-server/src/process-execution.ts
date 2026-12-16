@@ -149,10 +149,28 @@ export const createLeasedProcessExecutionBackend = (
         uncertain = true;
         throw error;
       }
-      void active.terminal.catch(() => {
-        uncertain = true;
-      });
-      return active;
+      const handle = active;
+      void handle.terminal.then(
+        () => {
+          if (active === handle) active = undefined;
+        },
+        () => {
+          uncertain = true;
+        }
+      );
+      return {
+        ...handle,
+        close: async () => {
+          try {
+            const proof = await handle.close();
+            await handle.terminal;
+            return proof;
+          } catch (error) {
+            uncertain = true;
+            throw error;
+          }
+        }
+      };
     }
   };
 };

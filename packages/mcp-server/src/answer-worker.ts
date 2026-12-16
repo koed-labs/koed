@@ -4926,6 +4926,14 @@ const runDynamicToolMemoryAnswer = async (
       };
     }
     return withProcessExecutionLease(async () => {
+      if (options.signal?.aborted) {
+        throw new Error("Memory answer request was cancelled");
+      }
+      const admittedRemaining = remainingRequestTime(state);
+      if (admittedRemaining <= 0) {
+        markBudgetExhausted(state.ledger, "wall_time");
+        throw new Error("Memory answer wall-time budget exhausted");
+      }
       const session = new CodexAppServerThreadSession({
         appServerBinary: options.config.executablePath,
         model: options.config.model,
@@ -4951,7 +4959,7 @@ const runDynamicToolMemoryAnswer = async (
       let result: Awaited<ReturnType<typeof session.runTurn>> | undefined;
       let failure: unknown;
       try {
-        result = await session.runTurn(prompt, remaining);
+        result = await session.runTurn(prompt, admittedRemaining);
       } catch (error) {
         failure = error;
       } finally {

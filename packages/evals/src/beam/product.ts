@@ -20,6 +20,7 @@ import {
 } from "@koed-labs/shared";
 import { createEmbeddingWorkflow } from "@koed-labs/worker/embedding-workflow";
 import { z } from "zod";
+import { beamProductStateSchema } from "./product-state.js";
 import {
   startProductApiProcess,
   type ProductApiHandle,
@@ -123,15 +124,7 @@ export class BeamMemoryAnswerFallbackError extends Error {
 }
 
 /** Secret credentials: persist outside Git with mode 0600 alongside the dump. */
-export interface BeamProductState {
-  version: 1;
-  userId: string;
-  apiToken: string;
-  pepper: string;
-  projectId: string;
-  historySha256: string;
-  preparation: Record<string, unknown>;
-}
+export type BeamProductState = z.infer<typeof beamProductStateSchema>;
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -337,6 +330,7 @@ export const prepareBeamProduct = async (options: BeamProductOptions) => {
   const historySha256 = source
     ? referenceSourceSha256(source)
     : hash(JSON.stringify(options.history));
+  if (options.restore) beamProductStateSchema.parse(options.restore.state);
   if (
     options.restore &&
     (options.restore.state.version !== 1 ||

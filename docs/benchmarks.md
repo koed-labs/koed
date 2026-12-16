@@ -46,6 +46,10 @@ explicit native commands, not scored common-scheduler suites.
 Configuration is strict, schema-versioned JSON. Unknown keys and unsupported
 mode/profile combinations fail. Paths resolve relative to the config file.
 Keep resolved plans, source data and run outputs outside version control.
+The examples below assume you save the config as `.benchmark-runs/benchmark.json`
+in the ignored directory at the checkout root. Its `./results` path therefore
+resolves to `.benchmark-runs/results`. Create the directory before saving the
+config. Files outside the checkout are also suitable.
 
 This minimal config runs deterministic invariants without a model:
 
@@ -112,14 +116,16 @@ in the plan. Behavior suites require `guidance: "tools-only"` or
 ## Plan, Run And Recover
 
 ```bash
-pnpm benchmark plan --config ./benchmark.json --output ./plan.json
-pnpm benchmark run --plan ./plan.json --confirm-paid-run --progress plain
+pnpm benchmark plan --config .benchmark-runs/benchmark.json --output .benchmark-runs/plan.json
+pnpm benchmark run --plan .benchmark-runs/plan.json --confirm-paid-run --progress plain
 pnpm benchmark report --run <run-directory>
-pnpm benchmark results --root <results-directory> --json
+pnpm benchmark results --root .benchmark-runs/results --json
 pnpm benchmark resume --run <run-directory> --confirm-paid-run
 ```
 
-A saved plan binds the resolved configuration, consumed inputs, source revision,
+A non-ignored output inside the checkout changes the source fingerprint,
+even when it is just the plan itself. A saved plan binds the resolved
+configuration, consumed inputs, source revision,
 local source fingerprint and compiled outputs. Execution and resume verify that
 identity. Changing a dataset, prompt, model, scoring policy or runtime requires a
 new reviewed plan, not a resume of the old experiment.
@@ -142,9 +148,13 @@ uncertain outcome blocks automatic rerolling and can block queued work. Reconcil
 surviving native processes and task containers first. SIGINT/SIGTERM stop new
 admissions and terminate owned process groups; cleanup uncertainty requires
 Operator reconciliation rather than assuming a process exit removed containers.
+During startup the service owner cleans up any partial setup. After launch,
+the job stops its adapter before removing services and their network. Resuming
+without payment confirmation leaves eligible paid work paused or queued.
 
 Subscription allowance is separate from cost estimates. Set
-`subscription_quota.reserve_percent` to leave admission headroom; independent
+`subscription_quota.reserve_percent` to a value from 0 inclusive to 100 exclusive
+to leave admission headroom; independent
 authorities do not imply independent quotas. Confirmed exhaustion pauses affected
 work and preserves completed results. Resume after the reported reset. If no
 reset time was available, confirm restored allowance before adding

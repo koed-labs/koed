@@ -20,9 +20,9 @@ import { resolveBeamConfig } from "./config.js";
 import { prepareBeamContainers } from "./container.js";
 import {
   prepareBeamProduct,
-  BeamMemoryAnswerFallbackError,
-  type BeamProductState
+  BeamMemoryAnswerFallbackError
 } from "./product.js";
+import { beamProductStateSchema } from "./product-state.js";
 import { scoreBeamAnswer } from "./scoring.js";
 import {
   acquireBeamRunLock,
@@ -505,7 +505,7 @@ export async function runBeamCli(args: string[]): Promise<number> {
             ...(savedState
               ? {
                   restore: {
-                    state: savedState as unknown as BeamProductState,
+                    state: beamProductStateSchema.parse(savedState),
                     restoreDatabase: (url: string) =>
                       containers!.restoreDatabase(
                         url,

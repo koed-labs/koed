@@ -157,6 +157,82 @@ const fixture = () => {
 };
 
 describe("controlled benchmark product services", () => {
+  it("keeps trial Redis alive after cancellation until its owner closes it", async () => {
+    const f = fixture();
+    const controller = new AbortController();
+    const scope = await startContainerTrialRedis(
+      {
+        profile,
+        networkName: "koed-owned-network",
+        context: { ...context, signal: controller.signal }
+      },
+      f.dependencies
+    );
+    controller.abort();
+    await Promise.resolve();
+    expect(f.handles[0]!.close).not.toHaveBeenCalled();
+    await expect(lstat(path.dirname(scope.socketPath))).resolves.toBeDefined();
+    await scope.close();
+    expect(f.handles[0]!.close).toHaveBeenCalledOnce();
+  });
+
+  it("waits for in-flight startup before cleaning the service network", async () => {
+    const f = fixture();
+    const controller = new AbortController();
+    let release!: () => void;
+    let entered!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    f.dependencies.createBackend.mockImplementation(async (options) => {
+      entered();
+      await pending;
+      expect(f.networkClose).not.toHaveBeenCalled();
+      for (const mount of options.mounts)
+        await expect(lstat(mount.source)).resolves.toBeDefined();
+      return {
+        spawn: vi.fn(() => {
+          throw new Error("Cancelled startup must not spawn");
+        })
+      };
+    });
+    const admission = prepareContainerServices(
+      profile,
+      { ...context, signal: controller.signal },
+      f.dependencies
+    );
+    const rejected = expect(admission).rejects.toMatchObject({
+      code: "STARTUP_FAILED",
+      cleanupRequired: false
+    });
+    await started;
+    controller.abort();
+    expect(f.networkClose).not.toHaveBeenCalled();
+    release();
+    await rejected;
+    expect(f.networkClose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps launched services alive until their owner closes them after cancellation", async () => {
+    const f = fixture();
+    const controller = new AbortController();
+    const scope = await prepareContainerServices(
+      profile,
+      { ...context, signal: controller.signal },
+      f.dependencies
+    );
+    controller.abort();
+    await Promise.resolve();
+    expect(f.networkClose).not.toHaveBeenCalled();
+    for (const handle of f.handles) expect(handle.close).not.toHaveBeenCalled();
+    await expect(lstat(scope.mounts[0]!.source)).resolves.toBeDefined();
+    await scope.close();
+    expect(f.networkClose).toHaveBeenCalledOnce();
+  });
+
   it("retains bounded private PostgreSQL resource facts and sanitized server errors before removal", async () => {
     const f = fixture();
     const root = await mkdtemp(

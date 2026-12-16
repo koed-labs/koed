@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { beamProductStateSchema } from "../beam/product-state.js";
 import { hashFile } from "../benchmark/provenance.js";
 import type {
   BeamCuratedIntakeCheckpoint,
@@ -26,15 +27,7 @@ const schema = z.object({
   historyId: z.string(),
   file: z.string().regex(dumpName),
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
-  state: z.object({
-    version: z.literal(1),
-    userId: z.uuid(),
-    apiToken: z.string().min(1),
-    pepper: z.string().min(1),
-    projectId: z.string().min(1),
-    historySha256: z.string().regex(/^[a-f0-9]{64}$/u),
-    preparation: z.record(z.string(), z.unknown())
-  }),
+  state: beamProductStateSchema.extend({ userId: z.uuid() }),
   checkpoint: progressSchema
 });
 

@@ -52,6 +52,7 @@ import {
 import { loadPrompt } from "../src/prompt-loader.js";
 import { aiClientDriverFor } from "../src/ai-client-runner.js";
 import { AntigravityMemoryProviderError } from "../src/antigravity-memory-runner.js";
+import { withProcessExecutionBackend } from "../src/process-execution.js";
 
 afterEach(() => {
   sdk.query.mockReset();
@@ -526,6 +527,45 @@ interface ExpansionObservation {
 }
 
 describe("memory answer worker", () => {
+  it.each(["cancel", "expire"] as const)(
+    "does not launch after %s during authority admission",
+    async (mode) => {
+      const caller = new AbortController();
+      const release = vi.fn(async () => undefined);
+      const spawn = vi.fn(() => {
+        throw new Error("unexpected process launch");
+      });
+      const now = Date.now();
+      const response = await withProcessExecutionBackend(
+        {
+          spawn,
+          acquire: async () => {
+            if (mode === "cancel") caller.abort();
+            else vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+            return release;
+          }
+        },
+        () =>
+          answerWithMemoryWorker(payload, {
+            signal: caller.signal,
+            client: {
+              search: async () => ({ hits: [] }),
+              expand: async () => ({ sourceItems: [] })
+            },
+            config: {
+              ...resolveMemoryAnswerWorkerConfig({}),
+              provider: "codex",
+              executablePath: process.execPath,
+              timeoutMs: 30_000,
+              maxAttempts: 1
+            }
+          })
+      ).finally(() => vi.restoreAllMocks());
+      expect(spawn).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+      expect(response.localMemoryWorker.usedFallback).toBe(true);
+    }
+  );
   it("returns a sanitized Antigravity provider failure without publishing a citation", async () => {
     const diagnostic = "private native error payload";
     const failure = new AntigravityMemoryProviderError(

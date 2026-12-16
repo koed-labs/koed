@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import { watch } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executePlan, loadRun } from "./execution.js";
 import type { BenchmarkEvent, BenchmarkJob, BenchmarkPlan } from "./types.js";
 import { repositoryProvenance } from "./provenance.js";
@@ -48,6 +48,7 @@ beforeEach(async () => {
   }).trim();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(
     temporary
       .splice(0)
@@ -246,6 +247,7 @@ describe("bounded benchmark execution", () => {
     );
     const next = {
       ...job("next"),
+      paid: true,
       model_sessions: 1,
       sessions_by_harness: { codex: 1 }
     };
@@ -258,7 +260,10 @@ describe("bounded benchmark execution", () => {
     fixture.config.limits.max_tasks = 1;
     fixture.config.subscription_quota = { reserve_percent: 10 };
     const runDirectory = await directory();
-    const observed = await executePlan(fixture, { runDirectory });
+    const observed = await executePlan(fixture, {
+      runDirectory,
+      confirmPaidRun: true
+    });
     expect(observed.map((row) => row.status)).toEqual([
       "succeeded",
       "paused",
@@ -266,11 +271,16 @@ describe("bounded benchmark execution", () => {
     ]);
     expect(JSON.stringify(observed)).not.toContain("must-not-be-retained");
     expect((await loadRun(runDirectory)).observations).toEqual(observed);
-    const held = await executePlan(fixture, { runDirectory, resume: true });
+    const held = await executePlan(fixture, {
+      runDirectory,
+      resume: true,
+      acknowledgeUnknownQuotaReset: true
+    });
     expect(held[1]?.status).toBe("paused");
     const resumed = await executePlan(fixture, {
       runDirectory,
       resume: true,
+      confirmPaidRun: true,
       acknowledgeUnknownQuotaReset: true
     });
     expect(resumed.map((row) => row.status)).toEqual([
@@ -280,9 +290,10 @@ describe("bounded benchmark execution", () => {
     ]);
     expect(resumed[0]?.started_at).toBe(observed[0]?.started_at);
   });
-  it.each([false, true])(
-    "holds a whole-job native authority lease through confirmed container cleanup (uncertain=%s)",
-    async (uncertain) => {
+  it.each([false, true, "preparation"] as const)(
+    "holds a whole-job native authority lease through confirmed container cleanup (scenario=%s)",
+    async (scenario) => {
+      const uncertain = scenario === true;
       const runDirectory = await directory();
       const authDirectory = await directory();
       await fs.mkdir(authDirectory);
@@ -341,6 +352,17 @@ describe("bounded benchmark execution", () => {
           auth_grants: { codex: ["one"] }
         }
       }));
+      if (scenario === "preparation") {
+        jobs[0]!.files = { "config.json": "{}" };
+        const open = fs.open.bind(fs);
+        vi.spyOn(fs, "open").mockImplementation((...args) => {
+          if (String(args[0]).endsWith("/config.json"))
+            return Promise.reject(
+              new Error("Fixture configuration write failure")
+            );
+          return open(...args);
+        });
+      }
       const options: ContainerExecutionDependencies = {
         prepareServices: async () => ({
           networkName: "fixture-network",
@@ -409,7 +431,17 @@ describe("bounded benchmark execution", () => {
       });
       expect(Math.max(...activeCounts)).toBe(1);
       expect(await fs.readFile(authority, "utf8")).toBe(nativeAuth);
-      if (uncertain) {
+      if (scenario === "preparation") {
+        expect(result.map((row) => row.status)).toEqual([
+          "blocked",
+          "succeeded"
+        ]);
+        expect(result[0]?.started_at).toBeUndefined();
+        expect(result[0]?.reason).toContain("Job preparation failed");
+        await expect(
+          fs.lstat(`${authority}.koed-benchmark-lease`)
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      } else if (uncertain) {
         expect(result.map((row) => row.status)).toEqual(["failed", "blocked"]);
         expect(result[0]?.cleanup_required).toBe(true);
         expect(

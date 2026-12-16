@@ -353,6 +353,46 @@ describe("controlled process execution", () => {
     expect(acquire).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
   });
+  it("admits a retry in the same authority lease only after confirmed cleanup", async () => {
+    const f = fixture();
+    const release = vi.fn(async () => undefined);
+    const acquire = vi.fn(async () => ({ release }));
+    const backend = createLeasedProcessExecutionBackend(
+      await createDockerProcessExecutionBackend(options, f),
+      acquire
+    );
+    await withProcessExecutionLease(async () => {
+      const first = backend.spawn(request);
+      expect(() => backend.spawn(request)).toThrow("authority admission");
+      await first.close();
+      const retry = backend.spawn(request);
+      expect(release).not.toHaveBeenCalled();
+      await retry.close();
+    }, backend);
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects retry and retains custody when cleanup is uncertain", async () => {
+    const f = fixture();
+    const release = vi.fn(async () => undefined);
+    const backend = createLeasedProcessExecutionBackend(
+      await createDockerProcessExecutionBackend(options, f),
+      async () => ({ release })
+    );
+    const endLease = await backend.acquire!();
+    const handle = backend.spawn(request);
+    const originalRun = f.run.getMockImplementation()!;
+    f.run.mockImplementation(async (args) => {
+      if (args[0] === "inspect") throw new Error("cleanup unavailable");
+      return originalRun(args);
+    });
+    await expect(handle.close()).rejects.toThrow();
+    expect(() => backend.spawn(request)).toThrow("authority admission");
+    await expect(endLease()).rejects.toThrow();
+    expect(release).not.toHaveBeenCalled();
+  });
+
   it("preserves native defaults and filters controlled native model environments", () => {
     const environment = {
       HOME: "/private/home",

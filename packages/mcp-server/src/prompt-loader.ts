@@ -62,7 +62,7 @@ export const requiredPromptPlaceholders = {
   ],
   "lcm-summary-leaf": [],
   "lcm-summary-rollup": [],
-  "lcm-summary-partial": ["attribution_guidance"],
+  "lcm-summary-partial": [],
   "lcm-summary-reduce": [],
   "ai-client-memory-answer-base": [],
   "ai-client-memory-answer-developer": [],

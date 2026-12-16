@@ -300,7 +300,7 @@ function validate(plan: BenchmarkPlan) {
   const reserve = plan.config.subscription_quota?.reserve_percent;
   if (
     reserve !== undefined &&
-    (!Number.isFinite(reserve) || reserve < 0 || reserve > 100)
+    (!Number.isFinite(reserve) || reserve < 0 || reserve >= 100)
   )
     throw new Error("Invalid subscription quota reserve percent");
   if (
@@ -524,6 +524,7 @@ export async function executePlan(
         )
       ) {
         const job = plan.jobs.find((entry) => entry.id === observation.job_id)!;
+        if (job.paid && !options.confirmPaidRun) continue;
         if (
           observation.native_resume_directory &&
           job.execution?.kind === "docker"
@@ -592,6 +593,7 @@ export async function executePlan(
             (entry) => entry.job_id === job.id
           )!;
           if (current.status !== "queued") continue;
+          if (options.resume && job.paid && !options.confirmPaidRun) continue;
           const quota = quotaBlocksJob(
             job,
             quotaSignals,
@@ -690,110 +692,136 @@ export async function executePlan(
                 }
               : {})
           };
-          await transition(started);
           const jobHash = createHash("sha256").update(job.id).digest("hex");
           const jobDirectory = path.join(directory, "jobs", jobHash);
           const nativePrivateDirectory =
             job.termination_grace_ms !== undefined
               ? path.join(jobDirectory, "private-native")
               : undefined;
-          await fs.mkdir(path.dirname(jobDirectory), {
-            recursive: true,
-            mode: 0o700
-          });
           const nativeResume = current.native_resume_directory;
-          if (
-            nativeResume &&
-            path.resolve(nativeResume) !==
-              path.join(jobDirectory, "native-replay")
-          )
-            throw new Error(
-              "Native resume directory differs from the owned job directory"
-            );
-          await fs.mkdir(jobDirectory, {
-            mode: 0o700,
-            recursive: Boolean(nativeResume)
-          });
-          const resolveArgument = (value: string) =>
-            value.replaceAll("__BENCHMARK_JOB_DIRECTORY__", jobDirectory);
-          for (const [name, contents] of Object.entries(job.files ?? {})) {
-            if (nativeResume) {
-              if (
-                (await fs.readFile(path.join(jobDirectory, name), "utf8")) !==
-                resolveArgument(contents)
-              )
-                throw new Error("Native resume private configuration changed");
-              continue;
-            }
-            const file = await fs.open(
-              path.join(jobDirectory, name),
-              "wx",
-              0o600
-            );
-            try {
-              await file.writeFile(resolveArgument(contents));
-              await file.sync();
-            } finally {
-              await file.close();
-            }
-          }
-          const resolvedJob: BenchmarkJob = {
-            ...job,
-            command: {
-              ...job.command,
-              args: job.command.args.map(resolveArgument),
-              cwd: resolveArgument(job.command.cwd),
-              env:
-                job.command.env &&
-                Object.fromEntries(
-                  Object.entries(job.command.env).map(([key, value]) => [
-                    key,
-                    resolveArgument(value)
-                  ])
-                )
-            }
-          };
-          if (nativeResume) {
-            const runIndex = resolvedJob.command.args.indexOf("run");
+          const prepared = await (async () => {
+            await fs.mkdir(path.dirname(jobDirectory), {
+              recursive: true,
+              mode: 0o700
+            });
             if (
-              job.suite !== "experience-replay" ||
-              runIndex < 0 ||
-              job.execution?.kind === "docker"
+              nativeResume &&
+              path.resolve(nativeResume) !==
+                path.join(jobDirectory, "native-replay")
             )
               throw new Error(
-                "Native subscription resume is unsupported for this command; Operator reconciliation required"
+                "Native resume directory differs from the owned job directory"
               );
-            resolvedJob.command.args = [
-              ...resolvedJob.command.args.slice(0, runIndex),
-              "resume",
-              "--run",
-              nativeResume,
-              ...(job.execution?.kind === "harbor-controller"
-                ? [
-                    "--container-profile",
-                    path.join(jobDirectory, "container-profile.json")
-                  ]
-                : []),
-              ...(options.acknowledgeUnknownQuotaReset
-                ? ["--acknowledge-unknown-quota-reset"]
-                : [])
-            ];
-          }
-          if (job.execution?.kind === "harbor-controller") {
-            if (!options.authGrantsPath)
-              throw new Error(
-                "Harbor container execution requires operational --auth-grants"
+            await fs.mkdir(jobDirectory, {
+              mode: 0o700,
+              recursive: Boolean(nativeResume)
+            });
+            const resolveArgument = (value: string) =>
+              value.replaceAll("__BENCHMARK_JOB_DIRECTORY__", jobDirectory);
+            for (const [name, contents] of Object.entries(job.files ?? {})) {
+              if (nativeResume) {
+                if (
+                  (await fs.readFile(path.join(jobDirectory, name), "utf8")) !==
+                  resolveArgument(contents)
+                )
+                  throw new Error(
+                    "Native resume private configuration changed"
+                  );
+                continue;
+              }
+              const file = await fs.open(
+                path.join(jobDirectory, name),
+                "wx",
+                0o600
               );
-            resolvedJob.command.args.push(
-              "--auth-grants",
-              path.resolve(options.authGrantsPath)
+              try {
+                await file.writeFile(resolveArgument(contents));
+                await file.sync();
+              } finally {
+                await file.close();
+              }
+            }
+            const resolvedJob: BenchmarkJob = {
+              ...job,
+              command: {
+                ...job.command,
+                args: job.command.args.map(resolveArgument),
+                cwd: resolveArgument(job.command.cwd),
+                env:
+                  job.command.env &&
+                  Object.fromEntries(
+                    Object.entries(job.command.env).map(([key, value]) => [
+                      key,
+                      resolveArgument(value)
+                    ])
+                  )
+              }
+            };
+            if (nativeResume) {
+              const runIndex = resolvedJob.command.args.indexOf("run");
+              if (
+                job.suite !== "experience-replay" ||
+                runIndex < 0 ||
+                job.execution?.kind === "docker"
+              )
+                throw new Error(
+                  "Native subscription resume is unsupported for this command; Operator reconciliation required"
+                );
+              resolvedJob.command.args = [
+                ...resolvedJob.command.args.slice(0, runIndex),
+                "resume",
+                "--run",
+                nativeResume,
+                ...(job.execution?.kind === "harbor-controller"
+                  ? [
+                      "--container-profile",
+                      path.join(jobDirectory, "container-profile.json")
+                    ]
+                  : []),
+                ...(options.acknowledgeUnknownQuotaReset
+                  ? ["--acknowledge-unknown-quota-reset"]
+                  : [])
+              ];
+            }
+            if (job.execution?.kind === "harbor-controller") {
+              if (!options.authGrantsPath)
+                throw new Error(
+                  "Harbor container execution requires operational --auth-grants"
+                );
+              resolvedJob.command.args.push(
+                "--auth-grants",
+                path.resolve(options.authGrantsPath)
+              );
+            }
+            const handle = await fs.open(
+              path.join(directory, "logs", `${jobHash}.log`),
+              nativeResume ? "a" : "wx",
+              0o600
             );
+            return { resolvedJob, handle };
+          })().catch(async () => {
+            await authLease?.release();
+            await transition({
+              ...current,
+              status: "blocked",
+              ended_at: now(),
+              reason:
+                "Job preparation failed before launch. Check the private job directory, inputs and log permissions."
+            });
+            return undefined;
+          });
+          if (!prepared) continue;
+          const { resolvedJob, handle } = prepared;
+          try {
+            await transition(started);
+          } catch (error) {
+            try {
+              await handle.close();
+            } finally {
+              await authLease?.release();
+            }
+            throw error;
           }
-          const handle = await fs.open(
-            path.join(directory, "logs", `${jobHash}.log`),
-            nativeResume ? "a" : "wx",
-            0o600
-          );
           let logged = 0;
           let logWrites = Promise.resolve();
           let container: ProcessExecutionHandle | undefined;
@@ -1143,6 +1171,7 @@ export async function executePlan(
           const waiting = plan.jobs.filter(
             (job) =>
               job.execution?.kind === "docker" &&
+              (!job.paid || options.confirmPaidRun) &&
               observations.some(
                 (row) => row.job_id === job.id && row.status === "queued"
               )

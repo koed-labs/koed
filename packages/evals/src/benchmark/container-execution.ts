@@ -112,6 +112,10 @@ export async function launchContainerJob(
   let servicePreparationAttempted = false;
   let stage: "inputs" | "services" | "image" | "process" = "inputs";
   try {
+    context.signal?.throwIfAborted();
+    const uid = process.getuid?.();
+    const gid = process.getgid?.();
+    if (!uid || !gid) throw new Error("Non-root host owner required");
     const inputMounts = [];
     const authorityMounts = [];
     for (const grant of grants) {
@@ -166,6 +170,7 @@ export async function launchContainerJob(
         signal: context.signal
       }
     );
+    context.signal?.throwIfAborted();
     if (
       Object.keys(services.environment).some(
         (key) => !serviceEnvironment.has(key)
@@ -213,7 +218,7 @@ export async function launchContainerJob(
       },
       executable: "/usr/local/bin/node",
       cwd: "/opt/koed/evals",
-      user: "1000:1000",
+      user: `${uid}:${gid}`,
       cpus: 2,
       memoryBytes: 4 * 1024 * 1024 * 1024,
       pidsLimit: 256,
@@ -230,6 +235,7 @@ export async function launchContainerJob(
       ],
       environmentAllowlist: Object.keys(environment)
     });
+    context.signal?.throwIfAborted();
     stage = "process";
     containerCreationAttempted = true;
     const handle = backend.spawn({

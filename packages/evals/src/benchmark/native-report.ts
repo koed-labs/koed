@@ -22,7 +22,12 @@ const reportSchema = z.object({
       .object({
         id: z.string().min(1),
         questionId: z.string().optional(),
-        arm: z.enum(["koed", "full-history", "no-history"]),
+        arm: z.enum([
+          "koed",
+          "koed-curated-only",
+          "full-history",
+          "no-history"
+        ]),
         status: z.string().min(1),
         category: z.string().optional()
       })
@@ -56,7 +61,7 @@ export function buildNativeReportView(value: unknown) {
       ...native,
       score: row.status === "completed" ? native.score : null,
       memory:
-        row.arm === "koed"
+        row.arm === "koed" || row.arm === "koed-curated-only"
           ? memoryDiagnosticView(row, {
               snapshotTruncated: report.truncated === true
             })

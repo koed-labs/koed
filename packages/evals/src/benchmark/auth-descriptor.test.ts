@@ -402,6 +402,18 @@ describe("benchmark-owned authentication authority", () => {
       resolveBenchmarkAuthGrants(f.file, { claude: ["a"] })
     ).rejects.toThrow("mismatch");
   });
+  it("keeps the target of a linked primary profile out of the benchmark pool", async () => {
+    const f = await fixture();
+    vi.stubEnv("CODEX_HOME", f.directory);
+    await symlink(f.grants.a!.path, path.join(f.directory, "auth.json"));
+    await expect(
+      resolveBenchmarkAuthGrants(f.file, { codex: ["a"] })
+    ).rejects.toThrow("Primary User authentication");
+    await expect(
+      resolveBenchmarkAuthGrants(f.file, { codex: ["b"] })
+    ).resolves.toMatchObject([{ id: "b" }]);
+  });
+
   it("rejects primary User authentication as a benchmark grant", async () => {
     const f = await fixture();
     const primary = path.join(f.directory, "auth.json");

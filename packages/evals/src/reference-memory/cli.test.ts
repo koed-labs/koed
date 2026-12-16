@@ -10,6 +10,7 @@ import {
 } from "./cli.js";
 import type { ReferenceDataset } from "./types.js";
 import { presentBenchmarkMemoryAnswer } from "../benchmark/memory-answer-presentation.js";
+import { BeamMemoryAnswerFallbackError } from "../beam/product.js";
 
 const directories: string[] = [];
 interface TestReport {
@@ -108,6 +109,57 @@ async function fixture() {
   };
 }
 describe("reference runner", () => {
+  it("records asynchronous Memory Answer fallback diagnostics as reader context", async () => {
+    const f = await fixture();
+    f.config.arms = ["koed"];
+    const diagnostics = {
+      markdown: "fallback evidence",
+      retrieval: { evidenceCount: 0 },
+      localMemoryWorker: {
+        provider: "codex" as const,
+        promptVersion: "fixture",
+        jobId: "fixture",
+        model: "fixture",
+        usedFallback: true
+      }
+    };
+    const product = async () => ({
+      databaseUrl: "fixture",
+      state: { fixture: true },
+      preparation: {},
+      answer: async () => {
+        await Promise.resolve();
+        throw new BeamMemoryAnswerFallbackError(diagnostics);
+      },
+      close: async () => {}
+    });
+    expect(
+      await runReferenceCli("longmemeval", ["--config", "private"], {
+        ...f.deps,
+        product: product as unknown as ReferenceCliDependencies["product"],
+        containers: (async () => ({
+          backend: { isolation: "test" },
+          services: { hostEnvironment: {} },
+          close: f.close,
+          dumpDatabase: async (_url: string, file: string) =>
+            writeFile(file, "fixture")
+        })) as unknown as ReferenceCliDependencies["containers"]
+      })
+    ).toBe(0);
+    expect(f.native).toHaveBeenCalledWith(
+      expect.stringContaining("fallback evidence"),
+      expect.any(Object),
+      expect.any(Number)
+    );
+    const report = JSON.parse(
+      await readFile(
+        path.join(await f.runDirectory(), "native-report.json"),
+        "utf8"
+      )
+    ) as { rows: { memory: { diagnostics: unknown } }[] };
+    expect(report.rows).toHaveLength(2);
+    expect(report.rows[0].memory.diagnostics).toEqual(diagnostics);
+  });
   it("creates a missing results parent before starting a fresh run", async () => {
     const f = await fixture();
     f.config.output_directory = path.join(
