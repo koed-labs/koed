@@ -435,7 +435,13 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       input.adapter.retryLegacyHistoricalPrefix?.(selection));
 
   const nowIso = () => (input.now?.() ?? new Date()).toISOString();
-  const save = (): void => persistState(statePath, state);
+  let pendingCompletions = 0;
+  let lastCheckpoint = performance.now();
+  const save = (): void => {
+    persistState(statePath, state);
+    pendingCompletions = 0;
+    lastCheckpoint = performance.now();
+  };
   const record = (
     update: Omit<HistoricalIngestionProgressRecord, "updatedAt">
   ): void => {
@@ -516,6 +522,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     }
     state.selections[index] = next;
     selectionById.set(next.candidateId, next);
+    const sameRun = state.runId && state.runId === result.runId;
     if (result.runId) state.runId = result.runId;
     const progressed =
       result.state === "progress" ||
@@ -537,7 +544,18 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       ...(progressed ? { lastProgressAt: nowIso() } : {})
     });
     if (result.diagnosticCode) input.onError?.(result.diagnosticCode);
-    save();
+    // Only coalesce successful receipts already durable in this API run.
+    // A crash may revisit at most 15 of them using the same frozen selection.
+    if (
+      result.state !== "completed" ||
+      !sameRun ||
+      result.diagnosticCode ||
+      result.partial ||
+      state.history?.rawFinished ||
+      ++pendingCompletions >= 16 ||
+      performance.now() - lastCheckpoint >= 1000
+    )
+      save();
     return result.state;
   };
   let settlementCursor = 0;
@@ -686,6 +704,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         return false;
       }
     }
+    if (pendingCompletions) save();
     if (state.runId && input.adapter.completeRun)
       await input.adapter.completeRun(state.runId);
     completionPending = { ...state, runCompleted: true };
@@ -1034,6 +1053,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       if (timer) clearTimeout(timer);
       if (discoveryTimer) clearTimeout(discoveryTimer);
       await running;
+      if (pendingCompletions) save();
     }
   };
 };

@@ -790,6 +790,74 @@ describe("provider-owned historical discovery", () => {
     }
   });
 
+  it("bounds recovery work for completed sources and flushes receipts on stop", async () => {
+    const koedHome = temporaryDirectory();
+    const checkpoint = path.join(
+      koedHome,
+      "state",
+      "receipt-historical-ingestion.json"
+    );
+    const ids = Array.from({ length: 40 }, (_, i) => String(i));
+    const durable = new Set<string>();
+    const revisited: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "receipt",
+      candidateId: (id) => id,
+      selectCandidates: (entries) =>
+        entries.map((candidateId) => ({
+          aiClient: "receipt",
+          candidateId,
+          frontierOffset: 10,
+          frontierLine: 1,
+          latestActivityAt: new Date().toISOString()
+        })),
+      async processNextBatch({ selection, runId }) {
+        if (durable.size === 23) await gate;
+        if (durable.has(selection.candidateId)) {
+          expect(runId).toBe("stable");
+          revisited.push(selection.candidateId);
+        }
+        durable.add(selection.candidateId);
+        return { state: "completed", selection, runId: "stable" };
+      }
+    };
+    const options = { koedHome, adapter, retryMs: 1000 };
+    const first = startHistoricalIngestionCoordinator(options);
+    first.offerCandidates(ids);
+    await vi.waitFor(() => expect(durable.size).toBe(23));
+    const interrupted = readFileSync(checkpoint, "utf8");
+    const stopping = first.stop();
+    release();
+    await stopping;
+    const saved = JSON.parse(readFileSync(checkpoint, "utf8")) as {
+      selections: HistoricalCandidateSelection[];
+    };
+    expect(
+      saved.selections.filter(
+        (s: HistoricalCandidateSelection) => s.terminalState
+      )
+    ).toHaveLength(durable.size);
+
+    // Restore only the checkpoint present before graceful shutdown.
+    writeFileSync(checkpoint, interrupted);
+    const resumed = startHistoricalIngestionCoordinator(options);
+    resumed.offerCandidates(ids);
+    try {
+      await vi.waitFor(() =>
+        expect(resumed.snapshot().runCompleted).toBe(true)
+      );
+      expect(durable).toEqual(new Set(ids));
+      // Includes the one in-flight request that finished during shutdown.
+      expect(revisited.length).toBeLessThanOrEqual(16);
+    } finally {
+      await resumed.stop();
+    }
+  });
+
   it("retries transient discovery failures before freezing the cohort", async () => {
     let discoveryAttempts = 0;
     const errors: string[] = [];
