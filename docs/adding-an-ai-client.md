@@ -23,8 +23,8 @@ A preview lets Users test a limited integration. Document where it appears
 by default, which installations work and which tests remain open.
 Before you claim support, run the [installed client tests](#test-the-installed-client)
 for each platform and installation. Report the results separately from tests
-that simulate client behavior. See the [Grok Build](grok-build-integration.md)
-for an example with two installations and a shared profile.
+that simulate client behavior. See the [Grok Build guide](grok-build-integration.md)
+for an example with two installations. The Desktop editor shares a profile with Cursor.
 
 ## 1. Find out what the client supports
 
@@ -130,6 +130,16 @@ and Import status. For a product with two installations, try each one alone
 and then both. For shared controls, check that one action covers both
 installations and still works when only one is present. Explain
 any shared profile and whose history Koed can read before Connect.
+
+Test a configuration conflict in each installation in turn. With a shared
+onboarding control, show which installation connected. Let the User continue
+with it or retry only the failed installation. Preserve custom entries and
+keep history on hold until the User confirms the range. Disconnect during
+setup must still win.
+
+Check the client icon in Project Conversations in both themes. Verify its
+tooltip and accessible name. Use the shared client labels so a new client
+does not need a separate name on every screen.
 
 Test source builds and the packaged app separately. Start with the default
 environment and check which clients appear in Desktop and CLI help.
@@ -253,7 +263,10 @@ Document the default behavior, how the User selects a range and how the User wit
 Track import progress separately from the live cursor.
 Test the saved range on a new connection. During onboarding, defer import
 until the User confirms the range. Try no history and restart Koed. Stop an
-import, run Repair and check that the import stays off. With two installations,
+import, run Repair and check that the import stays off. Test both choices
+after a restart. Changing **New conversations only** to a date range should
+start eligible imports. **Stop import** should keep them off. Preserve older
+opt-outs when the original choice is unknown. With two installations,
 verify that each checkpoint belongs to the right selection. If Import status
 shows a combined count, check it when one import finishes first, fails or
 has yet to report a total.
@@ -327,6 +340,26 @@ Try a signed-in account with synthetic evidence. Verify the model ID, the
 returned evidence index and cleanup after a failed request. When only one
 installation supplies models, check that disconnecting it removes the choice
 even if the other installation stays connected.
+
+#### Test summaries and usage
+
+1. Choose the new client as the Memory Model. Generate a Project summary and
+   a Conversation summary from another client's evidence. Reopen both and
+   check their model, source IDs and citations.
+2. Use another Memory Model to summarize Conversations captured by each new
+   installation. Verify that the database returns only eligible Personal
+   Memory. Check that another User cannot read the same evidence.
+3. Ask a question through MCP and Desktop. Follow the reported token counts
+   from the [executor](../packages/mcp-server/src/memory-tool-executor.ts)
+   through the [API schema](../apps/api/src/memory/raw-conversation-schemas.ts).
+   Attribute each attempt to the client that ran the model. Include a retry,
+   a cancellation and a response with no usage data. Keep unknown counts
+   distinct from zero.
+
+Use the [Memory Model driver list](../packages/shared/src/ai-client-contract.ts)
+when validating a model assignment. Check the source names used by the
+[summary schema](../packages/shared/src/floating-kin.ts) separately.
+A local summary reader must not grant access to Team sharing or sync.
 
 ### Remote Capture, sync and sharing
 
