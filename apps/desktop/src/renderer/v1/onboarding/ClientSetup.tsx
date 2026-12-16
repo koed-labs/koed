@@ -22,7 +22,7 @@ import piIcon from "./icons/pi-coding-agent.svg";
 
 const icons = { codex: openaiIcon, claude: claudeIcon, pi: piIcon };
 type Result = {
-  state: "queued" | "connecting" | "success" | "error";
+  state: "queued" | "connecting" | "success" | "partial" | "error";
   message?: string;
   detail?: string;
 };
@@ -104,14 +104,17 @@ export function ClientSetup({
   const resultFor = (id: ClientId) =>
     selected.includes(id) ? results[id] : undefined;
   const successful = clients.filter(
-    (c) => resultFor(c.id)?.state === "success" && clientReady(c.id, status)
+    (c) =>
+      (resultFor(c.id)?.state === "success" ||
+        resultFor(c.id)?.state === "partial") &&
+      clientReady(c.id, status)
   );
   const unresolved = clients.filter(
     (c) =>
       resultFor(c.id) &&
       resultFor(c.id)?.state !== "queued" &&
       resultFor(c.id)?.state !== "connecting" &&
-      !successful.includes(c)
+      (!successful.includes(c) || resultFor(c.id)?.state === "partial")
   );
   const hasFailure = unresolved.length > 0;
   const busy = scanning || phase === "connecting" || !!busyCommand;
@@ -186,6 +189,7 @@ export function ClientSetup({
           if (!grok.length) throw new Error("Scan again to find Grok Build.");
           const action = grokConnectionAction(grok);
           let next = status;
+          let error: string | null = null;
           if (action) {
             const { result, status: fresh } =
               await statusStore.runWithStatus<unknown>(
@@ -196,27 +200,36 @@ export function ClientSetup({
                   deferHistory: true
                 }
               );
-            const error = operationError(result);
-            if (error) throw new Error(error);
+            error = operationError(result);
             next = fresh;
           }
-          if (
-            !grok.every((e) =>
-              grokEntries(next).some(
-                (row) =>
-                  row.installation === e.installation &&
-                  row.connected &&
-                  row.configured
-              )
+          const ready = grok.filter((e) =>
+            grokEntries(next).some(
+              (row) =>
+                row.installation === e.installation &&
+                row.connected &&
+                row.configured
             )
-          )
+          );
+          if (!ready.length || (error && ready.length === grok.length))
             throw new Error(
-              "Check the detected Grok Build installations and try again."
+              error ??
+                "Check the detected Grok Build installations and try again."
             );
+          const partial = ready.length < grok.length;
           if (mounted.current && request === sequence.current)
             setResults((previous) => ({
               ...previous,
-              [id]: { state: "success" }
+              [id]: partial
+                ? {
+                    state: "partial",
+                    message:
+                      ready[0]?.installation === "cli"
+                        ? "CLI connected. Desktop needs attention."
+                        : "Desktop connected. CLI needs attention.",
+                    detail: error ?? undefined
+                  }
+                : { state: "success" }
             }));
           continue;
         }
@@ -313,6 +326,7 @@ export function ClientSetup({
           const failed =
             !!result &&
             (result.state === "error" ||
+              result.state === "partial" ||
               (result.state === "success" && !success));
           const resultState = failed ? "error" : result?.state;
           const message = failed

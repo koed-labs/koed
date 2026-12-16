@@ -131,6 +131,48 @@ it.each(["cli", "desktop"] as const)(
   }
 );
 
+it.each(["cli", "desktop"] as const)(
+  "keeps the other installation when %s is unavailable during onboarding",
+  async (id) => {
+    const { run, installed, home } = fixture({
+      KOED_ONBOARDING_DEFER_HISTORY: "1"
+    });
+    const other = id === "cli" ? "desktop" : "cli";
+    installed.delete(id);
+    const result = await run("setup", ["cli", "desktop"]);
+    expect(result.ok).toBe(false);
+    expect(
+      result.installations.find((e) => e.installation === other)
+    ).toMatchObject({
+      connected: true,
+      configured: true,
+      historyPending: true
+    });
+    const original = readGrokBuildRegistration(home, other);
+    installed.add(id);
+    expect((await run("setup", [id])).ok).toBe(true);
+    expect(readGrokBuildRegistration(home, other)).toEqual(original);
+  }
+);
+it("preserves a conflicting Desktop entry and defers history for the connected CLI", async () => {
+  const { run, profiles } = fixture({ KOED_ONBOARDING_DEFER_HISTORY: "1" });
+  const file = path.join(profiles.desktop, "mcp.json");
+  const bytes = '{"mcpServers":{"koed":{"command":"custom"}}}';
+  writeFileSync(file, bytes);
+  const result = await run("setup", ["cli", "desktop"]);
+  expect(result.installations).toMatchObject([
+    { connected: true, configured: true, historyPending: true },
+    { connected: false }
+  ]);
+  expect(readFileSync(file, "utf8")).toBe(bytes);
+});
+it("does not retry a revoked grant while connecting both installations", async () => {
+  const { run } = fixture({ KOED_ONBOARDING_DEFER_HISTORY: "1" });
+  const setup = run("setup", ["cli", "desktop"]);
+  await run("remove", ["cli", "desktop"]);
+  expect((await setup).installations.every((e) => !e.connected)).toBe(true);
+});
+
 it("revokes access even if the local registration is damaged", async () => {
   const { run, home } = fixture();
   await run("setup", ["desktop"]);

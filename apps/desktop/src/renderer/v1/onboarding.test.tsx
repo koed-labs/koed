@@ -646,11 +646,7 @@ describe("desktop onboarding", () => {
       expect(text()).not.toContain("Local setup needs another check");
     }
   );
-  it.each([
-    { installed: ["cli", "desktop"] },
-    { installed: ["cli"] },
-    { installed: ["desktop"] }
-  ])("uses one Grok Build checkbox for $installed", async ({ installed }) => {
+  function grokStatus(installed: string[]) {
     const status = serverStatus([]);
     status.grokBuild = {
       client: "grok-build",
@@ -671,6 +667,48 @@ describe("desktop onboarding", () => {
         profileKind: "default"
       }))
     };
+    return status;
+  }
+  it.each(["cli", "desktop"])(
+    "offers Continue and retries only the failed Grok Build %s",
+    async (failed) => {
+      const status = grokStatus(["cli", "desktop"]);
+      const { click, invoke } = await render({ status });
+      await click("Next");
+      const original = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "setup_grok_build" && args?.installation === "both") {
+          await original(command, {
+            installation: failed === "cli" ? "desktop" : "cli"
+          });
+          return { ok: false, error: "Conflicting entry." };
+        }
+        return original(command, args);
+      });
+      await click("Connect");
+      expect(text()).toContain(
+        failed === "cli"
+          ? "Desktop connected. CLI needs attention."
+          : "CLI connected. Desktop needs attention."
+      );
+      expect(text()).toContain("Continue");
+      await click("Retry failed");
+      expect(setupCalls(invoke).map(([, args]) => args)).toEqual(
+        ["both", failed].map((installation) => ({
+          installation,
+          operatorConsented: true,
+          deferHistory: true
+        }))
+      );
+      expect(text()).toContain("Everyone’s connected.");
+    }
+  );
+  it.each([
+    { installed: ["cli", "desktop"] },
+    { installed: ["cli"] },
+    { installed: ["desktop"] }
+  ])("uses one Grok Build checkbox for $installed", async ({ installed }) => {
+    const status = grokStatus(installed);
     const { click, invoke } = await render({ status });
     await click("Next");
     const cards = container.querySelectorAll('[data-provider="grok-build"]');

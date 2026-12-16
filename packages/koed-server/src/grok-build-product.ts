@@ -31,6 +31,7 @@ import {
   removeGrokBuildRegistrations
 } from "./grok-build-integration.js";
 import {
+  grokBuildRegistrationFingerprint,
   verifyGrokBuildCli,
   type GrokBuildRegistrationSpec
 } from "./grok-build-registration.js";
@@ -369,6 +370,7 @@ export async function manageGrokBuild(
   )
     return report("Use setup to connect a new installation.");
   try {
+    const onboarding = environment.KOED_ONBOARDING_DEFER_HISTORY === "1";
     const files = await dependencies.runtime(environment, capability);
     const detected = new Map(
       targets.map((id) => [id, dependencies.discover(environment, id)])
@@ -376,6 +378,7 @@ export async function manageGrokBuild(
     const specs: GrokBuildRegistrationSpec[] = [];
     for (const installation of targets) {
       const native = detected.get(installation);
+      if (!native && onboarding) continue;
       if (!native)
         return report(
           "Open Grok Build " +
@@ -403,23 +406,40 @@ export async function manageGrokBuild(
         hookCommand: (files.electron ? "ELECTRON_RUN_AS_NODE=1 " : "") + command
       });
     }
+    const verify = (spec: GrokBuildRegistrationSpec) =>
+      Promise.resolve(detected.get(spec.installation)?.verify(spec) === true);
+    const conflict =
+      "Check Grok Build for conflicting Koed entries or a different profile.";
+    let revision = initial?.revision ?? 0;
+    if (onboarding) {
+      // One selection can leave a usable installation when its sibling fails.
+      // Advance only for our own grants. A concurrent Disconnect wins.
+      for (const spec of specs) {
+        const result = await installGrokBuildRegistrations(
+          koedHome,
+          [spec],
+          verify,
+          revision,
+          "pending"
+        );
+        if (
+          result.ok &&
+          initial?.[spec.installation]?.fingerprint !==
+            grokBuildRegistrationFingerprint(koedHome, spec)
+        )
+          revision++;
+      }
+      const checked = report();
+      return checked.ok ? checked : { ...checked, error: conflict };
+    }
     const result = await installGrokBuildRegistrations(
       koedHome,
       specs,
-      (spec) =>
-        Promise.resolve(detected.get(spec.installation)?.verify(spec) === true),
-      initial?.revision ?? 0,
-      environment.KOED_ONBOARDING_DEFER_HISTORY === "1"
-        ? "pending"
-        : historyAllowed
-          ? "enabled"
-          : "off"
+      verify,
+      revision,
+      historyAllowed ? "enabled" : "off"
     );
-    return report(
-      result.ok
-        ? undefined
-        : "Check Grok Build for conflicting Koed entries or a different profile."
-    );
+    return report(result.ok ? undefined : conflict);
   } catch {
     return report(
       "Check the local Koed runtime and selected Grok Build installations."
