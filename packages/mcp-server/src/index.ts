@@ -89,8 +89,13 @@ export {
   inspectCodexAppServer,
   listCodexAppServerSkills,
   resolveCodexHome,
-  runCodexAppServerJsonTask
+  runCodexAppServerJsonTask,
+  runCodexAppServerTurn
 } from "./codex-app-server-runner.js";
+export {
+  compactMemoryAnswerPayload,
+  parseStructuredMemoryAnswer
+} from "./answer-worker.js";
 export { assertCodexConversationProtocolCompatibility } from "./codex-app-server-protocol-compatibility.js";
 export type { CodexConversationProtocolCompatibility } from "./codex-app-server-protocol-compatibility.js";
 export {

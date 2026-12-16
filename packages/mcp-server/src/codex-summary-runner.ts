@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  currentProcessExecutionBackend,
+  withProcessExecutionLease
+} from "./process-execution.js";
+import {
   CodexAppServerClient,
   resolveCodexHome,
   type CodexAppServerRunConfig
@@ -16,6 +20,7 @@ type CodexSummaryConfig = Pick<
   | "baseInstructions"
   | "developerInstructions"
   | "onProviderActivity"
+  | "processExecutionBackend"
 > & { outputSchema: Record<string, unknown>; signal?: AbortSignal };
 
 export class CodexSummaryClientError extends Error {
@@ -103,6 +108,36 @@ export async function runCodexSummary(
   config: CodexSummaryConfig,
   timeoutMs: number
 ) {
+  const backend =
+    config.processExecutionBackend ?? currentProcessExecutionBackend();
+  if (backend) {
+    if (
+      !backend.isolation?.environment.HOME ||
+      !backend.isolation.environment.CODEX_HOME
+    ) {
+      throw new Error(
+        "Controlled Codex summary requires an explicit isolated home"
+      );
+    }
+    config = {
+      ...config,
+      appServerBinary: backend.isolation.executable,
+      cwd: backend.isolation.cwd,
+      env: { ...backend.isolation.environment },
+      processExecutionBackend: backend
+    };
+  }
+  return withProcessExecutionLease(
+    () => runCodexSummaryInLease(prompt, config, timeoutMs),
+    backend
+  );
+}
+
+async function runCodexSummaryInLease(
+  prompt: string,
+  config: CodexSummaryConfig,
+  timeoutMs: number
+) {
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = config.signal
     ? AbortSignal.any([deadline, config.signal])
@@ -116,6 +151,7 @@ export async function runCodexSummary(
     undefined,
     {
       configOverrides: summaryConfigOverrides,
+      processExecutionBackend: config.processExecutionBackend,
       transientEventHandler: (event) => {
         if (event.method === "item/agentMessage/delta")
           config.onProviderActivity?.("Codex provider activity");

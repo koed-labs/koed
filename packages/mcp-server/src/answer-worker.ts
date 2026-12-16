@@ -1,5 +1,10 @@
 import type { RecallDeliveryOperation } from "@koed-labs/shared";
 import { recordRecallExecution } from "./recall-execution.js";
+import {
+  currentProcessExecutionBackend,
+  withProcessExecutionLease
+} from "./process-execution.js";
+import { memoryAnswerNativeUsage } from "./memory-answer-native-usage.js";
 import { createClaudeTokenUsageAccumulator } from "./claude-token-usage.js";
 import { AiClientUsageError } from "./ai-client-usage-error.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -129,6 +134,8 @@ export interface MemoryAnswerWorkerStatus {
 }
 
 export interface MemoryAnswerAppServerExecution {
+  durationMs?: number;
+  nativeUsage?: ReturnType<typeof memoryAnswerNativeUsage>;
   provider?: AiClientProvider;
   aiClientInstanceId?: string;
   transport?: AiClientTransport;
@@ -3278,6 +3285,20 @@ const runCodexWithRetries = async (
       break;
     }
     let run: MemoryAnswerAttemptRun | undefined;
+    const startedAt = performance.now();
+    const recordExecution = (execution: MemoryAnswerAppServerExecution) => {
+      attempts.push({
+        ...execution,
+        durationMs: Math.max(0, performance.now() - startedAt),
+        nativeUsage: memoryAnswerNativeUsage(
+          execution.provider,
+          execution.provider === "codex" ? config.model : execution.model,
+          execution.rawEvents,
+          execution.tokenUsage,
+          { threadId: execution.threadId, turnId: execution.turnId }
+        )
+      });
+    };
     try {
       run = await runner(config.timeoutMs, lastErrorMessage);
       const result = run.result;
@@ -3285,7 +3306,7 @@ const runCodexWithRetries = async (
         throw new Error("Codex memory answer produced empty output");
       }
       const validated = validate(run);
-      attempts.push({
+      recordExecution({
         ...executionIdentity,
         answerJobId,
         attemptIndex: attempt,
@@ -3322,7 +3343,7 @@ const runCodexWithRetries = async (
           ? providerFailure.memoryAnswerTaskErrorCode
           : undefined;
       if (run) {
-        attempts.push({
+        recordExecution({
           ...executionIdentity,
           answerJobId,
           attemptIndex: attempt,
@@ -3340,7 +3361,7 @@ const runCodexWithRetries = async (
         error instanceof CodexAppServerTurnError ||
         error instanceof AiClientUsageError
       ) {
-        attempts.push({
+        recordExecution({
           ...executionIdentity,
           answerJobId,
           attemptIndex: attempt,
@@ -3372,7 +3393,7 @@ const runCodexWithRetries = async (
                 }
               ).codexAppServerProcessMetrics
             : undefined;
-        attempts.push({
+        recordExecution({
           ...executionIdentity,
           answerJobId,
           attemptIndex: attempt,
@@ -4795,6 +4816,14 @@ const runDynamicToolMemoryAnswer = async (
         throw new Error("Memory answer request was cancelled");
       return handleDynamicTool(call);
     };
+    if (
+      currentProcessExecutionBackend() &&
+      options.config.provider !== "codex"
+    ) {
+      throw new Error(
+        "Controlled Memory Answer execution requires a Codex worker"
+      );
+    }
     if (options.config.provider === "antigravity") {
       const result = await runAiClientJsonTask(
         prompt,
@@ -4896,57 +4925,59 @@ const runDynamicToolMemoryAnswer = async (
         state
       };
     }
-    const session = new CodexAppServerThreadSession({
-      appServerBinary: options.config.executablePath,
-      model: options.config.model,
-      reasoningEffort: options.config.reasoningEffort,
-      cwd: options.config.cwd,
-      env: options.config.env,
-      clientName: "koed-memory-answer-worker",
-      baseInstructions: koedMemoryAnswerBaseInstructions,
-      developerInstructions: koedMemoryAnswerDeveloperInstructions,
-      dynamicTools: dynamicToolSpecs(),
-      dynamicToolHandler: (call) => {
-        state.progressiveContextWindow = session.contextWindowForTurn(
-          call.threadId,
-          call.turnId
-        );
-        return dynamicToolHandler(call);
-      },
-      captureProcessMetrics: options.captureProcessMetrics,
-      onProviderActivity: options.onProgress
-    });
-    const abort = () => session.close();
-    options.signal?.addEventListener("abort", abort, { once: true });
-    let result: Awaited<ReturnType<typeof session.runTurn>> | undefined;
-    let failure: unknown;
-    try {
-      result = await session.runTurn(prompt, remaining);
-    } catch (error) {
-      failure = error;
-    } finally {
-      options.signal?.removeEventListener("abort", abort);
-      await session.closeAndWait();
-    }
-    const processMetrics = session.processMetrics();
-    if (failure instanceof CodexAppServerTurnError)
-      throw new CodexAppServerTurnError(failure.message, {
-        model: failure.model,
-        tokenUsage: failure.tokenUsage,
-        threadId: failure.threadId,
-        turnId: failure.turnId,
-        rawEvents: failure.rawEvents,
-        processMetrics
+    return withProcessExecutionLease(async () => {
+      const session = new CodexAppServerThreadSession({
+        appServerBinary: options.config.executablePath,
+        model: options.config.model,
+        reasoningEffort: options.config.reasoningEffort,
+        cwd: options.config.cwd,
+        env: options.config.env,
+        clientName: "koed-memory-answer-worker",
+        baseInstructions: koedMemoryAnswerBaseInstructions,
+        developerInstructions: koedMemoryAnswerDeveloperInstructions,
+        dynamicTools: dynamicToolSpecs(),
+        dynamicToolHandler: (call) => {
+          state.progressiveContextWindow = session.contextWindowForTurn(
+            call.threadId,
+            call.turnId
+          );
+          return dynamicToolHandler(call);
+        },
+        captureProcessMetrics: options.captureProcessMetrics,
+        onProviderActivity: options.onProgress
       });
-    if (failure)
-      throw Object.assign(
-        failure instanceof Error ? failure : new Error(errorMessage(failure)),
-        { codexAppServerProcessMetrics: processMetrics }
-      );
-    return {
-      result: { ...result!, processMetrics },
-      state
-    };
+      const abort = () => session.close();
+      options.signal?.addEventListener("abort", abort, { once: true });
+      let result: Awaited<ReturnType<typeof session.runTurn>> | undefined;
+      let failure: unknown;
+      try {
+        result = await session.runTurn(prompt, remaining);
+      } catch (error) {
+        failure = error;
+      } finally {
+        options.signal?.removeEventListener("abort", abort);
+        await session.closeAndWait();
+      }
+      const processMetrics = session.processMetrics();
+      if (failure instanceof CodexAppServerTurnError)
+        throw new CodexAppServerTurnError(failure.message, {
+          model: failure.model,
+          tokenUsage: failure.tokenUsage,
+          threadId: failure.threadId,
+          turnId: failure.turnId,
+          rawEvents: failure.rawEvents,
+          processMetrics
+        });
+      if (failure)
+        throw Object.assign(
+          failure instanceof Error ? failure : new Error(errorMessage(failure)),
+          { codexAppServerProcessMetrics: processMetrics }
+        );
+      return {
+        result: { ...result!, processMetrics },
+        state
+      };
+    });
   };
 
   const validateUnchecked = (
