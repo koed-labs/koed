@@ -4,9 +4,12 @@ const synthesisClient = z.enum([
   "codex",
   "claude-code",
   "pi",
-  "antigravity-cli"
+  "antigravity-cli",
+  "grok-build-cli"
 ]);
-const capturedClient = synthesisClient.or(z.literal("antigravity-app"));
+const capturedClient = synthesisClient.or(
+  z.enum(["antigravity-app", "grok-build-desktop"])
+);
 const capturedAt = z.string().datetime({ offset: true });
 const sessionId = z.string().uuid();
 const projectId = z.string().min(1).max(2048);

@@ -7,12 +7,15 @@ import type {
   FloatingKinSummaryRequest
 } from "@koed-labs/shared";
 import { displayConversationTitle } from "@koed-labs/shared/conversation-title";
+import { conversationClient } from "../v1/conversation/presentation.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { previewText } from "./preview-text.js";
 import "../v1/conversation/conversation-summary.css";
 
 export type Conversation = FloatingKinActivity["conversations"][number];
 export const clientNames = {
+  "grok-build-cli": "Grok Build CLI",
+  "grok-build-desktop": "Grok Build Desktop",
   "antigravity-app": "Antigravity",
   "antigravity-cli": "Antigravity",
   codex: "Codex",
@@ -21,19 +24,8 @@ export const clientNames = {
 } as const;
 
 export function ClientMark({ client }: { client: Conversation["client"] }) {
-  return (
-    <span className="fk-client">
-      <AiClientLogo
-        id={
-          client === "claude-code"
-            ? "claude"
-            : client === "antigravity-cli"
-              ? "antigravity"
-              : client
-        }
-      />
-    </span>
-  );
+  const { id } = conversationClient(client);
+  return <span className="fk-client">{id && <AiClientLogo id={id} />}</span>;
 }
 
 function CaptureTime({ iso }: { iso: string }) {
@@ -43,7 +35,7 @@ function CaptureTime({ iso }: { iso: string }) {
 const failures = {
   no_evidence: "No captured evidence for this summary.",
   client_unavailable:
-    "Floating Kin summaries require a ready Codex, Pi or Antigravity assignment under Settings → AI models.",
+    "Check your Memory Model in Settings → AI models before generating a summary.",
   unavailable: "Summary unavailable. Try again from Floating Kin.",
   cancelled: "Summary cancelled.",
   busy: "A summary is already in progress.",

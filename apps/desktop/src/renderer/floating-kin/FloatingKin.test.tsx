@@ -505,9 +505,7 @@ describe("Floating Kin", () => {
     expect(mount.textContent).toContain("Loading captured context…");
     await click("Summarize conversation");
     const status = mount.querySelector('[role="dialog"] [role="status"]')!;
-    expect(status.textContent).toContain(
-      "require a ready Codex, Pi or Antigravity assignment"
-    );
+    expect(status.textContent).toContain("Check your Memory Model in Settings");
     expect(status.classList.contains("fk-visually-hidden")).toBe(false);
   });
 

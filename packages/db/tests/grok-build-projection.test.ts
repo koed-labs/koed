@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  floatingKinActivitySchema,
   grokBuildSourceAdapters,
   isPrivacyMaterializationSourceAdapter,
   isSupportedAiClientSourceAdapter
@@ -47,6 +48,7 @@ describe.skipIf(!databaseUrl)("Grok Build live sources", () => {
       const sourceFingerprint = "1".repeat(64);
       const captured = await repo.createCapturedSession(actor, {
         externalSessionId,
+        captureMethod: "api",
         sourceKind: source.sourceKind,
         sourceRuntime: source.sourceRuntime,
         sourceFingerprint,
@@ -136,6 +138,27 @@ describe.skipIf(!databaseUrl)("Grok Build live sources", () => {
           sourceRuntime: source.sourceRuntime,
           metadata: { providerTurnId: first }
         });
+      const activity = floatingKinActivitySchema.parse(
+        await repo.getFloatingKinActivity(actor)
+      );
+      expect(activity.conversations).toMatchObject([
+        { sessionId: captured.id, client: source.sourceRuntime, turn: "idle" }
+      ]);
+      const request = {
+        action: "conversation" as const,
+        sessionId: captured.id
+      };
+      const evidence = await repo.getFloatingKinEvidence(actor, request);
+      expect(evidence.items.map((item) => item.text).sort()).toEqual(
+        [prompt, reply].sort()
+      );
+      expect(evidence.items.every((item) => item.kind === "memory_event")).toBe(
+        true
+      );
+      expect(
+        (await repo.getFloatingKinEvidence({ userId: randomUUID() }, request))
+          .items
+      ).toEqual([]);
       const rules = await pool.query(
         `select p.transcript_type from projection_policy_rules p join conversation_presentation_policy_rules c using (source_kind,source_adapter_version)
  where p.source_kind=$1 and p.source_adapter_version=$2 and c.item_type=p.transcript_type and p.create_memory_event and p.include_in_embedding and p.include_in_lcm and c.presentation_mode='expanded' and c.renderer_kind='message' order by 1`,
