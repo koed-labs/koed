@@ -443,7 +443,10 @@ hidden pending review. Suppression and withdrawal override any queued result.
 An [offline replay planner](../packages/evals/src/recommendations/README.md#optional-semantic-review-in-a-frozen-replay)
 now supports an explicitly requested review of unresolved preferences. It
 excludes choices already established in the Project, bounds numbered evidence
-and validates the entire response against the current evidence. It does not
+and validates the entire response against the current evidence. A change
+to one review criterion can reuse decisions for unchanged rules under the
+same authority and shared contract. The evaluator separates diagnostic
+calls from review costs and records incomplete usage as unknown. It does not
 enable model calls in the API, worker or Desktop. The following design
 describes the additional controls required for live review.
 

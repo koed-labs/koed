@@ -535,6 +535,26 @@ It has no model connection, background job or Desktop enrolment path.
    returned cache to read `outcomes`. Store only the protected decisions.
    Plans contain private evidence and must stay out of logs and Git.
 
+For a commit grouping experiment, pass the Project's eligible, redacted
+single requests to [commitGroupingHypothesis](commit-grouping.ts). The
+selector looks for distinct units of work, repeated checkpoints and possible
+contradictions. A match only selects evidence for review. A one-off rollback
+commit does not establish a preference. Preserve qualifications such as
+“when practical” in any proposed wording. Include the selector version in
+the source revision for this rule. Changing the criterion invalidates that
+rule's decisions. Changing a shared model, redaction or authority contract
+invalidates all affected decisions. Compare the retained cache with the
+original checkpoint before dispatch.
+
+Use [reviewUsage](review-usage.ts) to separate review attempts from diagnostic
+controls. Supply the exact local prompt estimate and the client receipt for
+each submitted attempt, including rejected answers. Represent an uncertain
+receipt with `usage: null` and a replay with no dispatch with an empty list.
+Use the same client, tokenizer, model, effort and schema when comparing
+synthetic controls. The difference between reported input and a prompt
+estimate can vary across runs. Never use its observed maximum as a provider
+guarantee or substitute an estimate for missing usage.
+
 Count distinct suggestions, qualifying refinements, matches to previously
 reviewed examples and User ratings separately. A single combined window
 cannot establish performance on future incremental updates.
