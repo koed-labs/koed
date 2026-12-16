@@ -58,6 +58,13 @@ export const reasoningLabel = (effort: string) =>
     ? "Extra high"
     : effort.charAt(0).toUpperCase() + effort.slice(1);
 
+// Existing Grok assignments use "none" to mean the CLI default. When the
+// account permits one level, the default and that level are the same choice.
+export function fixedGrokEffort(model?: ReportedModel) {
+  const levels = model?.reasoningEfforts.filter((level) => level !== "none");
+  return levels?.length === 1 ? levels[0] : undefined;
+}
+
 export function antigravityModelLabel(id: string, label: string) {
   const tier = id.match(/-(minimal|low|medium|high|xhigh|max)$/);
   return {
@@ -251,9 +258,12 @@ export function useMemoryModel(
     reasoning_effort:
       effort && model.reasoningEfforts.includes(effort)
         ? effort
-        : connectedProviders && model.reasoningEfforts.includes("medium")
-          ? "medium"
-          : model.reasoningEfforts[0]!
+        : instance.driverId === "grok-build" &&
+            model.reasoningEfforts.includes("none")
+          ? "none"
+          : connectedProviders && model.reasoningEfforts.includes("medium")
+            ? "medium"
+            : model.reasoningEfforts[0]!
   });
   function startingSelection(instance: Instance, previousEffort?: string) {
     const models = modelsFor(instance.instanceId);
@@ -310,6 +320,8 @@ export function useMemoryModel(
   const effort = model?.reasoningEfforts.find(
     (e) => e === choice?.reasoning_effort
   );
+  const fixedEffort =
+    instance?.driverId === "grok-build" ? fixedGrokEffort(model) : undefined;
   const antigravityGroups =
     instance?.driverId === "antigravity"
       ? antigravityModelGroups(models)
@@ -396,18 +408,25 @@ export function useMemoryModel(
         connectedProviders && !model
           ? "Choose a model first"
           : "Choose reasoning",
-      options: antigravityGroups
-        ? (group?.[1].variants ?? []).map(({ model, label }) => ({
-            value: model.id,
-            label
-          }))
-        : (model?.reasoningEfforts ?? []).map((e) => ({
-            value: e,
-            label:
-              instance?.driverId === "grok-build" && e === "none"
-                ? "Default"
-                : reasoningLabel(e)
-          })),
+      options: fixedEffort
+        ? [
+            {
+              value: effort ?? fixedEffort,
+              label: reasoningLabel(fixedEffort) + " (fixed)"
+            }
+          ]
+        : antigravityGroups
+          ? (group?.[1].variants ?? []).map(({ model, label }) => ({
+              value: model.id,
+              label
+            }))
+          : (model?.reasoningEfforts ?? []).map((e) => ({
+              value: e,
+              label:
+                instance?.driverId === "grok-build" && e === "none"
+                  ? "Default"
+                  : reasoningLabel(e)
+            })),
       onChange: (value: string) => {
         if (antigravityGroups) {
           const variant = group?.[1].variants.find(
@@ -498,6 +517,7 @@ export function useMemoryModel(
       : null);
   return {
     fields,
+    reasoningFixed: !!fixedEffort && !!effort,
     hasClients: !!instances.length,
     offersAntigravityProfileSetup: instances.some(requiresPrivateProfile),
     canSubmit,

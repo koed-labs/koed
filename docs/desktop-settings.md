@@ -85,6 +85,10 @@ The selector lists clients that report available models and support Local
 Synthesis. If Antigravity needs a private profile, Koed prompts you to sign in
 when you save an Antigravity model.
 
+For Grok Build, the CLI reports the reasoning levels available to the signed-in
+account for each model. A fixed level appears as a read-only value. **Default**
+lets the CLI choose. Reopen **Memory Model** after a plan or account change.
+
 When earlier assignments differ, Settings asks you to choose a shared model.
 Opening Settings preserves the existing assignments, even when a saved choice
 can no longer run. A confirmed failure is shown on the Memory Model page

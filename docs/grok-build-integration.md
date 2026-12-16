@@ -51,10 +51,20 @@ Conversations, remote Capture, Team source access or Personal Device Sync.
 
 Connect the unified CLI and sign in. In onboarding or **Settings → AI models →
 Memory Model**, select **Grok Build** as the AI Client. Choose a model from
-the list that the CLI reports for your account. Koed shows **Default** for
-reasoning and lets the CLI choose the effort. [Grok Build Plus](https://docs.grok.com/build/agents-window/models-and-pricing)
-sets effort to Medium. [Grok 4.7](https://docs.grok.com/build/agents-window/models/grok-4-7)
-offers four levels on eligible plans. Koed does not yet list those levels.
+the list that the CLI reports for your account.
+
+Koed checks reasoning options for each model. With [Grok Build Plus](https://docs.grok.com/build/agents-window/models-and-pricing),
+[Grok 4.7](https://docs.grok.com/build/agents-window/models/grok-4-7) shows
+**Medium (fixed)**. If your account offers several levels, select one or
+leave **Default** to let the CLI choose. When the CLI reports no options,
+Koed shows only **Default**.
+
+During discovery, Koed runs `grok models` in a temporary profile. The unified
+CLI lists model IDs and writes their options to `agent-host/models_cache.json`
+under that profile. Koed reads the `reasoning_effort` or `effort` values for
+listed models and discards the file. This file format can change across CLI
+versions. If Koed cannot confirm a saved explicit level before a task, it
+stops the task. Reopen **Memory Model** to refresh the list and choose again.
 
 Saving applies to Memory Answers, LCM Summaries, session titles and Curated
 Memory reviews. These requests use your Grok account and can use subscription
@@ -304,8 +314,10 @@ They match evidence to Memory Event IDs, reject repeated calls and cancel
 a task that the test keeps pending. Separate tests cover Disconnect during
 Repair and a CLI Conversation that starts during a Capture Pause.
 
-The signed-in CLI listed four models. On Plus, CLI 2.0.21 rejected
-`/effort high` for `grok-4.7`. We did not test effort selection on Premium.
+On Plus, CLI 2.0.21 rejected `/effort high` for `grok-4.7`. Koed found only
+Medium for Grok 4.7, 4.6 and 4.5. Composer 2.5 listed no effort options.
+We tested multiple levels and account changes with a simulated CLI.
+We did not test effort selection on a signed-in Premium account.
 
 With `grok-4.7`, a synthetic summary test passed with native tools disabled. The session title worker also generated
 a valid title for a made-up Conversation. In a separate test, the Koed driver

@@ -694,6 +694,49 @@ describe("desktop onboarding", () => {
     expect(text()).toContain("Everyone’s connected.");
   });
 
+  it.each([
+    {
+      levels: ["medium"],
+      initial: "Medium (fixed)",
+      picked: null,
+      saved: "none"
+    },
+    {
+      levels: ["low", "medium", "high", "xhigh"],
+      initial: "Default",
+      picked: "Extra high",
+      saved: "xhigh"
+    }
+  ])(
+    "uses the Grok account levels $levels in the Memory Model selector",
+    async ({ levels, initial, picked, saved }) => {
+      const memoryApi = memoryModelFixture(
+        () => ["grok-build"],
+        undefined,
+        levels
+      );
+      const save = vi.spyOn(memoryApi, "setMemoryModel");
+      const { click, select } = await render({
+        draft: { version: 2, step: "memory-model", selected: ["grok-build"] },
+        memoryApi
+      });
+      const reasoning = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reasoning"]'
+      )!;
+      expect(reasoning.textContent).toBe(initial);
+      expect(reasoning.disabled).toBe(!picked);
+      if (picked) await select("Reasoning", picked);
+      await click("Save and continue");
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "grok-build",
+          model: "grok-4.7",
+          reasoning_effort: saved
+        })
+      );
+    }
+  );
+
   it("offers the connected Grok Build CLI and saves its native Memory Model", async () => {
     const memoryApi = memoryModelFixture(() => ["codex", "grok-build"]);
     const save = vi.spyOn(memoryApi, "setMemoryModel");

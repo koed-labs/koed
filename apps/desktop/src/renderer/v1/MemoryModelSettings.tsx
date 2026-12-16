@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
   antigravityModelLabel,
+  fixedGrokEffort,
   reasoningLabel,
   type useMemoryModel
 } from "./use-memory-model.js";
@@ -48,12 +49,20 @@ function describeAssignment(read: ReadModel, assignment: Draft) {
     provider;
   const reported = snapshotFor(read, id)?.models.find((m) => m.id === model);
   const label = reported ? modelLabel(reported) : model;
+  const fixed =
+    provider === "grok-build" && effort === "none"
+      ? fixedGrokEffort(reported)
+      : undefined;
   const display =
     provider === "antigravity"
       ? antigravityModelLabel(model, label)
       : {
           label,
-          reasoning: effort === "none" ? undefined : reasoningLabel(effort)
+          reasoning: fixed
+            ? reasoningLabel(fixed)
+            : effort === "none"
+              ? undefined
+              : reasoningLabel(effort)
         };
   return [
     client,
@@ -223,6 +232,7 @@ export function MemoryModelSettings({
                     picker.saving ||
                     profileOpen ||
                     !writable ||
+                    (field.label === "Reasoning" && picker.reasoningFixed) ||
                     !field.options.length
                   }
                 />

@@ -303,7 +303,10 @@ For example, only the Antigravity CLI can run Memory Model tasks for Antigravity
 A driver connects Koed to a client. If the client performs these tasks, see the [list of Memory Model drivers](../packages/shared/src/ai-client-contract.ts)
 and the [local runner](../packages/mcp-server/src/ai-client-runner.ts).
 
-Show only models and reasoning levels that the client reports.
+Show only models and reasoning levels that the client reports. Check the
+options per account and model. Test a fixed level, a choice of several levels
+and a missing list. If an account loses access to a saved level, verify that
+the runner stops before sending evidence.
 Test how the [shared Memory Model page](../apps/desktop/src/renderer/v1/MemoryModelSettings.tsx)
 saves the selection from both AI models and Summaries.
 If the model needs a private profile, exclude that profile from Capture and Historical Import.

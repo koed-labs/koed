@@ -50,7 +50,8 @@ const fixtureModels = {
 
 export function memoryModelFixture(
   connected: () => readonly ClientId[],
-  requiresPrivateProfile: () => boolean | "signed_out" = () => false
+  requiresPrivateProfile: () => boolean | "signed_out" = () => false,
+  grokEfforts: string[] = []
 ) {
   let settings: LocalAiClientReadModel["settings"] = [];
   const defaults = Object.fromEntries(
@@ -110,9 +111,11 @@ export function memoryModelFixture(
               id: i.driverId === "pi" ? fullId : model.model,
               fullId,
               reasoningEfforts:
-                i.driverId === "antigravity" || i.driverId === "grok-build"
-                  ? ["none"]
-                  : ["low", "medium", "high"]
+                i.driverId === "grok-build"
+                  ? ["none", ...grokEfforts]
+                  : i.driverId === "antigravity"
+                    ? ["none"]
+                    : ["low", "medium", "high"]
             };
           })
         };
