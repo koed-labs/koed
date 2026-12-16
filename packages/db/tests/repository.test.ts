@@ -30522,6 +30522,41 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
+  it("accepts historical tool call IDs larger than a PostgreSQL index entry", async () => {
+    const user = await repo.createUser({
+      email: `long-call-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    // Use incompressible IDs so TOAST cannot hide an oversized index key.
+    const id = randomBytes(3200).toString("hex");
+    const [item] = await repo.createConversationItems(actor, {
+      items: [
+        {
+          sessionId: session.id,
+          sourceKind: "codex",
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import",
+          externalTurnId: randomUUID(),
+          sourceRecordType: "response_item",
+          sourceEventType: "function_call",
+          rawJson: { type: "response_item" },
+          sourceHash: randomUUID(),
+          idempotencyKey: randomUUID(),
+          metadata: { toolName: "example", toolCall: { kind: "call", id } }
+        }
+      ]
+    });
+    const result = await pool.query<{ call_id: string }>(
+      "select metadata #>> '{toolCall,id}' as call_id from conversation_items where id = $1",
+      [item!.id]
+    );
+    expect(result.rows).toEqual([{ call_id: id }]);
+  });
+
   it("keeps delayed tool output names linked to the original call id", async () => {
     const alice = await repo.createUser({
       email: `alice-projection-delayed-tool-${randomUUID()}@example.com`
@@ -31384,7 +31419,12 @@ describeDb("memory repository visibility", () => {
     expect(await totals()).toEqual([]);
   });
 
-  it.each(["admission tie", "invalidated session", "parked turn"])(
+  it.each([
+    "admission tie",
+    "invalidated session",
+    "parked turn",
+    "sessionless"
+  ])(
     "keeps historical session prefix selection in order: %s",
     async (scenario) => {
       const user = await repo.createUser({
@@ -31432,9 +31472,16 @@ describeDb("memory repository visibility", () => {
       const project = () =>
         repo.projectPendingConversationItems(actor, {
           workClass: "historical_import_backfill",
+          maxBytes: scenario === "parked turn" ? 1 : undefined,
           limit
         });
-      if (scenario === "invalidated session") {
+      if (scenario === "sessionless") {
+        // The earlier sessionless item must take precedence over the prefix.
+        await pool.query(
+          "update conversation_items set session_id = null where id = $1",
+          [first.itemId]
+        );
+      } else if (scenario === "invalidated session") {
         await pool.query(
           "update sessions set invalidated_at = now() where id = $1",
           [first.sessionId]
@@ -31451,7 +31498,9 @@ describeDb("memory repository visibility", () => {
         [user.id]
       );
       expect(projected.rows.map((row) => row.id)).toEqual(
-        [next.itemId, last.itemId].slice(0, limit)
+        scenario === "sessionless"
+          ? [first.itemId]
+          : [next.itemId, last.itemId].slice(0, limit)
       );
     }
   );
