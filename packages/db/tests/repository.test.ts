@@ -32647,6 +32647,77 @@ describeDb("memory repository visibility", () => {
       { timeout: 3000 }
     );
 
+  it("honors the historical deadline when the first actionable turn is locked", async () => {
+    const actor = {
+      userId: (
+        await repo.createUser({
+          email: `parked-${randomUUID()}@example.com`
+        })
+      ).id
+    };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex-cli"
+    });
+    await repo.createConversationItems(actor, {
+      items: ["agent_message", "agent_message", "user_message"].map(
+        (type, index) => ({
+          sessionId: session.id,
+          sourceKind: "codex",
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import" as const,
+          externalTurnId: `turn-${index}`,
+          sourceRecordType: "event_msg",
+          sourceEventType: type,
+          sourceSequence: index,
+          eventTime: new Date(Date.now() - 60000 + index).toISOString(),
+          rawJson: {
+            type: "event_msg",
+            payload: { type, message: `turn ${index}` }
+          },
+          rawText: `turn ${index}`,
+          sourceHash: randomUUID(),
+          idempotencyKey: randomUUID(),
+          metadata: { transcriptType: type }
+        })
+      )
+    });
+    await pool.query(
+      "update conversation_items set agent_seal_waiting_at=now() where session_id=$1 and source_sequence < 2",
+      [session.id]
+    );
+    const blocker = await pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query(
+        "select id from conversation_items where session_id=$1 and source_sequence=2 for update",
+        [session.id]
+      );
+      const start = Date.now();
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValueOnce(start)
+        .mockReturnValue(start + 101);
+      try {
+        const pass = await repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          maxRuntimeMs: 100
+        });
+        expect(pass.rawItemsWaitingForAgentSeal).toBe(1);
+      } finally {
+        clock.mockRestore();
+      }
+      const parked = await pool.query(
+        "select id from conversation_items where session_id=$1 and agent_seal_waiting_at is not null",
+        [session.id]
+      );
+      expect(parked.rowCount).toBe(2);
+    } finally {
+      await blocker.query("rollback");
+      blocker.release();
+    }
+  });
+
   it.each(["session", "source"] as const)(
     "commits earlier historical work without waiting for a later %s lock",
     async (resource) => {

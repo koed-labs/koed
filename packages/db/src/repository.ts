@@ -5748,15 +5748,6 @@ const buildMemorySourceRepository = (
         };
 
         const waitingForAgentSealSourceIds = new Set<string>();
-        let activeSelectionUnitId: string | null = null;
-        // Keep chronological order so we can check parked turns for seals,
-        // but give the first actionable historical unit a chance to run.
-        let firstActionableUnitId =
-          deadlineAt && workClass === "historical_import_backfill"
-            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
-                ?.selectionUnitId
-            : undefined;
-
         // A bounded pass must not wait for a busy later unit. Preserve
         // chronological order and never project a partial selection unit.
         const skipLocked = historicalBatch && deadlineAt ? " skip locked" : "";
@@ -5840,6 +5831,16 @@ const buildMemorySourceRepository = (
             [actor.userId, counterSessions]
           );
         }
+        let activeSelectionUnitId: string | null = null;
+        // Keep chronological order so we can check parked turns for seals,
+        // but give the first actionable historical unit a chance to run.
+        let firstActionableUnitId =
+          deadlineAt && workClass === "historical_import_backfill"
+            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
+                ?.selectionUnitId
+            : undefined;
+
+        const visitedSourceIds: string[] = [];
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
@@ -5850,6 +5851,7 @@ const buildMemorySourceRepository = (
           ) {
             break;
           }
+          if (skipLocked) visitedSourceIds.push(candidate.row.id);
           activeSelectionUnitId = candidate.selectionUnitId;
           if (activeSelectionUnitId === firstActionableUnitId)
             firstActionableUnitId = undefined;
@@ -6670,7 +6672,7 @@ const buildMemorySourceRepository = (
               uniqueOrderedStrings([
                 // Do not clear seal marks or wait on rows in deferred units.
                 ...(skipLocked
-                  ? candidates.map(({ row }) => row.id)
+                  ? visitedSourceIds
                   : rows.rows.map((row) => row.id)),
                 ...waitingSourceIds
               ])
