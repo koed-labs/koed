@@ -31,6 +31,7 @@ import {
   createEncryptedPayloadRepository,
   createCapturedSessionRepository,
   createDbPool,
+  correctApprovalActivity,
   createMemorySourceRepository,
   createPrivacyClassificationRepository,
   createPersonalDeviceSyncRepository,
@@ -32455,6 +32456,153 @@ describeDb("memory repository visibility", () => {
       ).toBe(2);
     }
   );
+
+  it("lets Approval Activity correction finish alongside a multi-session historical pass", async () => {
+    const { actor, session } = await historicalMessages();
+    const second = await historicalMessages(actor);
+    await pool.query(
+      `update conversation_items
+         set import_observed_at = case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end,
+             metadata = case when session_id=$2 then metadata || '{"providerApprovalKind":"approval_request"}'::jsonb else metadata end
+       where owner_user_id=$3`,
+      [session.id, second.session.id, actor.userId]
+    );
+    const blocker = await pool.connect();
+    const waitForWaiter = async (pid: number) =>
+      vi.waitFor(
+        async () => {
+          const waiting = await pool.query<{ pid: number }>(
+            "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+            [pid]
+          );
+          expect(waiting.rowCount).toBeGreaterThan(0);
+          return waiting.rows[0]!.pid;
+        },
+        { timeout: 3000 }
+      );
+    const tasks: Promise<unknown>[] = [];
+    try {
+      await blocker.query("begin");
+      // Pause Projection at the first source row after it has locked both counters.
+      const locked = await blocker.query<{ pid: number }>(
+        "select pg_backend_pid() as pid from conversation_items where session_id=$1 for update",
+        [session.id]
+      );
+      tasks.push(
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill"
+        })
+      );
+      const projecting = await waitForWaiter(locked.rows[0]!.pid);
+      tasks.push(
+        correctApprovalActivity(pool, { sessionId: second.session.id })
+      );
+      await waitForWaiter(projecting);
+    } finally {
+      await blocker.query("rollback");
+      blocker.release();
+      await Promise.allSettled(tasks);
+    }
+    await Promise.all(tasks);
+    const excluded = await pool.query(
+      "select id from conversation_items where session_id=$1 and memory_excluded_at is not null",
+      [second.session.id]
+    );
+    expect(excluded.rowCount).toBe(2);
+    expect(
+      (
+        await pool.query(
+          "select 1 from historical_projection_backlog where owner_user_id=$1",
+          [actor.userId]
+        )
+      ).rowCount
+    ).toBe(0);
+  });
+
+  const observeMessageInserts = (
+    client: pg.Client | pg.Pool,
+    onInsert: (values: readonly unknown[]) => void
+  ) => {
+    // Keep both the promise and callback overloads of pg.query intact.
+    const target = client as { query: (...args: unknown[]) => unknown };
+    const original = target.query;
+    return vi.spyOn(target, "query").mockImplementation(function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      const [text, values]: unknown[] = args;
+      if (typeof text === "string" && /insert into messages/i.test(text)) {
+        onInsert(Array.isArray(values) ? values : []);
+      }
+      return original.apply(this, args);
+    });
+  };
+
+  it("leaves healthy items pending when the driver disconnects during historical fallback", async () => {
+    const { actor, session } = await historicalMessages();
+    await pool.query(
+      "update conversation_items set projection_status='error' where session_id=$1 and source_sequence=1",
+      [session.id]
+    );
+    const query = observeMessageInserts(pool, () => {
+      throw new Error("Connection terminated unexpectedly");
+    });
+    try {
+      await expect(
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill"
+        })
+      ).rejects.toThrow("Connection terminated unexpectedly");
+    } finally {
+      query.mockRestore();
+    }
+    const { rows } = await pool.query(
+      "select projection_status from conversation_items where session_id=$1 and source_sequence=0",
+      [session.id]
+    );
+    expect(rows).toEqual([{ projection_status: "pending" }]);
+  });
+
+  it("advances past a slow historical failure on the next pass", async () => {
+    const { actor, session } = await historicalMessages();
+    const cleanup = await installRejectingTrigger({
+      table: "messages",
+      operation: "insert",
+      predicate: `new.session_id = '${session.id}' and new.content = 'accepted'`
+    });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    // Charge each attempt on the first message 60% of the pass budget.
+    const query = observeMessageInserts(pg.Client.prototype, (values) => {
+      if (values.includes("accepted")) now += 60;
+    });
+    const pass = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        maxRuntimeMs: 100
+      });
+    try {
+      expect((await pass()).rawItemsProjected).toBe(0);
+      const retry = await pass();
+      expect(retry.rawItemsProjected).toBe(1);
+      expect(retry.memoryEventIds).toHaveLength(1);
+      expect(
+        (
+          await pool.query(
+            "select projection_status from conversation_items where session_id=$1 order by source_sequence",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([
+        { projection_status: "error" },
+        { projection_status: "projected" }
+      ]);
+    } finally {
+      query.mockRestore();
+      clock.mockRestore();
+      await cleanup();
+    }
+  });
 
   it("locks historical counters in session order even when newer sessions sort first by ID", async () => {
     const { actor, session } = await historicalMessages();

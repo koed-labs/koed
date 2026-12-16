@@ -3729,6 +3729,13 @@ class RetryProjectionItems extends Error {}
 // A database interruption is not evidence that the source item is malformed.
 const throwIfProjectionInterrupted = (error: unknown): void => {
   while (error instanceof RetryProjectionItems) error = error.cause;
+  // node-postgres can report a socket close without a SQLSTATE.
+  if (
+    error instanceof Error &&
+    error.message === "Connection terminated unexpectedly"
+  ) {
+    throw error;
+  }
   if (!isRecord(error)) return;
   const code = stringField(error, "code");
   if (
@@ -4744,6 +4751,11 @@ const buildMemorySourceRepository = (
           let discard = false;
           try {
             await client.query("begin");
+            // Correction takes this lock exclusively, then updates raw rows
+            // before their counters. A page can take those locks in reverse.
+            await client.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended('approval-activity-remediation',0))"
+            );
             const repository = buildMemorySourceRepository(
               createSavepointPool(client, "historical_projection"),
               options,
@@ -4780,6 +4792,7 @@ const buildMemorySourceRepository = (
           ConversationProjectionRawRow & {
             selection_unit_id: string;
             selection_unit_seal_parked: boolean;
+            previously_failed: boolean;
           }
         >(
           `
@@ -5044,6 +5057,7 @@ const buildMemorySourceRepository = (
           ) as session_project_id,
           s.cwd as session_cwd,
           s.metadata as session_metadata,
+          ci.projection_status = 'error' as previously_failed,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
         from unit_items pi
@@ -5090,6 +5104,13 @@ const buildMemorySourceRepository = (
       let rows = await selectRows(usePrefix);
       if (usePrefix && rows.rows.length === 0) {
         rows = await selectRows(false);
+      }
+      // Do not spend the same deadline twice on a known failure every pass.
+      // Reselect through the isolated path before attempting any item writes.
+      if (historicalBatch && rows.rows.some((row) => row.previously_failed)) {
+        throw new RetryProjectionItems(
+          "Retry previously failed items individually"
+        );
       }
       const projectionCoordinatorClient = await pool.connect();
       const projectionSessionLockKeys = uniqueOrderedStrings(
