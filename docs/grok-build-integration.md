@@ -213,10 +213,16 @@ Conversations appeared in the query that supplies Recent Conversations.
 The Agents Window in 3.35.4 sent a [completed event without a transcript](raw-ingestion-projection.md#grok-build-observations).
 Koed saved no Memory for that turn.
 
-The history reader accepted all four CLI and ten Desktop transcripts from
-the disposable Plus test Projects. In a separate PostgreSQL test, each
-installation imported a synthetic Conversation, replayed it without
-duplicates and appended a live turn after history permission ended.
+We copied four CLI and ten Desktop editor transcripts from disposable
+Plus test Projects into isolated profiles. We stopped each import after
+its first Conversation and restarted the coordinator. The local API and
+PostgreSQL recorded 14 Conversations, 28 messages and 28 Memory Events.
+We simulated queue availability. This test ended at Projection.
+
+In a separate test, each installation imported a synthetic Conversation,
+replayed it without duplicates and appended a live turn after history
+permission ended. We have not tested older Cursor releases or Recall of
+imported history in a signed-in client.
 
 The [offline tests](adding-an-ai-client.md#run-the-offline-project-recall-test)
 use synthetic events, embeddings and answers. They also cover reuse of

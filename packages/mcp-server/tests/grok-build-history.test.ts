@@ -154,10 +154,20 @@ it.each(["cli", "desktop"] as const)(
         throw new Error("withdrawn");
       })
     ).rejects.toThrow("withdrawn");
-    writeFileSync(transcript, bytes);
+    rmSync(transcript);
     expect(await readGrokBuildHistory(grant, item, check)).toBeNull();
+    writeFileSync(transcript, bytes);
+    utimesSync(transcript, updated / 1000, updated / 1000);
+    let checks = 0;
+    expect(
+      await readGrokBuildHistory(grant, item, () => {
+        checks++;
+      })
+    ).toBeNull();
+    expect(checks).toBe(1);
     rmSync(transcript);
     symlinkSync(path.join(home, "other"), transcript);
+    expect(await readGrokBuildHistory(grant, item, check)).toBeNull();
     expect(await discoverGrokBuildHistory(grant, check)).toEqual([]);
   }
 );

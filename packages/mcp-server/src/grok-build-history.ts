@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -118,6 +118,19 @@ export interface GrokHistoryCandidate extends GrokBuildTranscript {
   created: number;
 }
 
+function historySnapshot(
+  file: string,
+  created: number,
+  updated: number,
+  stat: BigIntStats
+) {
+  return grokBuildDigest(
+    [file, created, updated, stat.dev, stat.ino, stat.size, stat.ctimeNs].join(
+      "\0"
+    )
+  );
+}
+
 async function unredirected(folder: string) {
   for (let current = folder; ; current = path.dirname(current)) {
     try {
@@ -199,17 +212,7 @@ export async function discoverGrokBuildHistory(
         stat.mtimeMs >= cutoff
       )
         continue;
-      const snapshot = grokBuildDigest(
-        [
-          file,
-          created,
-          updated,
-          stat.dev,
-          stat.ino,
-          stat.size,
-          stat.ctimeNs
-        ].join("\0")
-      );
+      const snapshot = historySnapshot(file, created, updated, stat);
       candidates.push({
         ...source,
         sourceSessionId,
@@ -239,20 +242,45 @@ export async function readGrokBuildHistory(
   const handle = await open(
     file,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  );
-  try {
-    const stat = await handle.stat();
+  ).catch((error: unknown) => {
     if (
-      !stat.isFile() ||
-      stat.nlink !== 1 ||
-      stat.size !== candidate.frontierOffset ||
-      stat.size > grokBuildTurnLimit
+      ["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes(
+        (error as NodeJS.ErrnoException).code ?? ""
+      )
     )
       return null;
-    const bytes = Buffer.alloc(stat.size);
+    throw error;
+  });
+  if (!handle) return null;
+  try {
+    const stat = await handle.stat({ bigint: true });
     if (
-      (await handle.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length
+      !stat.isFile() ||
+      stat.nlink !== 1n ||
+      stat.size <= 0n ||
+      stat.size > grokBuildTurnLimit ||
+      Number(stat.size) !== candidate.frontierOffset ||
+      historySnapshot(
+        file,
+        candidate.created,
+        Date.parse(candidate.latestActivityAt),
+        stat
+      ) !== candidate.snapshot
     )
+      return null;
+    check();
+    const bytes = Buffer.alloc(Number(stat.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset
+      );
+      if (!bytesRead) return null;
+      offset += bytesRead;
+    }
+    if ((await handle.stat({ bigint: true })).ctimeNs !== stat.ctimeNs)
       return null;
     const [after] = await discoverGrokBuildHistory(grant, check, [
       candidate.sourceSessionId
