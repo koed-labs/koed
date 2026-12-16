@@ -1443,26 +1443,14 @@ const projectionHardMaxTokens = (): number =>
 // budget. The count deliberately overestimates eligibility: the selector
 // below still applies every normal filter and verifies the prefix afterwards.
 const historicalSessionPrefixSql = `
-  pending_sessions as materialized (
-    select session_id, visibility, pending_rows
-    from historical_projection_backlog
-    where owner_user_id = $1
-    union all
-    select session_id, visibility, count(*) as pending_rows
-    from conversation_items
-    where owner_user_id = $1 and session_id is null
-      and projection_work_class = 'historical_import_backfill'
-      and projection_status in ('pending', 'error')
-      and memory_excluded_at is null and personal_deleted_at is null
-    group by session_id, visibility
-  ), session_prefix as (
+  session_prefix as (
     select pending.session_id,
       -- Keep every admission tie: event time ranks units within the tie.
       sum(pending.pending_rows) over (
         order by admission.first_at asc nulls last
         groups between unbounded preceding and 1 preceding
       ) as preceding_rows
-    from pending_sessions pending
+    from historical_projection_backlog pending
     left join lateral (
       select history.import_observed_at as first_at
       from conversation_items history
@@ -1474,15 +1462,33 @@ const historicalSessionPrefixSql = `
       order by history.import_observed_at
       limit 1
     ) admission on true
+    where pending.owner_user_id = $1
   ),`;
 
 const historicalSessionFilterSql = `
   -- A sessionless row can share a boundary with a session via its external
   -- id. In that case use the unrestricted selector instead.
-  and not exists (select 1 from pending_sessions where session_id is null)
+  and not exists (
+    select 1 from conversation_items
+    where owner_user_id = $1 and session_id is null
+      and projection_work_class = 'historical_import_backfill'
+      and projection_status in ('pending', 'error')
+      and memory_excluded_at is null and personal_deleted_at is null
+  )
   and ci.session_id = any(array(
     select session_id from session_prefix where coalesce(preceding_rows, 0) < $2
   ))`;
+
+// Reject an inconclusive prefix before returning any payloads. The oldest
+// parked unit can exceed the byte budget and will be read again on fallback.
+const historicalPrefixSufficientSql = `
+  and (
+    not exists (select 1 from session_prefix where preceding_rows >= $2)
+    or (
+      (select count(*) from unit_items) >= $2
+      and exists (select 1 from first_actionable_unit)
+    )
+  )`;
 
 // Source records that complete a turn and seal its pending agent output.
 const turnCompleteSignalSql = (alias: string): string => `
@@ -1636,6 +1642,8 @@ const loadLinkedToolNameForCallId = async (
       from conversation_items
       where session_id = $1
         and owner_user_id = $2
+        -- The bounded index key narrows candidates. Always match the full ID.
+        and md5(metadata #>> '{toolCall,id}') = md5($3::text)
         and metadata #>> '{toolCall,id}' = $3
         and metadata ->> 'toolName' is not null
       order by observed_at asc, source_sequence asc nulls last, id asc
@@ -4772,7 +4780,6 @@ const buildMemorySourceRepository = (
           ConversationProjectionRawRow & {
             selection_unit_id: string;
             selection_unit_seal_parked: boolean;
-            prefix_sufficient?: boolean;
           }
         >(
           `
@@ -5039,17 +5046,6 @@ const buildMemorySourceRepository = (
           s.metadata as session_metadata,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
-          ${
-            usePrefix
-              ? `, (
-            not exists (select 1 from session_prefix where preceding_rows >= $2)
-            or (
-              (select count(*) from unit_items) >= $2
-              and exists (select 1 from first_actionable_unit)
-            )
-          ) as prefix_sufficient`
-              : ""
-          }
         from unit_items pi
         join admitted_units au
           on au.boundary_session = pi.boundary_session
@@ -5061,8 +5057,8 @@ const buildMemorySourceRepository = (
           and au.projection_work_class = pi.projection_work_class
         join conversation_items ci on ci.id = pi.id
         left join sessions s on s.id = ci.session_id
-        where ci.transport_chunk_count = 1
-          or ci.transport_chunk_index = 0
+        where (ci.transport_chunk_count = 1 or ci.transport_chunk_index = 0)
+          ${usePrefix ? historicalPrefixSufficientSql : ""}
         order by
           au.unit_number asc,
           pi.is_turn_complete_signal asc,
@@ -5092,7 +5088,7 @@ const buildMemorySourceRepository = (
       const usePrefix =
         workClass === "historical_import_backfill" && !conversationItemIds;
       let rows = await selectRows(usePrefix);
-      if (usePrefix && !rows.rows[0]?.prefix_sufficient) {
+      if (usePrefix && rows.rows.length === 0) {
         rows = await selectRows(false);
       }
       const projectionCoordinatorClient = await pool.connect();
