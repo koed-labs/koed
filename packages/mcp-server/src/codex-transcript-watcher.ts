@@ -970,6 +970,9 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         await this.serviceFilesystemHints();
         await this.processPathOnce(transcriptPath, this.discoverySweepActive);
       }
+      // An interrupted discovery starts over. Publish the complete baseline
+      // atomically before offering history or letting live Capture proceed.
+      if (this.stopped) return;
       if (this.activatedAt === null) {
         if (discovery.cycleComplete) {
           this.activatedAt = activate(this.config, {
@@ -1785,7 +1788,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     const frontier = boundary ?? null;
     if (this.baselineFileFrontiers.get(fileKey) === frontier) return;
     this.baselineFileFrontiers.set(fileKey, frontier);
-    this.persistWatcherState();
   }
 
   private rememberDeferredFile(fileKey: string, boundary: number): void {
@@ -1807,7 +1809,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       frontier: boundary,
       tailDigest: frontierTailDigest(readablePath, boundary)
     });
-    this.persistWatcherState();
   }
 
   // A plain/compressed replacement has a new file key. Resume from the

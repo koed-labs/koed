@@ -1174,6 +1174,42 @@ describe("Codex Transcript Watcher source journal", () => {
     );
   });
 
+  it("rebuilds an interrupted discovery and resumes all files at the published boundary", async () => {
+    const root = temporaryDirectory();
+    const client = new FakeWatcherClient();
+    const files = Array.from({ length: 4 }, (_, i) => {
+      const file = transcriptPath(root, `rollout-${i}.jsonl`);
+      writeFileSync(file, line(sessionRecord(`resume-${i}`)));
+      return file;
+    });
+    const config = watcherConfig(root, { maxFilesPerScan: 2 });
+    const interrupted = trackedWatcher(client, config);
+    await interrupted.scanNow();
+    expect(interrupted.snapshot().state).toBe("starting");
+    await interrupted.stop();
+    for (const file of files) appendFileSync(file, line(userRecord("before")));
+    const restarted = trackedWatcher(client, config);
+    await restarted.scanNow();
+    expect(restarted.snapshot().state).toBe("starting");
+    for (let i = 0; i < 3 && restarted.snapshot().state === "starting"; i++)
+      await restarted.scanNow();
+    expect(restarted.snapshot().state).toBe("running");
+    await restarted.stop();
+    expect(client.itemBatches).toEqual([]);
+
+    for (const [i, file] of files.entries())
+      appendFileSync(file, line(userRecord(`after-${i}`, 2)));
+    const active = trackedWatcher(client, config);
+    await active.scanNow();
+    await active.scanNow();
+    expect(
+      client.itemBatches
+        .flat()
+        .map((item) => item.rawText)
+        .sort()
+    ).toEqual(files.map((_, i) => `after-${i}`));
+  });
+
   it("refreshes a stale directory snapshot after a Hook wake during a bounded live sweep", async () => {
     const root = temporaryDirectory();
     const client = new FakeWatcherClient();

@@ -243,8 +243,12 @@ requests one complete discovery sweep: bounded pages continue automatically
 until the sweep completes, and a signal received during a sweep coalesces into
 one refreshed sweep afterward. This prevents a newly created Conversation from
 being hidden by an older directory snapshot. During initial activation, the
-same bounded continuation records the complete baseline before live capture
-begins. The watcher does not poll after activation: a missed filesystem
+watcher builds the baseline in memory across bounded pages. It publishes one
+atomic checkpoint before offering Historical Import or starting live Capture.
+An interruption before publication repeats discovery on restart. After
+activation, changes to the baseline still persist immediately.
+
+The watcher does not poll after activation: a missed filesystem
 notification is recovered by the next Hook signal, source event, explicit
 verification, or process restart through the same idempotent source cursor.
 
