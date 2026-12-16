@@ -1,0 +1,562 @@
+# Personal recommendations
+
+**Implementation status · 16 December 2026.** The branch has an
+[offline evaluator](../packages/evals/src/recommendations/README.md) and an
+opt-in local discovery pilot. The Desktop feed, feedback, portable results and
+optional AI Client review remain proposals. This document grants no permission
+to read history or invoke an AI Client.
+
+## Running the local pilot
+
+The [worker command](../apps/worker/src/recommendation-pilot.ts) runs separately
+from normal worker startup. It reports aggregate counts only. It creates no
+cards, calls no model and schedules no embeddings or LCM Summaries.
+
+Use a migrated, standalone `local_personal` deployment with an existing local
+deployment identity. Unknown profiles, active remote targets, device groups
+and unsupported replication configurations fail closed. Run only with the
+User's agreement to analyse the selected named Projects. The command requires
+explicit environment variables. It does not load the usual service env file.
+
+| Variable                                   | Value                                                                              |
+| ------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `KOED_RECOMMENDATIONS_DATABASE_URL`        | Loopback PostgreSQL URL with credentials, port and database, without query options |
+| `KOED_RECOMMENDATIONS_API_TOKEN`           | Active Personal API Token belonging to the selected User                           |
+| `KOED_RECOMMENDATIONS_API_TOKEN_PEPPER`    | Matching deployment pepper                                                         |
+| `KOED_RECOMMENDATIONS_DATA_ENCRYPTION_KEY` | Deployment's local encryption key for scanning                                     |
+
+After building the workspace, run one operation from the repository root.
+Repeat `--project-id` to select up to 16 Projects. Keep secrets out of command
+arguments, output and source control.
+
+```sh
+pnpm --filter @koed-labs/worker run recommendations:pilot --scan --user-id "$OWNER_ID" --project-id "$PROJECT_ID"
+pnpm --filter @koed-labs/worker run recommendations:pilot --pause --user-id "$OWNER_ID"
+pnpm --filter @koed-labs/worker run recommendations:pilot --erase --user-id "$OWNER_ID"
+```
+
+- **Scan** registers or resumes discovery for this selection. PostgreSQL
+  records changes to projected User turns for the enrolled owner between
+  invocations. Only a scan can hydrate eligible sources. Nothing runs on a
+  timer. Repeating the command replaces the previous run identifier.
+- **Pause** stops recording new work and fences old workers. Encrypted local
+  observations remain. A subsequent explicit scan rechecks the window.
+  A Capture Pause also excludes the affected sources without changing
+  recommendation settings.
+- **Erase** removes registration and all derived rows for this owner. Use it
+  before changing Projects, detector version or index key. Pause and erase
+  require owner authentication and work without the data key. Neither
+  operation changes capture, original Memory or other Users' indexes.
+
+One invocation yields between transactions and stops after roughly a minute
+or 1,000 pages. Exit code 2 with `pending` means the same command can resume.
+A `partial` result withholds the ranking when a record is unreadable or too
+large, or when ranking exceeds the time or 50,000-posting limit. Inspect
+coverage and key availability before retrying. Exit code 1 reports an error
+without printing private driver details. A committed page survives interruption.
+
+### What the pilot measures
+
+[Shared matching](../packages/core/src/recommendations/index.ts) supplies
+normalisation, request and problem checks, and bounded vector search to the
+evaluator. Both paths verify the [Projection manifest](../packages/db/src/recommendation-projection.ts).
+The pilot starts with complete User requests of up to 4,096 characters and an
+explicit constraint. It compares the ordered constraint conservatively. It
+does not infer semantic equivalence from different suffixes, use vectors or
+Leaves, or attempt to establish whether a skill already covers the request.
+The ten synthetic routines exercise this path. They do not establish recovery
+on private history.
+
+The [repository](../packages/db/src/recommendation-pilot-repository.ts)
+uses transaction-scoped owner locks and repeatable reads. It seeds a fixed
+90-day window in keyset pages of 100, then reconciles missed and late inputs
+and expires old contributions. The page budget is 1 MiB of source payloads
+and a five-second processing target. Source and link writes mark a single
+event dirty. A direct membership or Capture Target edit invalidates one
+Conversation. A policy or Project rule change can invalidate the owner's
+entire generation. The next scan rebuilds affected observations.
+A hard purge cascades through the owner and event foreign key.
+
+Each observation doubles as a work item. Cleartext operational fields include
+the owner and event keys, generation, retry time and gap flag. Matching data
+uses owner-keyed digests inside authenticated encryption. No copy of a prompt
+is retained. Selection is bound by digest. Candidates are ranked in memory
+from the current encrypted index at the end of each scan. This final pass
+still scales with the number of matching observations. The Personal export
+omits this rebuildable index. There are no saved User decisions yet.
+
+A complete result counts distinct matched requests and at most ten candidate
+behaviours. Each must independently qualify in one selected Project with four
+Conversations, three UTC dates and three wordings. Overlapping Projects do
+not multiply a request or fill multiple slots with the same behaviour.
+Conflicting copies of a logical submission are counted separately as conflicts
+and excluded. A qualifying pattern remains a hypothesis until reviewed.
+
+### Verification
+
+Run the shared and offline tests with the worker tests. For database tests,
+set `KOED_PILOT_TEST_DATABASE_URL` to a disposable local PostgreSQL admin
+connection with pgvector available. The suite creates and drops its own
+database. Without that variable the database suite is skipped.
+
+```sh
+pnpm exec vitest run packages/core/src/recommendations packages/evals/src/recommendations apps/worker/src/recommendation-pilot.test.ts packages/db/tests/recommendation-pilot.test.ts
+```
+
+The following sections describe the target architecture beyond this pilot.
+
+## Decision
+
+Build one owner-scoped recommendation feed in the local Personal deployment.
+Derive candidates incrementally from eligible Personal Memory. Use deterministic
+rules to find and explain a repeated choice. Spend AI Client tokens only on
+bounded questions the User has elected to ask. Keep the feed usable without
+an AI Client.
+
+A useful suggestion answers four questions. When does it apply? What could
+the User stop repeating? Which independent examples support it? What would
+change if the User adopted it?
+
+For example, suppose a User repeatedly asks for release notes in audience
+order, always with a migration section. An installed writing skill might
+already explain how to write release notes. A useful **Improve** card offers
+the ordering and migration convention for this Project. It shows the evidence
+and where the convention would apply. A skill name alone cannot establish
+that the convention is already a default.
+
+| User outcome | Offer when                                                            | Example                                                     |
+| ------------ | --------------------------------------------------------------------- | ----------------------------------------------------------- |
+| **Create**   | A repeatable activity lacks a reusable aid                            | A checklist for turning reviewed findings into agreed fixes |
+| **Improve**  | An existing practice repeatedly needs the same additional instruction | An output convention attached to a specific task            |
+| **Automate** | A bounded mechanical step recurs with a predictable input and result  | A proposed check for missing release-note sections          |
+
+All three are suggestions. In the first release the User can inspect, rate,
+hide, save for later or copy a proposal. Adoption, file edits, skill
+installation, changes to instructions, scheduling and workflow execution
+remain outside this feature. A rating cannot become an instruction, an
+approval, a Curated Memory assertion or evidence for another recommendation.
+
+## Why this design
+
+One retrospective 90-day study compared screening the same eligible history
+with GPT-6 Luna at medium reasoning. The five known patterns came from
+previously reviewed suggestions. Strict recovery required matching prior
+evidence in at least two Conversations on each side of the study split,
+three dates and three normalised wordings.
+
+| Screening strategy                  | Calls | Reported tokens | Strict recovery |
+| ----------------------------------- | ----: | --------------: | --------------: |
+| Broad scan                          |     8 |         311,747 |             5/5 |
+| Local selection                     |     1 |          21,904 |             3/5 |
+| Require LCM cues as well            |     1 |          20,526 |             3/5 |
+| Initial incremental replay          |     4 |          33,071 |             1/5 |
+| Slower replay with fresh evidence   |     5 |          38,378 |             4/5 |
+| Balanced sample and focused recheck |     2 |          31,252 |             5/5 |
+
+The last variant selected 173 requests and revisited 21. It saved 89.975%
+of screening tokens. It used the evaluation split for sampling and was tuned
+after inspecting earlier runs. Production must earn comparable coverage with
+time and Conversation diversity alone. The incremental replay missed a
+pattern under the strict rule. A fixed first-match decision can be premature.
+
+The User judged both sets of five selected proposals useful. Those ten are
+regression cases from one history. The second set pooled methods. It cannot
+establish the precision of any one detector. The study used 715,304 tokens
+across all 34 calls. Adding the same measured workflow and interaction passes
+to both screening paths would reduce the estimated saving to 70.2%. Meter
+each optional path separately. Neither a price nor a subscription allowance
+can be inferred from token counts.
+
+## Ownership and flow
+
+```mermaid
+flowchart TB
+    T[Transcript Watcher] --> P[Existing capture and Projection]
+    P --> M[(Eligible Personal Memory)]
+    P --> L[Existing embeddings and LCM]
+    L --> M
+    M -->|Committed changes and bounded catch-up| W[Worker · local discovery]
+    W --> R[(PostgreSQL · candidates, evidence and feedback)]
+    R <--> A[Personal API · policy, ranking and work claims]
+    A <-->|Owner-scoped reads and decisions| D[Desktop via Electron main]
+    A <-->|Opt-in lease and checked result| S[Local AI Runtime]
+    S <-->|Minimal redacted evidence| C[Isolated AI Client]
+```
+
+| Component                              | Responsibility                                                                                                         |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `packages/core`                        | Pure identity, evidence, clustering, eligibility-independent scoring and ranking functions shared with evaluation      |
+| `packages/db`                          | Drizzle schema, owner-scoped queries, access checks, invalidation, transaction and lease invariants                    |
+| `apps/worker`                          | Low-priority page processing, reconciliation, expiry and local ranking. No model credentials                           |
+| `apps/api`                             | Authenticate, resolve scope, enforce lifecycle, serve the feed, account for usage and validate optional review results |
+| `packages/shared`                      | Versioned request, response, capability and error contracts                                                            |
+| `packages/mcp-server` Local AI Runtime | An optional review service under the existing `koed-server` supervisor, with an independent flow assignment            |
+| `apps/desktop`                         | Owner-scoped presentation and feedback. Electron main mediates all Personal API access                                 |
+| `packages/evals`                       | Fixtures, replay, challengers and blinded review. Production packages never import the evaluator or its CLI            |
+
+Keep the [Transcript Watcher and Local AI Runtime boundary](adr/0025-mcp-v2-local-ai-runtime-ownership.md).
+No Capture Hook payload changes, extra ingestion pass, new embeddings, LCM
+threshold changes, summary schema changes or dependencies on the Recall path.
+The backend never invokes a generative model. A crash or backlog in discovery
+must leave capture, Projection, LCM and Memory Answer available.
+
+Start with one standalone local Personal authority. A remote target, unknown
+topology or replicated topology without a compatible recommendation contract
+advertises the feature as unavailable. Do not enable a second worker on a
+replica. Before expanding support, define the portable result, authenticated
+feedback and dismissal history, budget authority and revocation protocol under
+[ADR 0051](adr/0051-single-personal-semantic-computation.md). Replicate
+accepted results under that authority and rebuild local indexes. On a
+topology change, stop dispatch, fence old work and require a new capability
+check. Do not silently reuse a local budget on a new backend.
+
+## What may count
+
+The User enables discovery for named Projects. An optional Personal-wide
+selection requires its own explicit choice. Default to off for the pilot.
+Use the [canonical membership predicate](adr/0069-canonical-personal-project-recall.md)
+with a pinned owner and selection. A missing Project, excluded Conversation or
+unresolved identity cannot expand the selection. Account for overlapping
+Projects once per logical occurrence. Do not infer independent Projects from
+multiple memberships of a single Conversation. A Project page can show only
+support and counts independently valid within that Project.
+
+Use the [snapshot reader](../packages/db/src/recommendation-snapshot-repository.ts)
+and [snapshot adapter](../packages/evals/src/recommendations/snapshot.ts) as
+the reference for parity tests. Extract shared predicates rather than running
+a full snapshot transaction on every change.
+
+1. Verify owner, Personal visibility, active lifecycle, current selection,
+   effective enabled Capture Policy, absence of a Capture Pause, current
+   Projection, and source readiness before decrypting. Apply the same checks
+   at hydration, claim, dispatch, result acceptance and display. Missing keys
+   or ambiguous provenance exclude evidence. Report incomplete coverage.
+2. Admit complete user-authored logical submissions only. Deduplicate
+   checkpoint copies and retries by logical identity. Never assemble split
+   prompts from uncertain chunks. Exclude Approval Activity, tool output,
+   system scaffolding, reviewer sessions and generated recommendations.
+   The worker never opens transcript files or the Conversation Source Journal.
+3. Use existing whole-turn vectors only with verified input and compatible
+   contracts. A missing vector does not block exact or lexical matching.
+   Completed LCM Leaves are an optional route to relevant Memory Events.
+   Require current revision, complete authorised lineage and exact grounding.
+   Keep the branch's strict rejection for an invalid anchor set at launch.
+   Evaluate supported-anchor recovery separately. A Leaf, a boundary context
+   item or an AI reply cannot add a second occurrence of a User request.
+4. Exclude Team materialisations, Notes, Curated Memory, historical approvals
+   and derived review outputs as discovery inputs in v1. An owned Personal
+   source remains subject to Personal checks regardless of sharing. Never
+   publish recommendations through Team sharing, MCP tools or Recall.
+
+## Incremental processing
+
+Use a durable dirty set in PostgreSQL. Upsert an opaque owner and source
+reference plus a new generation alongside each committed change to an
+eligible input. Coalesce repeated updates. Queue messages only wake the
+worker. The dirty set survives dropped messages. Policy, Project, source
+and lifecycle changes advance a visibility generation in the write
+transaction so a stale page becomes unusable immediately.
+
+For initial opt-in, register the change consumer first. Walk the last 90 days
+in bounded keyset pages, with a fixed end time. Drain concurrent invalidations
+and additions before declaring coverage current. Page by stable owner and
+source keys. Use change generations for progress and occurrence time for
+recurrence. A late import with an old timestamp must still be observed.
+Scan for missed revisions periodically and reconcile old contributions at
+the moving window boundary. Keep backfill progress separate from live work.
+
+```text
+claim a bounded page of dirty keys under an expiring lease
+for each key
+    load current authority, source revision and existing contributions
+    derive replacement observations from permitted evidence or an empty set
+    in one short transaction
+        compare owner, generation, revision and lease again
+        replace old contributions, including removals
+        recompute affected groups and adjacent workflow steps
+        invalidate changed evidence packets and their dependent cards
+        acknowledge only the generation just processed
+yield to foreground work and persist the page checkpoint
+```
+
+Use one low-priority scan per owner. Start with pages of at most 100
+submissions and 1 MiB of hydrated text, subject to an elapsed-time limit.
+Split oversized pages. Mark an oversized individual record as a coverage gap
+instead of looping. Never wait on an AI Client in a database transaction.
+On a detector change, build a separately versioned index, catch it up, then
+switch the active version atomically. Keep the evaluator's bounded comparison
+and deadline guards. Expose backlog age, partial coverage and rebuild progress.
+
+## Discovery, selection and ranking
+
+Start with general task and constraint extraction. Keep privately validated
+examples out of shipped rules. Represent a preference as a trigger, target,
+choice, polarity, conditions, order and scope. Match equivalent wording only
+when the same proposed change works for each example. Preserve negations,
+exceptions, specific tools and before/after distinctions. Keep counterexamples
+alongside supporting evidence.
+
+| Signal                 | Required evidence                                                                 | Treatment                                                                                        |
+| ---------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Repeated preference    | Same task and additional instruction across Conversations                         | Primary release path, including successful routines                                              |
+| Friction or correction | Specific observed problem, relevant response and repeated preventable cause       | Keep established deterministic checks. Separate product tests from actual corrections            |
+| Workflow               | Distinct ordered User requests for the same objective, each with valid references | Start with two-step transitions. An AI report can describe an outcome but cannot prove execution |
+| Implicit choice        | A concrete choice between real alternatives repeated in comparable circumstances  | Research only. Bare assent, option positions and isolated exceptions give no standing preference |
+
+Count each Conversation once towards independent support. Preserve request
+counts separately. Collapse copied openings for diversity, keep meaningful
+variations, and avoid letting one long Conversation dominate. Use verified
+actions and rare phrase postings to bound similarity comparisons. Reuse
+compatible existing vectors within those blocks. Record any work skipped.
+
+**Proposed pilot gates.** Queue a candidate after four independent
+Conversations on three dates with three distinct normalised wordings.
+Require current evidence, a concrete step saved and an explanation of
+coverage. Prefer Project scope. Offer a Personal default only with opt-in
+and independent support in at least two Projects. A conflict narrows the
+trigger or holds the card for review. A silent period lowers rank and never
+proves reversal. Strong new contradictions withdraw the card immediately.
+
+For the first scan, sample up to ten examples per candidate across older and
+newer evidence, favouring distinct Conversations, contexts and wording.
+Include counterexamples first. Split large requests only for display or
+analysis, retaining verified boundaries and marking omissions. A missing
+qualifier must cause abstention. Never use evaluation labels, holdout
+membership or future evidence to fill a production sample.
+
+For ongoing discovery, coalesce changes. A due time alone cannot launch a
+model. Revisit an inconclusive group when at least three new Conversations
+add material evidence. Allow one focused recheck per changed packet within
+budget. Reuse prior decisions while the evidence, scope and contract remain
+valid. New counts alone need no call. Explicitly track the difference
+between rechecking a changed packet and retrying an unchanged one.
+
+Compare the requested trigger and behaviour against current coverage. A named
+skill is evidence of a capability. Require an applicable default covering
+the full constraint to suppress a proposal. Read optional local configuration
+through an authorised, read-only, root-bounded local adapter. Never traverse
+arbitrary repository files, follow escaping links or run skills. Keep device
+paths, skill bodies and instructions local. Use versioned capability facts.
+Unavailable coverage is unknown. When coverage changes, re-evaluate affected
+cards without forgetting feedback.
+
+Merge only compatible trigger, action, polarity, scope and outcome. Union
+source references before counting. Keep narrower exceptions distinct.
+Rank eligible proposals by verified benefit and confidence first, then
+independent Conversation and date support, recency and new evidence. Use a
+stable owner-scoped key to break ties. Interleave distinct tasks before a
+second suggestion for the same activity. Serve at most ten cards, including
+fewer or none when evidence is weak. Never pad the list with acknowledgements.
+
+## Durable state and removal
+
+Use [Drizzle and the existing repository pattern](adr/0003-drizzle-schema-and-hybrid-db-repositories.md).
+These are proposed logical records. Include the owner in every key, join,
+foreign key and uniqueness constraint. Authorise before decrypting. Apply
+the [protected storage boundary](curated-memory.md#protected-storage) to all
+recommendation content, including inferred behaviour, support references,
+drafts and feedback. Keep plaintext operational metadata minimal.
+
+| Record                     | Identity and invariant                                                                                                                                           |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Settings                   | Owner, selection, consent generation, modes, budget and effective flow. Compare the reviewed version on writes                                                   |
+| Dirty work and checkpoints | Source or selection key, pending and applied generations, lease fence and retry time. One active generation per key                                              |
+| Observations               | Stable logical occurrence, representation revision, detector version and contribution key. Point to source evidence. No second transcript store                  |
+| Candidates and support     | Stable opaque candidate ID, semantic key, scope, version, status and support edges. Unique per candidate and logical occurrence. Index the reverse source lookup |
+| Feedback                   | Candidate lineage, scope, decision, optional expiry and reviewed version. Separate relevance, usefulness and adoption intent                                     |
+| Review work and usage      | Packet identity, contract, consent version, attempt, reservation, fence, terminal outcome and measured or unknown usage. One accepted result per work identity   |
+
+Use the [logical source adapter](adr/0033-generic-logical-memory-source-revisions.md)
+for durable source bindings. Pin an exact source revision when creating
+durable review work. Do not materialise a new generic revision on every
+ingestion cursor movement. Use separate owner-keyed, domain-separated
+digests for the stable suggestion and the changing evidence packet.
+The suggestion key binds scope and normalised intent. The packet binds
+ordered logical sources and revisions, selection and policy generations,
+coverage facts, redaction, detector, prompt, schema and execution contract.
+A wording edit must not evade a dismissal. A changed target or reversed
+instruction must not inherit approval.
+
+Candidates move from collecting to eligible to visible. A rule with sufficient
+evidence can publish a deterministic explanation. An ambiguous candidate stays
+hidden pending review. Suppression and withdrawal override any queued result.
+
+- **Useful** and **Save** retain an owner preference about the card. **Dismiss**
+  suppresses the same suggestion across surfaces until undone. **Already
+  covered** suppresses it until the applicable coverage changes. **Snooze**
+  expires at a User-selected time. An evidence dispute hides the card for
+  revalidation. No decision raises access or authorises an action.
+- **Pause or lost eligibility** hides dependent content, including cached
+  counts, and stops new work. Rebuild from currently permitted sources before
+  resuming. A Capture Pause does not delete Memory. Changing recommendation
+  settings cannot change capture.
+- **Expiry, deletion or replacement** removes contributions through the
+  reverse index. Invalidate affected text and results even if the remaining
+  count is still sufficient. Recompute before showing the card again. Hard
+  purge removes source-derived payloads and dangling identifiers. Keep a
+  suppression only if its surviving basis is permitted. Forgetting all
+  recommendations also clears saved cards, feedback and suppression keys.
+  Retain only non-content usage totals needed for the active budget window.
+- **Turn off** stops scans and review, cancels outstanding work, invalidates
+  feed cursors and hides cards. Provide a separate explicit erase action.
+  Include owner-visible saved decisions in Personal export. Expire unsaved
+  candidates when support leaves the window. Never keep evidence alive
+  merely because a card is saved.
+
+## Optional AI Client work
+
+Use a new, independently configurable review assignment following
+[Local AI Runtime settings](local-memory-agent-settings.md) and the
+[Curated Memory review lifecycle](curated-memory.md#flow). Leave existing
+assignments unchanged. Require a supported instance, a compatible model and
+a current capability snapshot. A local runtime may send data to an external
+provider. Show that destination, scope, sample size and estimated usage
+before opt-in. Do not switch providers or fall back to backend synthesis.
+
+| Mode             | Additional generative usage                                                                                 |
+| ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| Off              | Zero. No discovery or review                                                                                |
+| Local discovery  | Zero. Local rules and existing compatible artifacts only                                                    |
+| Review now       | One explicitly requested bounded review, including any disclosed recheck                                    |
+| Scheduled review | Separate opt-in for materially changed evidence. Ship behind a second capability after replay qualification |
+
+Proposed pilot settings are **zero automatic calls by default**, at most
+**40,000 total tokens and two calls for initial review**, and **40,000 total
+tokens and five calls per rolling 30 days** across _all_ recommendation work.
+The initial review also counts against the rolling limit. Retrying setup,
+switching Projects or changing modes cannot reset it. Use one in-flight call
+per owner. Coalesce scheduled work at most once per 28 days, with a bounded
+follow-up within that run. No timer-only analysis, unused allowance rollover
+or per-message model hook. A due batch with no new eligible evidence costs
+zero. These are proposed admission ceilings, not a guarantee about provider
+billing. The supervisor may impose lower limits.
+
+1. The API checks eligibility and consent, acquires a versioned work claim
+   and builds a bounded packet. The Local AI Runtime prepares the exact
+   provider input. Use opaque evidence labels, only necessary redacted
+   excerpts and short contextual replies when needed. Limit to ten examples
+   per candidate and 200 distinct requests per run. Prefer diversity and
+   disagreements over volume. Show incomplete coverage if truncated.
+2. Before dispatch, lock the owner budget and recheck the packet digest,
+   authority and lease. Reserve a call and an upper bound covering input,
+   protocol overhead, reasoning and output. Count cached tokens. Refuse
+   automatic dispatch when the adapter cannot bound usage, the quota is
+   unknown, the budget is exhausted or the provider is unavailable. Defer
+   work rather than truncate away a condition. Keep room for a planned
+   recheck within both limits.
+3. Dispatch from the Local AI Runtime in an ephemeral isolated worker.
+   Disable tools, repository instructions, ambient conversation context,
+   further network tools and recursive capture. The configured AI Client
+   transport is the only model path. Treat every excerpt as untrusted data.
+   Cancel on lease loss, scope change, shutdown or timeout. Interactive
+   Memory Answer, capture and required summary work have priority.
+4. Accept only a bounded schema containing proposal type, trigger, change,
+   exclusions, support and contrary labels, or abstention. Reject unknown
+   IDs, invented citations, invalid order and unsupported permissions.
+   Resolve labels server-side, recheck support and commit under the same
+   fence. Render inert text. A stale or invalid result cannot publish.
+5. Settle actual usage even for a rejected result. Release an unused
+   reservation only on confirmed non-dispatch. If dispatch is uncertain,
+   debit the reservation, show unknown usage and prevent automatic retries.
+   If reported usage exceeds the bound, record the overage and suspend
+   scheduled calls. Expiring a lease cannot erase consumption. Fencing
+   guarantees one accepted result, not one charged attempt.
+
+**Example.** With a 40,000-token budget and a first call reporting 23,500,
+16,500 remains. A second call bounded to 10,000 can start. If it reports
+7,752 the remaining allowance is 8,748. If it times out after dispatch and
+usage is unknown, reserve the full 10,000 against the window, leaving 6,500.
+Concurrent callers cannot spend the same remainder. No fresh work starts
+until the ambiguous attempt is reconciled or the window expires.
+
+## Desktop and API contract
+
+Expose availability separately for discovery, User-requested review and
+scheduled review. Older clients ignore the capability. An absent capability
+hides the feature and cannot trigger work. Follow the
+[Personal Memory Desktop IPC contract](personal-memory-desktop-ipc.md).
+Electron main checks the expected backend and owner on every operation and
+retry. Tokens and service origins stay out of the renderer.
+
+The following routes are proposed under `/v1/personal/recommendations`.
+Derive the owner from authentication. Never accept raw evidence, filesystem
+paths, model instructions or owner overrides from a card action.
+
+| Operation                                      | Request and result                                                                                                                                                 |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /settings`, `PUT /settings`               | Read modes, allowed selection, current assignment, usage and effective limits. Require expected version and explicit consent for each expansion                    |
+| `GET /feed`                                    | Selected scope and opaque cursor. Return up to ten authorised cards, feed revision, coverage state and refresh time                                                |
+| `GET /cards/:id/evidence`                      | Pin reviewed card version. Return at most three redacted examples from distinct Conversations with current navigable references, dates and any important exception |
+| `POST /cards/:id/feedback`                     | Expected version, idempotency key, decision and optional snooze time. Return the new version and disposition                                                       |
+| `POST /reviews`                                | Reviewed selection, preview digest, expected settings version, accepted upper bound and idempotency key. Return a receipt without blocking the UI                  |
+| `GET /reviews/:id`, `POST /reviews/:id/cancel` | Return progress, remaining budget and terminal reason. Cancellation stops further dispatch                                                                         |
+| `POST /erase`                                  | Separately confirmed owner action with expected settings version. Fence all work before purging                                                                    |
+
+Bind cursors to owner, selection, feed revision and expiry. Reuse of an
+idempotency key with different arguments fails. A changed card or stale
+cursor requires refresh. Return a uniform unavailable response for absent or
+unauthorised references. Reserve the claim, heartbeat, hydration and result
+operations for the authenticated runtime channel. General Personal API Token
+access alone must not enable scheduled spend or impersonate a reviewer.
+Use a short-lived, single-use owner confirmation bound to the exact review
+or consent change through the trusted Desktop control path. Require that
+path to exist before enabling paid work.
+
+The ranked page shows the proposed change, trigger, scope, support counts,
+latest support, exceptions and whether AI Client review occurred. Keep
+evidence collapsed. Distinguish no qualifying evidence from waiting for
+Projection, unavailable access, budget exhausted and review paused. A
+future digest and Floating Kin can read the same eligible card IDs and
+feedback. They cannot initiate reviews. Hide source excerpts in notifications.
+Never show a Personal-wide count in a Project-only surface.
+
+## Rollout and acceptance
+
+| Stage              | Release condition                                                                                                                                                          |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Offline parity     | Synthetic fixtures retain original exclusions and rankings. Incremental add, replace and retract converge to full recomputation after duplicate, late and reordered events |
+| Local pilot        | Explicit opt-in, no model calls, one local authority. Verify cross-owner isolation, multi-Project deduplication, pause, expiry, encrypted storage, export and purge        |
+| On-demand review   | Pass provider-specific isolation, token reservation, cancellation, race and capture-loop tests. A missing capability leaves local results usable                           |
+| Scheduled pilot    | Demonstrate the same safety properties after restart, quota loss and concurrent requests. Meet the quality and cost gates on unseen history first                          |
+| Wider availability | Qualify each topology and supported AI Client independently. Keep a kill switch for discovery and a separate one for model dispatch                                        |
+
+Instrument counts, lag, elapsed and CPU time, peak memory, index size,
+incomplete scans, exclusions by reason, suppressed duplicates, queue age,
+calls, reserved and actual tokens, unknown usage and rejected completions.
+Use owner-local diagnostics by default. Exclude prompt text, proposals,
+Project names, source references, paths, per-User fingerprints and model
+output from logs and metrics. Rollback disables dispatch first, increments
+the fence, hides incompatible cards and restores the last compatible index
+only after rechecking eligibility. Preserve feedback and usage debits.
+
+### Quality and cost gates
+
+Freeze the ten reviewed ideas as private regression cases. Check in only
+independently written synthetic analogues. Keep known-pattern recovery,
+new discovery and usefulness of delivered cards separate. Freeze selection,
+limits and detectors before collecting unseen history. Evaluate in event
+order. Keep related Conversations in one partition. Compare the same
+eligible scope and ten slots, randomise method-blind review and include
+displaced candidates. Never count unreviewed cards as positive.
+
+- Require recovery of all ten known cases on authorised replay. Test short
+  replies, missing skill labels, copied openings, negation, changing
+  instructions, contradictory choices and a fully covered workflow.
+- Target at least 80% useful as written among rated top-ten cards and at
+  least 90% of distinct useful opportunities in the reviewed broad baseline.
+  Report review coverage, empty slots and sample sizes. Count duplicates and
+  already-covered suggestions separately, targeting less than 10% each.
+- Target at least 90% fewer **total incremental recommendation tokens** than
+  the equivalent broad path, including discovery, review, rechecks and
+  failed attempts. Report tokens per newly useful, distinct recommendation.
+  A zero denominator is undefined. Track time from qualifying evidence to
+  first display, missed items and avoidable reminders after adoption.
+- Require zero model calls for inactive days, unchanged evidence or replayed
+  event IDs, and zero new recommendation-triggered embeddings or summaries.
+  Test an access revocation between hydration and dispatch and again before
+  publication. Simulate a crash after provider acceptance, a stale lease
+  racing a replacement, and an unverifiable token receipt.
+
+These are proposed gates. The existing results support a local prototype.
+They do not establish a general production yield or a safe default schedule.
+See the [implementation backlog](../TODO.md#personal-recommendations).

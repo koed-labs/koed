@@ -14,6 +14,9 @@
     "moduleResolution": "NodeNext",
     "paths": {
       "@koed-labs/api": ["./apps/api/src/server/index.ts"],
+      "@koed-labs/core/recommendations": [
+        "./packages/core/src/recommendations/index.ts"
+      ],
       "@koed-labs/core": ["./packages/core/src/index.ts"],
       "@koed-labs/db": ["./packages/db/src/index.ts"],
       "@koed-labs/server": ["./packages/koed-server/src/index.ts"],

@@ -90,6 +90,26 @@ The [installation guide](docs/optional-privacy-installation.md) defines compatib
 - [ ] Add unobtrusive date separators for Conversations spanning multiple days.
       Preserve stable virtualized row keys and pagination anchors.
 
+## Personal recommendations
+
+The [local pilot](docs/recommendations.md#running-the-local-pilot) is opt-in.
+Each later stage depends on the preceding gates.
+
+- [x] Extract pure matching and evidence checks shared with the offline
+      evaluator. Add synthetic regressions and compare bounded incremental
+      updates with full recomputation, including retractions and late imports.
+- [x] Implement owner-scoped discovery and invalidation in the local Personal
+      deployment. Test lifecycle, overlapping Projects, protected storage,
+      export, purge and recovery before exposing any cards.
+- [ ] Add the Desktop feed, evidence view and reversible feedback through
+      typed Personal IPC. Verify zero model calls and no automatic application.
+- [ ] Qualify optional review through the Local AI Runtime with explicit
+      owner confirmation, isolated provider adapters, durable usage accounting
+      and stale-result rejection. Keep scheduling disabled.
+- [ ] Run blinded comparisons on unseen history before considering scheduled
+      review. Require a separate authority and portability design before
+      enabling replicated or hosted deployments.
+
 ## Floating Kin
 
 - [ ] Support first-time Memory Answer assignment for a Codex profile signed in

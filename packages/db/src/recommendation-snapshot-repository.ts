@@ -18,6 +18,20 @@ import { createSettingsRepository } from "./settings-repository.js";
 import { authorizePersonalApiTokenReadOnly } from "./user-api-token-repository.js";
 import { isRecord } from "./value-helpers.js";
 
+// Shared SQL aliases and parameters for the snapshot and incremental page.
+// $1 owner, $3/$4 half-open window, $5 current Projection algorithm.
+export const recommendationEventGuard = `(me.invalidated_at is null and me.personal_deleted_at is null
+               and me.event_type='captured'
+               and (me.include_in_embedding or me.include_in_lcm)
+               and coalesce(me.projection_algorithm_version=$5, false)
+               and coalesce(me.projection_policy_revision=(select revision from projection_policy_state where id=1), false)
+               and pds_session_recall_ready(me.session_id)
+               and ${semanticMemoryEventEligibleSql("me")})`;
+export const recommendationLinkGuard = `coalesce(link.source_role='derived_from' and ci.owner_user_id=$1 and ci.visibility='personal' and ci.session_id=me.session_id
+                  and ci.personal_deleted_at is null and ci.memory_excluded_at is null
+                  and ci.event_time >= $3::timestamptz and ci.event_time < $4::timestamptz
+                  and not ${approvalConversationItemSql("ci")}, false)`;
+
 export interface RecommendationStorageContract {
   model: string;
   dimensions: number;
@@ -352,13 +366,7 @@ export async function readRecommendationStorageSnapshot(
               e.include_in_embedding, e.include_in_lcm, e.eligible
          from (
            select me.*, coalesce(me.source_event_time, me.captured_at) as occurred_at,
-             (me.invalidated_at is null and me.personal_deleted_at is null
-               and me.event_type='captured'
-               and (me.include_in_embedding or me.include_in_lcm)
-               and coalesce(me.projection_algorithm_version=$5, false)
-               and coalesce(me.projection_policy_revision=(select revision from projection_policy_state where id=1), false)
-               and pds_session_recall_ready(me.session_id)
-               and ${semanticMemoryEventEligibleSql("me")}) as eligible
+             ${recommendationEventGuard} as eligible
            from memory_events me
            where me.owner_user_id=$1 and me.visibility='personal' and me.session_id=any($2::uuid[])
              and coalesce(me.source_event_time, me.captured_at) >= $3::timestamptz
@@ -390,10 +398,7 @@ export async function readRecommendationStorageSnapshot(
          join conversation_items ci on ci.id=link.conversation_item_id
          join memory_events me on me.id=link.memory_event_id
          cross join lateral (
-           select coalesce(link.source_role='derived_from' and ci.owner_user_id=$1 and ci.visibility='personal' and ci.session_id=me.session_id
-                  and ci.personal_deleted_at is null and ci.memory_excluded_at is null
-                  and ci.event_time >= $3::timestamptz and ci.event_time < $4::timestamptz
-                  and not ${approvalConversationItemSql("ci")}, false) as eligible
+           select ${recommendationLinkGuard} as eligible
          ) guard
          where link.memory_event_id=any($2::uuid[])
            and link.source_role is distinct from 'supporting_context'

@@ -67,6 +67,10 @@ export default defineConfig({
         replacement: `${root}packages/shared/src/ai-client-contract.ts`
       },
       {
+        find: "@koed-labs/core/recommendations",
+        replacement: `${root}packages/core/src/recommendations/index.ts`
+      },
+      {
         find: "@koed-labs/core",
         replacement: `${root}packages/core/src/index.ts`
       },

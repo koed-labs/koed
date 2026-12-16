@@ -509,3 +509,6 @@ export {
   embeddingTextHash,
   lcmSummaryEmbeddingSourceHash
 } from "./embedding-provenance.js";
+
+export { verifyRecommendationProjection } from "./recommendation-projection.js";
+export * from "./recommendation-pilot-repository.js";

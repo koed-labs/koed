@@ -1,0 +1,423 @@
+import { randomUUID, randomBytes } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createEnvelopeEncryptionProviderFromEnvironment } from "@koed-labs/shared";
+import { createDbPool, type DbPool } from "../src/connection.js";
+import { createMemorySourceRepository } from "../src/repository.js";
+import { runDbMigrations } from "../src/migrate.js";
+import {
+  advanceRecommendationPilot,
+  beginRecommendationPilot,
+  pauseRecommendationPilot,
+  eraseRecommendationPilot
+} from "../src/recommendation-pilot-repository.js";
+import {
+  CURRENT_CONVERSATION_PROJECTION_VERSION,
+  conversationSemanticProjectionSourceHash
+} from "../src/conversation-semantic-projection.js";
+import { upsertEncryptedFieldPayloadWithClient } from "../src/encrypted-payload-repository.js";
+
+// Standalone topology is part of the test. Never change an existing deployment.
+const adminUrl = process.env.KOED_PILOT_TEST_DATABASE_URL;
+describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
+  const name = "pilot_" + randomBytes(10).toString("hex");
+  let admin: DbPool, pool: DbPool;
+  const owner = randomUUID(),
+    other = randomUUID(),
+    projects = [randomUUID(), randomUUID()];
+  const provider = createEnvelopeEncryptionProviderFromEnvironment({
+    environment: { API_DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") }
+  })!;
+  const scan = {
+    ownerUserId: owner,
+    tokenHash: randomUUID(),
+    projectIds: projects,
+    indexKey: randomBytes(32),
+    provider
+  };
+  const query = (sql: string, values: unknown[] = []) =>
+    pool.query(sql, values);
+  beforeAll(async () => {
+    admin = createDbPool({ connectionString: adminUrl });
+    await admin.query("create database " + name);
+    const url = new URL(adminUrl!);
+    url.pathname = "/" + name;
+    pool = createDbPool({ connectionString: url.toString() });
+    await runDbMigrations(pool);
+    for (const user of [owner, other])
+      await query("insert into users(id,email) values($1,$2)", [
+        user,
+        user + "@example.test"
+      ]);
+    await query(
+      "insert into api_tokens(owner_user_id,name,token_hash,token_prefix) values($1,'pilot',$2,'test')",
+      [owner, scan.tokenHash]
+    );
+    for (const id of projects)
+      await query(
+        "insert into personal_named_projects(owner_user_id,project_id,name,head_revision_id) values($1,$2,'sample',gen_random_uuid())",
+        [owner, id]
+      );
+  }, 60000);
+  afterAll(async () => {
+    await pool?.end();
+    if (pool) await admin.query("drop database " + name);
+    await admin?.end();
+  });
+  async function add(text: string, days: number, encrypted = false) {
+    const session = randomUUID(),
+      logical = randomUUID(),
+      id = randomUUID(),
+      sourceId = randomUUID(),
+      identity = randomUUID(),
+      hash = randomUUID();
+    const time = new Date(Date.now() - days * 86400000);
+    await query(
+      "insert into sessions(id,logical_session_id,owner_user_id,source_runtime,capture_method) values($1,$2,$3,'codex','transcript')",
+      [session, logical, owner]
+    );
+    for (const project of projects)
+      await query(
+        "insert into personal_project_inclusions(owner_user_id,project_id,logical_session_id,head_revision_id) values($1,$2,$3,gen_random_uuid())",
+        [owner, project, logical]
+      );
+    await query(
+      `insert into conversation_items(id,owner_user_id,session_id,source_kind,source_adapter_version,source_transport,source_record_type,
+    source_sequence,event_time,raw_json,source_hash,idempotency_key,canonical_item_key)
+    values($1,$2,$3,'codex','1','file','message',1,$4,'{}',$5,$6,$6)`,
+      [sourceId, owner, session, time, hash, identity]
+    );
+    const projectionVersion = CURRENT_CONVERSATION_PROJECTION_VERSION;
+    const sourceHash = conversationSemanticProjectionSourceHash({
+      projectionVersion,
+      unitType: "user_turn",
+      sourceIdentities: [identity],
+      sourceHashes: [hash],
+      content: text,
+      embeddingContent: text,
+      lcmContent: text,
+      includeInEmbedding: true,
+      includeInLcm: true,
+      chunkIndex: 0
+    });
+    const payload = {
+      actor: "user",
+      content: text,
+      metadata: {
+        projectionVersion,
+        semanticUnitType: "user_turn",
+        includeInEmbedding: true,
+        includeInLcm: true,
+        sourceChunkIndex: 0,
+        sourceChunkCount: 1,
+        sourceItemCount: 1,
+        rawConversationItemIds: [sourceId],
+        logicalSourceIds: [identity],
+        logicalSourceId: identity,
+        embeddingContent: text,
+        lcmContent: text,
+        semanticItemManifest: [
+          {
+            sourceIds: [sourceId],
+            sourceHash: hash,
+            sourceIdentity: identity,
+            actor: "user",
+            kind: "user_message",
+            offsetStart: 0,
+            offsetEnd: text.length,
+            sourceSequence: 1,
+            sourceEventTime: time.toISOString(),
+            includeInEmbedding: true,
+            includeInLcm: true
+          }
+        ]
+      }
+    };
+    await query(
+      `insert into memory_events(id,owner_user_id,visibility,event_type,capture_method,session_id,source_hash,payload,projection_algorithm_version,projection_policy_revision,source_event_time)
+     values($1,$2,'personal','captured','transcript',$3,$4,$5,$6,(select revision from projection_policy_state where id=1),$7)`,
+      [
+        id,
+        owner,
+        session,
+        sourceHash,
+        encrypted ? { contentEncrypted: true } : payload,
+        projectionVersion,
+        time
+      ]
+    );
+    await query(
+      "insert into memory_event_sources(memory_event_id,conversation_item_id,source_role) values($1,$2,'derived_from')",
+      [id, sourceId]
+    );
+    if (encrypted)
+      await upsertEncryptedFieldPayloadWithClient(
+        pool,
+        { userId: owner },
+        provider,
+        {
+          sourceTable: "memory_events",
+          sourceId: id,
+          sourceColumn: "payload",
+          plaintext: payload
+        }
+      );
+    return { session, id, sourceId, logical, sourceHash };
+  }
+  let runId: string;
+  const start = async () => {
+    runId = await beginRecommendationPilot(pool, scan);
+  };
+  const step = () => advanceRecommendationPilot(pool, scan, runId);
+  async function drain() {
+    for (let page = 0; page < 18; page++) {
+      const res = await step();
+      if (res.phase === "complete") return res;
+      if (res.phase === "partial") throw new Error("Incomplete scan");
+    }
+    throw new Error("Unbounded scan");
+  }
+  it("fences authority, resumes, retracts and recovers without retaining prompt text", async () => {
+    const texts = [
+      "Open a PR",
+      "Create the pull request",
+      "Submit my PR",
+      "Open the pull request"
+    ].map((t) => t + " using the orchard checklist");
+    const first = await add(texts[0]!, 1, true);
+    await add(texts[1]!, 2);
+    await add(texts[2]!, 3);
+    expect(
+      (await query("select * from recommendation_observations")).rowCount
+    ).toBe(0);
+    await expect(start()).rejects.toThrow("standalone");
+    await query(
+      "insert into deployment_identities(protocol_deployment_id,locality,profile) values(gen_random_uuid(),'local','local_personal')"
+    );
+    await expect(
+      beginRecommendationPilot(pool, { ...scan, ownerUserId: other })
+    ).rejects.toThrow("authorization");
+    await expect(
+      beginRecommendationPilot(pool, { ...scan, projectIds: [randomUUID()] })
+    ).rejects.toThrow("standalone");
+    await start();
+    expect((await step()).phase).toBe("backfill");
+    expect((await drain()).ranked).toHaveLength(0);
+    const late = await add(texts[3]!, 70);
+    const result = await drain();
+    await expect(
+      beginRecommendationPilot(pool, { ...scan, projectIds: [projects[0]!] })
+    ).rejects.toThrow("scope");
+    // Replay after interruption and a failed decrypt, including repeated
+    // invalidations coalesced on a single source.
+    await query("update memory_events set invalidated_at=now() where id=$1", [
+      first.id
+    ]);
+    expect((await drain()).ranked).toHaveLength(0);
+    await query("update memory_events set invalidated_at=null where id=$1", [
+      first.id
+    ]);
+    await query("update memory_events set invalidated_at=null where id=$1", [
+      first.id
+    ]);
+    const badKey = createEnvelopeEncryptionProviderFromEnvironment({
+      environment: {
+        API_DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64")
+      }
+    })!;
+    await expect(
+      advanceRecommendationPilot(pool, { ...scan, provider: badKey }, runId)
+    ).rejects.toThrow();
+    expect(await drain()).toEqual(result);
+    await query(
+      "update sessions set metadata=jsonb_build_object('threadKind','subagent') where id=$1",
+      [first.session]
+    );
+    expect((await drain()).requests).toBe(3);
+    await query("update sessions set metadata='{}' where id=$1", [
+      first.session
+    ]);
+    expect(await drain()).toEqual(result);
+    await query("update memory_events set source_hash='replaced' where id=$1", [
+      late.id
+    ]);
+    const replaced = await drain();
+    expect(replaced.requests).toBe(3);
+    await query("update memory_events set source_hash=$2 where id=$1", [
+      late.id,
+      late.sourceHash
+    ]);
+    expect(await drain()).toEqual(result);
+    await pauseRecommendationPilot(pool, scan);
+    await expect(step()).rejects.toThrow("Stale");
+    const paused = await add("Please continue", 8);
+    expect(
+      (
+        await query(
+          "select event_id from recommendation_observations where event_id=$1",
+          [paused.id]
+        )
+      ).rowCount
+    ).toBe(0);
+    const staleId = runId;
+    await start();
+    await expect(
+      advanceRecommendationPilot(pool, scan, staleId)
+    ).rejects.toThrow("Stale");
+    expect(await drain()).toEqual(result);
+    await eraseRecommendationPilot(pool, scan);
+    await expect(step()).rejects.toThrow("Stale");
+    await start();
+    expect(await drain()).toEqual(result);
+    expect(result.requests).toBe(4);
+    expect(result.ranked.map((m) => m.conversations)).toEqual([4]);
+    expect(
+      JSON.stringify(
+        (await query("select * from recommendation_observations")).rows
+      )
+    ).not.toContain("orchard");
+    const repo = createMemorySourceRepository(pool, {
+      envelopeEncryptionProvider: provider
+    });
+    const exported = JSON.stringify(
+      await repo.exportMemoryRecords({ userId: owner })
+    );
+    expect(exported).not.toContain(result.ranked[0]!.key);
+    expect(exported).not.toContain("recommendation_observations");
+    expect(
+      JSON.stringify(await repo.exportMemoryRecords({ userId: other }))
+    ).not.toContain("orchard");
+    const decrypt = vi.spyOn(provider, "decrypt");
+    expect(await step()).toEqual(result);
+    expect(
+      decrypt.mock.calls.every(
+        ([envelope]) =>
+          envelope.provenance.rowFamily === "recommendation_observations"
+      )
+    ).toBe(true);
+    decrypt.mockClear();
+    await query(
+      "insert into capture_policies(owner_user_id,target_type,pause_until) values($1,'global',now()+interval '1 hour')",
+      [owner]
+    );
+    expect((await drain()).requests).toBe(0);
+    expect(decrypt).not.toHaveBeenCalled();
+    await query("delete from capture_policies where owner_user_id=$1", [owner]);
+    expect(await drain()).toEqual(result);
+    await query(
+      "update personal_project_inclusions set removed_at=now() where owner_user_id=$1 and logical_session_id=$2 and project_id=$3",
+      [owner, first.logical, projects[0]]
+    );
+    const narrowed = await drain();
+    expect(narrowed.ranked).toHaveLength(1);
+    expect(narrowed.requests).toBe(4);
+    await query(
+      "update conversation_items set memory_excluded_at=now() where id=$1",
+      [first.sourceId]
+    );
+    expect((await drain()).ranked).toHaveLength(0);
+    await query(
+      "update conversation_items set memory_excluded_at=null where id=$1",
+      [first.sourceId]
+    );
+    expect((await drain()).ranked).toHaveLength(1);
+    await query(
+      "update memory_events set source_event_time=now()-interval '91 days' where id=$1",
+      [late.id]
+    );
+    expect((await drain()).requests).toBe(3);
+    await query("delete from memory_events where id=$1", [first.id]);
+    expect(
+      (
+        await query(
+          "select * from recommendation_observations where event_id=$1",
+          [first.id]
+        )
+      ).rowCount
+    ).toBe(0);
+    expect((await drain()).requests).toBe(2);
+    const retracted = await drain();
+    await eraseRecommendationPilot(pool, scan);
+    await start();
+    expect(await drain()).toEqual(retracted);
+    await query("update deployment_identities set profile='private_vps'");
+    await expect(step()).rejects.toThrow("standalone");
+    await expect(
+      eraseRecommendationPilot(pool, { ...scan, ownerUserId: other })
+    ).rejects.toThrow("authorization");
+    await eraseRecommendationPilot(pool, scan);
+    expect(
+      (await query("select * from recommendation_observations")).rowCount
+    ).toBe(0);
+  }, 60000);
+  it("drains bounded keyset pages after restart, reconciles a missed insert and rejects stale authority", async () => {
+    await query("update deployment_identities set profile='local_personal'");
+    await query(
+      "insert into deployment_identities(protocol_deployment_id,locality,profile) select gen_random_uuid(),'local','local_personal' where not exists(select 1 from deployment_identities)"
+    );
+    await add("Write the announcement using the local format", 15);
+    await eraseRecommendationPilot(pool, scan);
+    await query(
+      `insert into memory_events(owner_user_id,visibility,event_type,capture_method,source_hash)
+    select $1,'personal','captured','transcript','projection:user_turn:'||gen_random_uuid()::text
+    from generate_series(1,105)`,
+      [owner]
+    );
+    await start();
+    expect(await step()).toEqual({ phase: "backfill", processed: 100 });
+    const fresh = createDbPool({
+      connectionString: (() => {
+        const url = new URL(adminUrl!);
+        url.pathname = "/" + name;
+        return url.toString();
+      })()
+    });
+    try {
+      const page = await advanceRecommendationPilot(fresh, scan, runId);
+      expect(page.phase).toBe("backfill");
+      expect(page.processed).toBeLessThan(100);
+    } finally {
+      await fresh.end();
+    }
+    const first = await step();
+    expect(first.phase).toBe("discover");
+    expect(first.processed).toBeLessThanOrEqual(100);
+    const baseline = await drain();
+    await query(
+      "delete from recommendation_observations where event_id in (select event_id from recommendation_observations where owner_user_id=$1 and posting is not null limit 1)",
+      [owner]
+    );
+    expect(await step()).toEqual({ phase: "reconcile", processed: 1 });
+    expect(await drain()).toEqual(baseline);
+    const oversized = await add(
+      "Write the announcement using the local format",
+      20
+    );
+    await query(
+      "update memory_events set payload=jsonb_build_object('content',repeat('x',1048577)) where id=$1",
+      [oversized.id]
+    );
+    expect(await step()).toMatchObject({ phase: "discover", bytes: 0 });
+    expect(await step()).toMatchObject({ phase: "partial", gaps: 1 });
+    await query("delete from memory_events where id=$1", [oversized.id]);
+    expect(await drain()).toEqual(baseline);
+
+    const holding = await pool.connect();
+    try {
+      await holding.query("begin");
+      await holding.query(
+        "select pg_advisory_xact_lock(hashtextextended($1,0))",
+        ["recommendations:" + owner]
+      );
+      await expect(step()).rejects.toThrow("busy");
+    } finally {
+      await holding.query("rollback");
+      holding.release();
+    }
+    expect(await drain()).toEqual(baseline);
+    await query(
+      "update api_tokens set revoked_at=now() where owner_user_id=$1",
+      [owner]
+    );
+    await expect(step()).rejects.toThrow("authorization");
+  }, 60000);
+});

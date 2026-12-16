@@ -429,3 +429,76 @@ fixtures include 1,500 distinct vectorless prompts and a dense same-action
 bucket with 1,497 varied occurrences plus three rare occurrences, including
 three chunks per Leaf. Real-history coverage, usefulness, added cost and the
 rollout decision remain open until an authorised study is run and reviewed.
+
+## Offline request comparison
+
+`intent.ts` is an experimental selector for previously authorized User
+submissions. The caller supplies opaque request, Conversation and Project
+identifiers, UTC epoch milliseconds and redacted text. The selector keeps
+the original conditions and negation alongside task clauses. For redacted
+exports, callers can use `stripRedactedPrefix` to remove an isolated leading
+placeholder before filtering out scaffolding. Shared words,
+topics and modifiers identify requests worth comparing. They do not prove
+two requests express the same preference.
+
+`buildIntentBlocks` keeps each Project separate. `transitions` considers
+earlier requests in the same Conversation and Project within a day. The
+order of two instructions alone cannot establish their relationship or
+either outcome. For a reviewed group, `assessIntentEvidence` checks citation
+membership, deduplicates support and vetoes conflicting evidence. It
+requires four Conversations, three UTC dates and three distinct normalized
+wordings. The caller must separately check the meaning of each citation
+and both endpoints of any workflow. A passing count alone is insufficient.
+
+The helpers have no model client, database access or connection to the
+worker. They do not change the synthetic benchmark or enable recommendations.
+
+## Incremental replay
+
+`incremental.ts` evaluates how much review work a change would trigger.
+The caller provides already authorised, redacted requests and a fixed
+review contract. The module has no persistence, model adapter or timer.
+
+1. Use `updateConversationIndex` with the complete current contents of each
+   changed Conversation in each affected Project. Pass an empty list for a
+   removal. Rebuild both sides of a membership change. A late request can
+   change more than one ordered pair.
+2. Pass the full current inventory for one rule and Project to `planReview`.
+   Bind the owner, selection and policy generation, rule, detector, redaction,
+   prompt, schema and execution versions in the context. A pair revision
+   must cover both source revisions in order. Discard caches for groups
+   that disappear. An empty packet means no review is due.
+3. Before accepting a result, plan again from current evidence and the
+   current cache. Give `applyReview` the new plan, original fence and one
+   decision per submitted example. Save only the returned cache. The plan
+   itself contains source text. Use the pruned cache when no answer arrives.
+4. Check a restart, late arrivals, expiry, edits, conflicts and removal
+   against full recomputation. Count repeated requests separately from
+   repeated judgments about the same evidence and rule.
+
+The default policy revisits an inconclusive group after three additional
+Conversations or a possible conflict. The optional mixed-sample experiment
+also checks up to six new examples after three more Conversations when at
+least a quarter of the previous judgments were inconclusive. Previously
+reviewed evidence cannot count as fresh. A conflict withholds the result.
+These thresholds are research parameters. The caller remains responsible
+for eligibility, secure handling, usage limits and human review.
+
+### Checking transcript ancestry during an offline audit
+
+When comparing a frozen Codex import with its original transcript, use
+`classifyStudyTranscript` on the native records in file order with the Codex parser,
+the verified import identity and the digest of the exact file bytes. A
+child transcript can include a copy of the parent's session header later
+in the file. Taking the last identifier and retaining the earlier parent
+reference can incorrectly label the parent as a child.
+
+Exclude unverified or child sources. Cross-check the result with session
+metadata before selecting requests. Withhold disputed evidence until the
+source is resolved. This audit is separate from normal ingestion. It never
+grants access to a transcript or expands a Project selection.
+
+For workflow comparison, a request to work through review findings can
+supply a follow-up even when it lacks the verb “fix”. Keep both requests
+in order. A shared topic still needs a check that the two requests concern
+the same findings and that an instruction is affirmative.

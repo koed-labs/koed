@@ -60,3 +60,7 @@ format as recall. Phase 0C adds bounded matching, resource and coverage
 preflight, and separate held-out and full-history exploratory review. See the
 [snapshot runner](../packages/evals/src/recommendations/README.md#snapshot-runner)
 for scope, coverage limits and local review.
+
+The [Personal recommendations pilot](recommendations.md#running-the-local-pilot)
+uses complete projected User requests. It schedules no summaries, embeddings
+or model work. The offline evaluator can also assess existing LCM Leaves.
