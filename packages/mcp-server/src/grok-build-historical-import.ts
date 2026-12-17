@@ -2,13 +2,14 @@ import { z } from "zod";
 import { grokBuildSourceAdapters } from "@koed-labs/shared";
 import {
   automaticHistoricalAdmission,
-  automaticHistoricalPolicyAdmits,
+  HISTORICAL_CAPTURE_POLICY_EXCLUDED,
   completeAutomaticHistoricalRun,
   completeAutomaticHistoricalSource,
   createHistoricalSourceInOpenRun,
   historicalSourceExcludedByRange,
   resumeHistoricalSourceExcludedByRange,
   selectHistoricalCandidates,
+  skipAutomaticHistoricalSource,
   skippedHistoricalSourceResult,
   transitionAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
@@ -28,6 +29,7 @@ const prepared = z.discriminatedUnion("status", [
 ]);
 const source = z.object({
   id: z.uuid(),
+  sessionId: z.uuid(),
   runId: z.uuid(),
   state: z.string(),
   failureReason: z.string().nullish(),
@@ -36,6 +38,17 @@ const source = z.object({
   lcmComplete: z.boolean().optional(),
   historicalCursorOffset: z.int().nonnegative(),
   registrationFrontierOffset: z.int().positive()
+});
+
+const effectivePolicy = z.object({
+  captureState: z.string(),
+  visibility: z.string(),
+  paused: z.boolean(),
+  source: z.string(),
+  policy: z
+    .object({ captureState: z.string().nullable() })
+    .nullable()
+    .optional()
 });
 
 export function createGrokBuildHistoricalProvider(
@@ -87,16 +100,44 @@ export function createGrokBuildHistoricalProvider(
         typeof state.snapshot !== "string"
       )
         return skip("grok_history_snapshot_missing");
-      if (!selection.artifactId) {
+      const projectId = state.projectId;
+      const checkPolicy = async (record?: z.infer<typeof source>) => {
+        const response = await client.effectiveCapturePolicy({
+          projectId,
+          threadId: selection.candidateId,
+          sessionId: record?.sessionId,
+          requireUniformProjectCapture: "1"
+        });
+        requireGrant();
+        const policy = effectivePolicy.parse(response.policy);
+        if (policy.paused || policy.visibility !== "personal")
+          return { ...waiting, waitReason: "capture_policy" };
+        if (policy.captureState === "enabled") return;
+        // The uniform check can report disabled even for an enabled thread.
+        // Only a restriction on this Conversation can retire its selection.
+        const rule = policy.policy === undefined ? policy : policy.policy;
         if (
-          !(await automaticHistoricalPolicyAdmits(
-            client,
-            selection,
-            undefined,
-            true
-          ))
+          policy.source !== "thread" ||
+          (policy.captureState !== "disabled" &&
+            policy.captureState !== "ask") ||
+          (rule?.captureState !== "disabled" && rule?.captureState !== "ask")
         )
           return { ...waiting, waitReason: "capture_policy" };
+        if (!record) return skip(HISTORICAL_CAPTURE_POLICY_EXCLUDED);
+        await skipAutomaticHistoricalSource(
+          client,
+          record,
+          HISTORICAL_CAPTURE_POLICY_EXCLUDED
+        );
+        return skippedHistoricalSourceResult(
+          record,
+          selection,
+          HISTORICAL_CAPTURE_POLICY_EXCLUDED
+        );
+      };
+      if (!selection.artifactId) {
+        const gate = await checkPolicy();
+        if (gate) return gate;
         const admission = await automaticHistoricalAdmission(client);
         if (!admission.admitted)
           return { ...waiting, waitReason: admission.reason };
@@ -130,25 +171,34 @@ export function createGrokBuildHistoricalProvider(
         if (!(error instanceof MemoryApiError) || error.status !== 404)
           throw error;
         requireGrant();
+        const gate = await checkPolicy();
+        if (gate) return gate;
         const run = await createHistoricalSourceInOpenRun(client, runId, {
           aiClient,
           artifactId,
           grokHistoryId: historyId,
           maxFrontierOffset: selection.frontierOffset,
-          detectedProject: { cwd: state.projectId, path: state.projectId }
+          detectedProject: { cwd: projectId, path: projectId }
         });
         return { ...progress, runId: run.runId };
       }
       requireGrant();
       progress.runId = record.runId;
+      if (record.state === "completed")
+        return { ...progress, state: "completed" };
+      if (
+        record.state === "skipped" &&
+        !historicalSourceExcludedByRange(record)
+      )
+        return skippedHistoricalSourceResult(record, selection);
+      if (record.historicalCursorOffset < record.registrationFrontierOffset) {
+        const gate = await checkPolicy(record);
+        if (gate) return gate;
+      }
       if (historicalSourceExcludedByRange(record)) {
         await resumeHistoricalSourceExcludedByRange(client, record);
         return progress;
       }
-      if (record.state === "skipped")
-        return skippedHistoricalSourceResult(record, selection);
-      if (record.state === "completed")
-        return { ...progress, state: "completed" };
       if (["discovered", "eligible", "queued"].includes(record.state)) {
         await transitionAutomaticHistoricalSource(client, record);
         return progress;
