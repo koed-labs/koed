@@ -6782,6 +6782,36 @@ const buildMemorySourceRepository = (
     async listConversationProjectionActors(input = {}) {
       const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
       const workClass = input.workClass ?? null;
+      if (workClass === "historical_import_backfill") {
+        // Only the first eligible row in each session can affect actor order.
+        const result = await pool.query<{ user_id: string }>(
+          `select owner_user_id as user_id from (
+            select b.owner_user_id, oldest.observed_at
+            from historical_projection_backlog b
+            join sessions s on s.id = b.session_id
+            cross join lateral (
+              select ci.observed_at from conversation_items ci
+              where ci.owner_user_id = b.owner_user_id and ci.session_id = b.session_id
+                and ci.visibility = b.visibility
+                and ci.projection_work_class = 'historical_import_backfill'
+                and ci.projection_status in ('pending','error')
+                and ci.memory_excluded_at is null and ci.personal_deleted_at is null
+              order by ci.observed_at limit 1
+            ) oldest
+            where b.visibility = 'personal' and b.pending_rows > 0
+              and s.invalidated_at is null and s.personal_deleted_at is null
+            union all
+            select owner_user_id, observed_at from conversation_items
+            where session_id is null and visibility = 'personal' and owner_user_id is not null
+              and projection_work_class = 'historical_import_backfill'
+              and projection_status in ('pending','error')
+              and memory_excluded_at is null and personal_deleted_at is null
+          ) eligible
+          group by owner_user_id order by min(observed_at), owner_user_id limit $1`,
+          [limit]
+        );
+        return result.rows.map((row) => ({ userId: row.user_id }));
+      }
       const result = await pool.query<{ user_id: string }>(
         `
         select user_id
@@ -6822,7 +6852,25 @@ const buildMemorySourceRepository = (
         historical_import_bytes: string;
       }>(
         `
-        with backlog_items as (
+        with historical as (
+          select b.pending_rows, b.pending_bytes
+          from historical_projection_backlog b
+          join sessions s on s.id = b.session_id
+          where s.invalidated_at is null and s.personal_deleted_at is null
+          union all
+          select 1, octet_length(raw_json::text)::bigint
+            + octet_length(coalesce(raw_text, ''))
+            + octet_length(coalesce(transport_chunk_text, ''))
+          from conversation_items
+          where session_id is null
+            and projection_work_class = 'historical_import_backfill'
+            and projection_status in ('pending', 'error')
+            and memory_excluded_at is null and personal_deleted_at is null
+        ), historical_totals as (
+          select coalesce(sum(pending_rows), 0)::text as rows,
+                 coalesce(sum(pending_bytes), 0)::text as bytes
+          from historical
+        ), backlog_items as (
           select
             ci.owner_user_id,
             ci.visibility,
@@ -6834,20 +6882,11 @@ const buildMemorySourceRepository = (
             ci.projection_work_class,
             ci.projection_status,
             coalesce(ci.event_time, ci.observed_at) as activity_at,
-            (
-              ci.projection_work_class = 'live_capture_projection'
-              and ci.agent_seal_waiting_at is not null
-            ) as waits_for_agent_seal,
-            case
-              when ci.projection_work_class = 'historical_import_backfill'
-                then octet_length(ci.raw_json::text)
-                  + octet_length(coalesce(ci.raw_text, ''))
-                  + octet_length(coalesce(ci.transport_chunk_text, ''))
-              else 0
-            end as historical_bytes
+            ci.agent_seal_waiting_at is not null as waits_for_agent_seal
           from conversation_items ci
           left join sessions s on s.id = ci.session_id
           where ci.projection_status in ('pending', 'error')
+            and ci.projection_work_class = 'live_capture_projection'
             and ci.memory_excluded_at is null
             and ci.personal_deleted_at is null
             and (
@@ -6901,11 +6940,8 @@ const buildMemorySourceRepository = (
           count(*) filter (
             where t.boundary_session is not null
           )::text as parked_live_projection_rows,
-          count(*) filter (
-            where bi.projection_work_class = 'historical_import_backfill'
-          )::text as historical_import_rows,
-          coalesce(sum(bi.historical_bytes), 0)::text
-            as historical_import_bytes
+          (select rows from historical_totals) as historical_import_rows,
+          (select bytes from historical_totals) as historical_import_bytes
         from backlog_items bi
         left join open_live_turns t
           on bi.waits_for_agent_seal
