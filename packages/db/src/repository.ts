@@ -6452,7 +6452,7 @@ export const createMemorySourceRepository = (
           -- Exclude covered events before inspecting payloads and evidence.
           -- Keep both stages in the same snapshot: invalidating a leaf must
           -- immediately make its events eligible for a new dispatch.
-          with uncovered as materialized (
+          with uncovered as (
             select me.id, me.owner_user_id, me.session_id, me.visibility,
               me.captured_at, me.payload
             from memory_events me
@@ -6471,6 +6471,9 @@ export const createMemorySourceRepository = (
                   and mn.invalidated_at is null
                   and mn.personal_deleted_at is null
               )
+            -- Keep eligibility checks outside the coverage scan without
+            -- forcing PostgreSQL to spool every uncovered payload to disk.
+            offset 0
           ), pending_events as (
             select
               me.owner_user_id,
