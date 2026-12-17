@@ -228,17 +228,24 @@ export async function readGrokBuildTurn(
     (source.installation === "cli" && !expected.answerDigest)
   )
     return null;
-  const current = await inspectFile(target);
-  if (!current || current.offset < end.offset) return null;
+  // Linux can reuse an earlier inode between rapid replacements. Once a
+  // later Stop is linked, only its file identity can attest the chain.
+  // A retry with a recorded digest still verifies the exact original bytes.
   const continuation = expected.cliContinuation;
-  if (current.fileId !== end.fileId) {
-    if (source.installation !== "cli") return null;
-    const observed =
-      continuation?.fileId === current.fileId &&
-      continuation.offset > end.offset &&
-      continuation.offset <= current.offset;
-    if (!expected.rangeDigest && !observed) return null;
-  }
+  const cli = source.installation === "cli";
+  const latest =
+    cli && continuation && continuation.offset > end.offset
+      ? continuation
+      : end;
+  const retry = cli && Boolean(expected.rangeDigest);
+  const minimumSize = retry ? end.offset : latest.offset;
+  const current = await inspectFile(target);
+  if (
+    !current ||
+    current.offset < minimumSize ||
+    (!retry && current.fileId !== latest.fileId)
+  )
+    return null;
   const handle = await open(
     target,
     constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
@@ -248,7 +255,7 @@ export async function readGrokBuildTurn(
     if (
       !opened ||
       opened.fileId !== current.fileId ||
-      opened.offset < end.offset
+      opened.offset < minimumSize
     )
       return null;
     if (
@@ -279,7 +286,7 @@ export async function readGrokBuildTurn(
       offset += bytesRead;
     }
     const after = await inspectFile(target);
-    if (!after || after.fileId !== current.fileId || after.offset < end.offset)
+    if (!after || after.fileId !== current.fileId || after.offset < minimumSize)
       return null;
     const turn = parseGrokBuildTurn(source.installation, bytes);
     if (

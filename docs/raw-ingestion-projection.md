@@ -222,7 +222,10 @@ unobserved range.
 
 When several CLI turns finish before the watcher reads them, each new
 request must start at the previous Stop’s exact file identity and offset.
-The watcher can follow these linked signals to the replacement file.
+The watcher follows these linked signals to the latest Stop. Linux can
+reuse a file identity after a replacement, so matching an earlier Stop
+alone cannot verify the current file. The watcher checks the latest file
+identity and size while reading only the authorized range for each turn.
 It checks each turn’s own Capture Policy, byte range, prompt and final reply
 before upload. If a replacement is in progress, the watcher waits for its
 Stop. It rejects an unverified replacement and reports a Capture warning.

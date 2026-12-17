@@ -383,7 +383,7 @@ describe.each(["cli", "desktop"] as const)(
   }
 );
 
-it.each(["queued", "writing", "changed", "unobserved"] as const)(
+it.each(["queued", "writing", "changed", "unobserved", "reused"] as const)(
   "drains only verified CLI ranges across a rewrite (%s)",
   async (scenario) => {
     const { registration, events, target, append } = await fixture("cli");
@@ -438,6 +438,9 @@ it.each(["queued", "writing", "changed", "unobserved"] as const)(
       await writeFile(target + ".new", Buffer.concat([prior, next]));
       await rename(target + ".new", target);
     };
+    // Recreate a recycled file identity without relying on inode allocation
+    // or the filesystem's timestamp resolution.
+    if (scenario === "reused") await rename(target, target + ".first");
     await replace();
     if (scenario === "writing") {
       await scan();
@@ -453,10 +456,14 @@ it.each(["queued", "writing", "changed", "unobserved"] as const)(
       lastAssistantMessage: "Another reply"
     });
     if (scenario === "unobserved") await replace();
+    if (scenario === "reused") {
+      await appendFile(target + ".first", next);
+      await rename(target + ".first", target);
+    }
     await scan();
     await scan();
     expect(open().completed()).toEqual([]);
-    if (scenario === "unobserved") {
+    if (scenario === "unobserved" || scenario === "reused") {
       expect(uploads).toEqual([]);
       expect(failure).toHaveBeenCalledTimes(2);
     } else if (scenario === "changed") {
