@@ -637,6 +637,55 @@ export class MemoryApiClient {
     return this.request("POST", "/v1/sessions", input);
   }
 
+  protected async registerGrokBuildCaller(input: {
+    installation: "cli" | "desktop";
+    externalSessionId: string;
+  }): Promise<void> {
+    await this.request(
+      "POST",
+      "/v1/conversation-source-artifacts/grok-build/caller",
+      input
+    );
+  }
+
+  async captureGrokBuildTurn(input: {
+    installation: "cli" | "desktop";
+    turnId: string;
+    bytesBase64?: string;
+  }): Promise<unknown> {
+    return this.grokBuildRequest("", input);
+  }
+
+  async prepareGrokBuildHistory(input: {
+    installation: "cli" | "desktop";
+    externalSessionId: string;
+    historyId: string;
+    snapshot: string;
+  }): Promise<unknown> {
+    return this.grokBuildRequest("/history", input);
+  }
+
+  private async grokBuildRequest(
+    suffix: "" | "/history",
+    input: Record<string, unknown>
+  ) {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      throw new Error(
+        "Grok Build Capture requires the local Personal Memory API"
+      );
+    return this.request(
+      "POST",
+      "/v1/conversation-source-artifacts/grok-build" + suffix,
+      input
+    );
+  }
+
   async ensureConversationSourceArtifact(
     input: Record<string, unknown>
   ): Promise<Record<string, unknown>> {
@@ -1294,7 +1343,7 @@ export class MemoryApiClient {
   async upsertLocalMemoryAgentSetting(
     flowKey: LocalMemoryAgentFlowKey,
     input: {
-      provider: "codex" | "claude" | "pi";
+      provider: SupportedMemoryModelDriverId;
       aiClientInstanceId?: string;
       model: string;
       reasoningEffort: string;

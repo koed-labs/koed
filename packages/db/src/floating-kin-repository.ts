@@ -5,6 +5,7 @@ import type {
 import {
   aiClientSourceAdapterRegistry,
   antigravitySourceAdapters,
+  grokBuildSourceAdapters,
   floatingKinEvidenceLimit
 } from "@koed-labs/shared";
 import type pg from "pg";
@@ -22,7 +23,16 @@ import type { ActorContext } from "./types.js";
 const displayLimit = 5;
 // Leave room for sealed rows that yield no message without unbounded hydration.
 const sealedCandidateScanLimit = 4 * floatingKinEvidenceLimit;
-const adapters = JSON.stringify(aiClientSourceAdapterRegistry);
+// Grok Build contributes completed local turns only. Keep its adapters out
+// of the shared registry used to authorize replication.
+const grokSources = Object.values(grokBuildSourceAdapters);
+const adapters = JSON.stringify([
+  ...aiClientSourceAdapterRegistry,
+  ...grokSources
+]);
+const grokRuntimes = grokSources
+  .map(({ sourceRuntime }) => `'${sourceRuntime}'`)
+  .join(",");
 const antigravityRuntimes = antigravitySourceAdapters
   .map(({ sourceRuntime }) => `'${sourceRuntime}'`)
   .join(",");
@@ -37,7 +47,7 @@ const conversationMessageSql = `(
 const regularConversationSql = (s: "s" | "caller") => `
   (${s}.capture_method='transcript'
     or (${s}.capture_method='api'
-      and ${s}.source_runtime in ('claude-code','codex-cli','pi',${antigravityRuntimes})))
+      and ${s}.source_runtime in ('claude-code','codex-cli','pi',${antigravityRuntimes},${grokRuntimes})))
   and coalesce(${s}.metadata->>'managedConversation', 'false') <> 'true'
   and coalesce(${s}.metadata->>'approvalReview', 'false') <> 'true'
   and coalesce(${s}.metadata->>'approvalHelperConversation', 'false') <> 'true'
@@ -110,6 +120,7 @@ const codexMessageRoleSql = `ci.raw_json->'payload'->>'role'`;
 export const floatingKinTurnActiveMinutes = 10;
 const floatingKinTurnSql = (owner: string, registry: string) => `
   select case
+    when s.source_runtime in (${grokRuntimes}) then 'idle'
     when s.source_runtime in (${antigravityRuntimes}) then
       case when sig.antigravity_completed then 'idle' end
     when sig.kind='end' then 'idle'

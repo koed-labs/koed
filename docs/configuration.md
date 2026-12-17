@@ -266,9 +266,9 @@ process, MCP artifacts, and its local Personal API Token. In `external` runtime
 mode, core does not own a Local AI Runtime and does not require
 `MEMORY_API_TOKEN`; a missing, invalid, or revoked Personal API Token remains
 visible as Diagnostic Status without making the server unhealthy. Zero
-configured AI Clients is healthy core state. Codex, Claude Code, Pi, and Antigravity CLI
-configuration, authentication, Capture Hook, Transcript Watcher, and synthesis
-readiness remain client diagnostics. LCM Summary Service process health is
+configured AI Clients is healthy core state. Koed reports each AI Client’s
+configuration, authentication, Capture Hook, Transcript Watcher, and Synthesis
+readiness separately. LCM Summary Service process health is
 reported separately from any assigned AI Client/model. Doctor prints all client
 diagnostics, but only core failures affect `ok`, `state`, and exit status.
 
@@ -1310,6 +1310,7 @@ These values are copied into the AI Client configuration and are not consumed au
 - `MEMORY_CODEX_APP_SERVER_BINARY`: explicit Codex executable override for nonstandard installations. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 - `KOED_CLAUDE_CODE_EXECUTABLE`: optional absolute path to a separately installed Claude Code executable. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. Koed validates the local installation; it never accepts an Anthropic API key or bundles Claude Code.
 - `KOED_PI_EXECUTABLE`: optional absolute path to separately installed Pi `0.84.2+`. When unset or blank, Pi setup searches `PATH` and the [default macOS Pi search directories](pi-integration.md#requirements), including `~/.pi/agent/bin`. Koed canonicalizes and validates the installation, resolves Windows npm shims to a verified Node entry point, and reuses Pi-managed authentication; it never accepts Pi provider credentials or bundles Pi.
+- `GROK_HOME` sets the profile directory for [Grok Build CLI](grok-build-integration.md). The default is `~/.grok`. If you use a custom profile, give Koed and Grok Build the same absolute path. In [WSL](grok-build-integration.md#linux-and-wsl), install the CLI and keep the profile inside Koed’s Linux distribution. On Apple silicon Macs, Grok Build Desktop shares `~/.cursor` with Cursor.
 - `KOED_ANTIGRAVITY_EXECUTABLE`: optional absolute path to separately installed Antigravity CLI `1.5.21+`. Otherwise Koed searches the absolute entries in `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. The integration runs natively on Linux/WSL or macOS and uses sign-in through the CLI. See [Antigravity CLI integration](antigravity-cli-integration.md).
 - `KOED_ANTIGRAVITY_APP_EXECUTABLE`: optional absolute path to the separately installed Antigravity App executable. Use this for custom locations such as a Linux tarball extracted outside the searched directories. The same Antigravity connection covers the App and CLI on the same system and profile. See [Antigravity App integration](antigravity-app-integration.md).
 - `KOED_CLAUDE_CODE_DISCOVERY_CACHE`: optional absolute local path for the owner-only confirmed installation record. Default `KOED_HOME/state/claude-code-installation.json`.
@@ -1367,7 +1368,7 @@ These values are copied into the AI Client configuration and are not consumed au
 
 `koed-server` supervises one Local AI Runtime after its startup readiness check
 and local API Token resolution, and stops it before the API. The runtime owns
-Codex, Claude Code, Pi, and Antigravity CLI Transcript Watchers, LCM Summary Service, Curated Memory review, and fresh
+the Transcript Watchers for connected AI Clients, the LCM Summary Service, Curated Memory review, and fresh
 Memory Answer workers. If the API is still recovering, bounded watcher rescans
 keep retrying. Configure each supported AI Client to run its Supported Capture Hook for
 `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `SubagentStart`, and

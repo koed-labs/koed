@@ -2,7 +2,15 @@
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readAntigravityLiveCaptureConsent } from "@koed-labs/shared/ai-client-connections";
-import { requestKoedLocalWork } from "@koed-labs/shared";
+import {
+  activeGrokBuildRegistration,
+  grokBuildSignals
+} from "./grok-build-signals.js";
+import { grokBuildExternalSessionId } from "./grok-build-events.js";
+import {
+  grokBuildSourceAdapters,
+  requestKoedLocalWork
+} from "@koed-labs/shared";
 import {
   observeCaptureFolder,
   pinSourceFolderObservation,
@@ -12,7 +20,10 @@ import {
 import { recordAntigravityCapture } from "./antigravity-capture-signals.js";
 import { antigravityRecallHookOutput } from "./antigravity-recall-hook.js";
 import { isConversationDirectory } from "./conversation-directory.js";
-import { resolveCaptureRepositoryIdentity } from "./capture-repository-context.js";
+import {
+  resolveCaptureFolderObservation,
+  resolveCaptureRepositoryIdentity
+} from "./capture-repository-context.js";
 
 import { signalCodexTranscriptWatcher } from "./codex-transcript-watcher-signal.js";
 import { signalClaudeTranscriptWatcher } from "./claude-transcript-watcher-signal.js";
@@ -38,16 +49,33 @@ export interface CaptureHookMetadata {
   toolInput?: Record<string, unknown>;
 }
 
-const readRoutingMetadata = async (): Promise<CaptureHookMetadata> => {
+export const readRoutingMetadata = async (
+  input: AsyncIterable<Uint8Array> = process.stdin
+): Promise<CaptureHookMetadata | null> => {
   let encoded = "";
-  for await (const chunk of process.stdin) {
+  for await (const chunk of input) {
     if (encoded.length <= 16 * 1024 * 1024) {
-      encoded += Buffer.from(chunk as Uint8Array).toString("utf8");
+      encoded += Buffer.from(chunk).toString("utf8");
     }
   }
   if (encoded.length > 16 * 1024 * 1024) return {};
   try {
     const payload = JSON.parse(encoded) as Record<string, unknown>;
+    // Grok can run the User's Claude hooks too. Its CLI supplies both
+    // spellings even on the first request, before a transcript exists.
+    // Ignore inherited invocations before pinning a Folder or waking a watcher.
+    if (
+      (typeof payload.sessionId === "string" &&
+        typeof payload.hookEventName === "string" &&
+        "workspaceRoot" in payload) ||
+      (typeof payload.cursor_version === "string" &&
+        Array.isArray(payload.workspace_roots)) ||
+      (typeof payload.transcript_path === "string" &&
+        /\/agent-transcripts\/[^/]+\/[^/]+\.jsonl$/.test(
+          payload.transcript_path
+        ))
+    )
+      return null;
     return {
       ...(typeof payload.source === "string"
         ? { sessionStartSource: payload.source }
@@ -76,7 +104,7 @@ const readRoutingMetadata = async (): Promise<CaptureHookMetadata> => {
   }
 };
 
-const readAntigravityHookPayload = async (): Promise<unknown> => {
+const readNativeHookPayload = async (): Promise<unknown> => {
   const limit = 1024 * 1024;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -210,8 +238,76 @@ export const recordCaptureHookFolder = async (
   }
 };
 
+// Desktop drops empty environment values. Git needs the empty reset before
+// a replacement credential helper or even a local rev-parse fails. Repair
+// only that pair in the short-lived hook process. Leave other gaps to Git.
+export function restoreGrokDesktopGitConfig(env: NodeJS.ProcessEnv) {
+  const count = Number(env.GIT_CONFIG_COUNT);
+  if (!Number.isSafeInteger(count) || count < 2) return;
+  for (const name of Object.keys(env)) {
+    const match = /^GIT_CONFIG_KEY_(\d+)$/.exec(name);
+    if (!match) continue;
+    const index = Number(match[1]);
+    const key = env[name];
+    if (
+      index + 1 < count &&
+      key &&
+      /^credential\..+\.helper$/i.test(key) &&
+      env[`GIT_CONFIG_KEY_${index + 1}`] === key &&
+      env[`GIT_CONFIG_VALUE_${index + 1}`] &&
+      env[`GIT_CONFIG_VALUE_${index}`] === undefined
+    )
+      env[`GIT_CONFIG_VALUE_${index}`] = "";
+  }
+}
+
 const main = async (): Promise<void> => {
   const args = process.argv.slice(2);
+  const grok = args.includes("--source=grok-build-cli")
+    ? "cli"
+    : args.includes("--source=grok-build-desktop")
+      ? "desktop"
+      : undefined;
+  if (grok) {
+    let output: Record<string, unknown> = {};
+    try {
+      const env = captureHookEnvironment(process.env, args);
+      const { koedHome } = resolveKoedServerPaths(env);
+      const payload: unknown = await readNativeHookPayload();
+      const registration = activeGrokBuildRegistration(koedHome, grok);
+      if (registration) {
+        const signals = grokBuildSignals(koedHome, registration);
+        if (await signals.observe(payload)) {
+          const sessionId =
+            payload && typeof payload === "object" && "session_id" in payload
+              ? payload.session_id
+              : undefined;
+          const request =
+            typeof sessionId === "string" ? signals.active(sessionId) : null;
+          if (request) {
+            if (grok === "desktop") restoreGrokDesktopGitConfig(process.env);
+            await resolveCaptureFolderObservation({
+              cwd: request.folder,
+              env,
+              sourceKind: grokBuildSourceAdapters[grok].sourceKind,
+              externalSessionId: grokBuildExternalSessionId(request),
+              newConversation: !request.start?.offset
+            });
+          }
+          await requestKoedLocalWork(
+            koedHome,
+            grok === "cli"
+              ? "grok-build-cli-transcript"
+              : "grok-build-desktop-transcript"
+          );
+        } else output = signals.tool(payload);
+      }
+    } catch {
+      // Native approvals and the User's prompt must be unaffected by Capture.
+    }
+    process.stdout.write(JSON.stringify(output) + "\n");
+    return;
+  }
   const antigravitySurface = args.includes("--source=antigravity-app")
     ? "app"
     : args.includes("--source=antigravity")
@@ -231,7 +327,7 @@ const main = async (): Promise<void> => {
           koedHome,
           antigravitySurface
         );
-        const payload = await readAntigravityHookPayload();
+        const payload = await readNativeHookPayload();
         output = antigravityRecallHookOutput(
           payload,
           registration?.home,
@@ -255,7 +351,7 @@ const main = async (): Promise<void> => {
     try {
       if (!consent) process.stdin.resume();
       else {
-        const payload = await readAntigravityHookPayload();
+        const payload = await readNativeHookPayload();
         const registration = readAntigravityCaptureRegistration(
           koedHome,
           antigravitySurface
@@ -284,6 +380,10 @@ const main = async (): Promise<void> => {
     return;
   }
   const metadata = await readRoutingMetadata();
+  if (metadata === null) {
+    process.stdout.write("{}\n");
+    return;
+  }
   if (metadata.hookEventName === "PreToolUse") {
     const toolFlag = args.indexOf("--memory-tool");
     const sourceFlag = args.indexOf("--source");

@@ -44,7 +44,7 @@ export function showHistoryClient(
     integration.details?.needsRepair === true
   )
     return false;
-  if (client.logo !== "antigravity") {
+  if (client.logo !== "antigravity" && client.logo !== "grok-build") {
     const health = aiClientHealth(client.logo, status);
     if (health.state !== "connected") return false;
   }

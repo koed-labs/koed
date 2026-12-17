@@ -1,3 +1,4 @@
+import { GrokBuildRow } from "./GrokBuildRow.js";
 import { useRef, useState, type Ref } from "react";
 import {
   Badge,
@@ -122,7 +123,7 @@ export function SettingsModels({
   } | null>(null);
   const [pending, setPending] = useState<{
     action: Mutation;
-    id: ClientId;
+    id: Exclude<ClientId, "grok-build">;
     label: string;
     conflictingMcpName?: string | null;
   } | null>(null);
@@ -163,9 +164,18 @@ export function SettingsModels({
             return saved.map((issue) => ({
               ...issue,
               repairable:
-                health.configured && issue.registration?.repairable === true
+                id !== "grok-build" &&
+                health.configured &&
+                issue.registration?.repairable === true
             }));
           if (!health.configured && !health.installed) return [];
+          if (
+            id === "grok-build" &&
+            !status?.grokBuild?.installations.some(
+              (e) => e.installation === "cli" && e.configured
+            )
+          )
+            return [];
           if (id === "antigravity" && !status?.antigravity?.configured)
             return [];
           const signedOut = clientSignedOut(id, picker.confirmedRead, status);
@@ -220,7 +230,7 @@ export function SettingsModels({
         ActionResult & {
           capabilityRefresh?: { refreshed?: boolean; refreshError?: string };
         }
-      >(`check_${id}`);
+      >(id === "grok-build" ? "check_grok_build" : `check_${id}`);
       const discovery = result?.capabilityRefresh?.refreshed;
       if (
         discovery === false ||
@@ -234,7 +244,8 @@ export function SettingsModels({
           "status"
         );
       }
-      if (discovery !== false) picker.reread();
+      if (id === "grok-build") picker.retry();
+      else if (discovery !== false) picker.reread();
     } catch (cause) {
       showActionError("Couldn’t check model availability.", errorText(cause));
     }
@@ -298,6 +309,21 @@ export function SettingsModels({
     <>
       <Group title="AI Clients">
         {rows.map(({ id, label, health }) => {
+          if (id === "grok-build")
+            return status?.grokBuild ? (
+              <GrokBuildRow
+                key={id}
+                report={status.grokBuild}
+                health={health}
+                ref={id === focusClient ? focusRef : undefined}
+                disabled={disabled}
+                portal={portal}
+                statusStore={statusStore}
+                refreshModels={picker.retry}
+                onError={showActionError}
+                onCheck={() => void runConnectionCheck(id, label)}
+              />
+            ) : null;
           const grants =
             id === "antigravity"
               ? antigravityIntegrationStatus(status)?.details
@@ -457,6 +483,7 @@ export function SettingsModels({
           );
         })}
       </Group>
+
       <Group title="Model settings">
         <MemoryModelLink
           read={picker.read}
@@ -488,7 +515,11 @@ export function SettingsModels({
           busy={disabled || picker.refreshing}
           onCheck={(id) => void runCheck(id)}
           onCopyCommand={(command) => void copyLogin(command)}
-          onRepair={(id, label) => setPending({ action: "Repair", id, label })}
+          onRepair={(id, label) =>
+            id === "grok-build"
+              ? void runCheck(id)
+              : setPending({ action: "Repair", id, label })
+          }
           onPrivateProfileRequired={() => setProfileDialog("open")}
           profileOpen={profileDialog === "open"}
         >

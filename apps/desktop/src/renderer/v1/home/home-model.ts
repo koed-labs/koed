@@ -76,13 +76,14 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
       message: reason ?? clientConnectionLabels.needs_attention,
       detail: health.diagnostic ?? undefined,
       conflictingMcpName: health.conflictingMcpName,
-      action: health.repairable
-        ? {
-            command: `repair_${id}`,
-            label: `Repair ${label}`,
-            requiresConsent: true
-          }
-        : null
+      action:
+        health.repairable && id !== "grok-build"
+          ? {
+              command: `repair_${id}`,
+              label: `Repair ${label}`,
+              requiresConsent: true
+            }
+          : null
     });
   }
   const otherCaptureReady = clients.some(
@@ -254,7 +255,12 @@ export function homeIngestion(
 ): HomeIngestion {
   const listed = clients.flatMap(({ id, label: name }) => {
     const samples = [
-      status.historicalIngestion?.[id],
+      ...(id === "grok-build"
+        ? [
+            status.historicalIngestion?.["grok-build-cli"],
+            status.historicalIngestion?.["grok-build-desktop"]
+          ]
+        : [status.historicalIngestion?.[id]]),
       ...(id === "antigravity"
         ? [status.historicalIngestion?.["antigravity-app"]]
         : [])

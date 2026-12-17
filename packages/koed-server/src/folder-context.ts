@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   normalizeRecordedProjectDirectory,
+  grokBuildSourceAdapters,
   antigravityCliSourceAdapter,
   antigravityAppSourceAdapter,
   personalFolderObservationSchema,
@@ -134,6 +135,8 @@ const sourceFolderSchema = z
       "codex",
       "claude-code",
       "pi",
+      grokBuildSourceAdapters.cli.sourceKind,
+      grokBuildSourceAdapters.desktop.sourceKind,
       antigravityCliSourceAdapter.sourceKind,
       antigravityAppSourceAdapter.sourceKind
     ]),

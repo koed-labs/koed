@@ -1,3 +1,8 @@
+import {
+  captureGrokBuildTurn,
+  prepareGrokBuildHistory,
+  registerGrokBuildCaller
+} from "./grok-build-journal.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
@@ -12,6 +17,7 @@ import {
   antigravityBackfillLimit,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
+  findGrokBuildSourceAdapter,
   isAntigravityLiveSource,
   readAttestedAntigravityTurn,
   captureResumeRewriteSourceKind,
@@ -422,6 +428,55 @@ export const registerConversationSourceJournalRoutes = (
     (hosted
       ? undefined
       : createFilesystemConversationSourceStorage(context.config.koedHome));
+  if (!hosted && sourceStorage)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build/history",
+      { preHandler: context.rateLimit.sourceJournal },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return prepareGrokBuildHistory(
+          context,
+          sourceStorage,
+          sourceSignerFactory,
+          user.id,
+          request.body
+        );
+      }
+    );
+  if (!hosted && sourceStorage)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build",
+      {
+        preHandler: context.rateLimit.sourceJournal,
+        bodyLimit: 6 * 1024 * 1024
+      },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return captureGrokBuildTurn(
+          context,
+          sourceStorage,
+          sourceSignerFactory,
+          user.id,
+          request.body
+        );
+      }
+    );
+  if (!hosted)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build/caller",
+      { preHandler: context.rateLimit.sourceJournal },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return registerGrokBuildCaller(context, user.id, request.body);
+      }
+    );
+  const requireGenericSource = (source?: { sourceKind: string } | null) => {
+    if (findGrokBuildSourceAdapter(source?.sourceKind))
+      throw Object.assign(
+        new Error("Grok Build requires a verified local turn"),
+        { statusCode: 409 }
+      );
+  };
   const requireJournalCapturePolicy = async (
     userId: string,
     input: { sessionId?: string; projectId?: string; threadId?: string },
@@ -829,6 +884,7 @@ export const registerConversationSourceJournalRoutes = (
           artifact.sourceComponentId === "main" &&
           artifact.sourceComponentRole === "primary"
       );
+      requireGenericSource(main);
       if (
         !main ||
         artifacts.some(
@@ -974,6 +1030,7 @@ export const registerConversationSourceJournalRoutes = (
       const artifact = await context
         .requireRepository()
         .getConversationSourceArtifact({ userId: user.id }, artifactId);
+      requireGenericSource(artifact);
       if (!artifact) {
         throw Object.assign(
           new Error("Conversation source artifact not found"),
@@ -1412,6 +1469,7 @@ export const registerConversationSourceJournalRoutes = (
         { userId: user.id },
         artifactId
       );
+      requireGenericSource(parent);
       if (!parent)
         throw Object.assign(
           new Error("Conversation source artifact not found"),
@@ -1573,6 +1631,7 @@ export const registerConversationSourceJournalRoutes = (
         { userId: user.id },
         artifactId
       );
+      requireGenericSource(artifact);
       if (!artifact) {
         throw Object.assign(
           new Error("Conversation source artifact not found"),
@@ -1701,6 +1760,11 @@ export const registerConversationSourceJournalRoutes = (
         request.params
       );
       const input = conversationSourceCursorSchema.parse(request.body);
+      requireGenericSource(
+        await context
+          .requireRepository()
+          .getConversationSourceArtifact({ userId: user.id }, artifactId)
+      );
       const cursor = await context
         .requireRepository()
         .advanceConversationSourceConsumerCursor(

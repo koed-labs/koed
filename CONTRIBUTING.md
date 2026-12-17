@@ -27,6 +27,11 @@ Do not submit code that you do not have the right to contribute.
 Koed Labs may decline or defer contributions that do not have the required
 contributor agreement in place.
 
+## Adding an AI Client
+
+Follow [Adding an AI Client](docs/adding-an-ai-client.md) to implement and
+test Capture and Recall.
+
 ## Formatting and linting
 
 Install the pinned workspace dependencies with `pnpm install`. Use `pnpm fmt`

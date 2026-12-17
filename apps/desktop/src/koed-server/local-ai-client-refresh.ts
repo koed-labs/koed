@@ -22,7 +22,7 @@ const validPublication = (value: unknown): boolean => {
 type RefreshInput = {
   fetch: typeof globalThis.fetch;
   koedHome: string;
-  driverId?: "codex" | "claude" | "pi" | "antigravity";
+  driverId?: import("@koed-labs/shared").SupportedMemoryModelDriverId;
 };
 
 function requestRefresh(input: RefreshInput, timeoutMs: number) {

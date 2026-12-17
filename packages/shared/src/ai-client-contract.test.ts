@@ -50,33 +50,35 @@ describe("AI Client identifiers", () => {
     expect(target.model).not.toHaveProperty("driverId");
   });
 
-  it("allows an exact Antigravity model for Recall, not for managed Conversations", () => {
+  it.each([
+    ["antigravity", "gemini-4-hydrogen-low"],
+    ["grok-build", "grok-4.7"]
+  ])("allows an exact %s model for Recall only", (provider, model) => {
     const memory = documentDefault(
       codeDefaultAssignmentFor("mcp_memory_answer")
     );
     const conversations = documentDefault(
       codeDefaultAssignmentFor("conversations")
     );
-    const model = "gemini-4-hydrogen-low";
     expect(
       environmentDefaultFor("mcp_memory_answer", memory, {
-        MEMORY_ANSWER_PROVIDER: "antigravity"
+        MEMORY_ANSWER_PROVIDER: provider
       }).available
     ).toBe(false);
     expect(
       environmentDefaultFor("mcp_memory_answer", memory, {
-        MEMORY_ANSWER_PROVIDER: "antigravity",
+        MEMORY_ANSWER_PROVIDER: provider,
         MEMORY_ANSWER_MODEL: model
       }).assignment
     ).toMatchObject({
-      provider: "antigravity",
-      ai_client_instance_id: "antigravity.default",
+      provider: provider,
+      ai_client_instance_id: provider + ".default",
       model,
       reasoning_effort: "none"
     });
     expect(
       environmentDefaultFor("conversations", conversations, {
-        KOED_CONVERSATIONS_PROVIDER: "antigravity",
+        KOED_CONVERSATIONS_PROVIDER: provider,
         KOED_CONVERSATIONS_MODEL: model
       }).available
     ).toBe(false);

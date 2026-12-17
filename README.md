@@ -8,13 +8,13 @@
 
 ### Solve it once. Remember it for good.
 
-Long-term memory for Codex, Claude Code, Pi, and Antigravity. Private, local, and yours.
+Long-term memory for Codex, Claude Code, Pi, Antigravity, and Grok Build. Private, local, and yours.
 
 [![Latest release](https://img.shields.io/github/v/release/koed-labs/koed)](https://github.com/koed-labs/koed/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-24-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20WSL-lightgrey)
-[![Supported AI Clients](https://img.shields.io/badge/AI%20Clients-Codex%20%7C%20Claude%20Code%20%7C%20Pi-6e40c9)](#connect-an-ai-client)
+[![Supported AI Clients](https://img.shields.io/badge/AI%20Clients-Codex%20%7C%20Claude%20Code%20%7C%20Pi%20%7C%20Grok%20Build-6e40c9)](#connect-an-ai-client)
 
 [Benchmark](#benchmark) • [Features](#features) • [Quickstart](#quickstart) • [Connect an AI Client](#connect-an-ai-client) • [Documentation](#documentation)
 
@@ -48,7 +48,7 @@ without Koed. With Koed, 12 tasks improved with captured knowledge and estimated
 
 ## Features
 
-- **Zero-effort capture.** Koed records Codex, Claude Code, Pi, and Antigravity
+- **Zero-effort capture.** Koed records Codex, Claude Code, Pi, Antigravity, and Grok Build
   conversations in the background. There is nothing to copy, paste, or tag.
 - **Recall with receipts.** The `memory_answer` MCP tool gives your AI Client
   evidence with citations, so you can see where each answer came from.
@@ -135,6 +135,16 @@ You can also connect a client from the command line:
 | Claude Code                       | `2.1.227`                   | Desktop → **Preferences → Agents**   | [Claude Code integration](docs/claude-code-integration.md)                               |
 | Pi                                | `0.84.2`                    | `pnpm koed setup pi --json`          | [Pi integration](docs/pi-integration.md)                                                 |
 | Antigravity (Linux/WSL and macOS) | CLI `1.5.21` / App `2.37.0` | `pnpm koed setup antigravity --json` | [CLI](docs/antigravity-cli-integration.md) or [App](docs/antigravity-app-integration.md) |
+| Grok Build                        | Not established             | `pnpm koed setup grok-build --cli`   | [Grok Build integration](docs/grok-build-integration.md)                                 |
+
+Select **Grok Build** in onboarding or **Settings → AI models** to connect the
+CLI on Linux, WSL or Apple silicon Macs. On WSL, run Koed and the CLI in the
+same Linux distribution. On Apple silicon Macs, the same control also connects
+the Desktop editor. Use editor chat for Capture. The Agents
+Window did not provide a local transcript in our tests.
+New connections use your history range. Desktop shares settings with Cursor
+and can import compatible Cursor Conversations. The signed-in CLI also
+provides Memory Models.
 
 > [!IMPORTANT]
 > Each client works independently. If one client fails, the others continue to

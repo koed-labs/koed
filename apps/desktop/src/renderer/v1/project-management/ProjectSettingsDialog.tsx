@@ -48,7 +48,7 @@ import {
 } from "./folder-hint-suggestion.js";
 import { recordingOriginWarning } from "./proposal-text.js";
 import { clientOf, type SuggestionRow } from "./use-folder-suggestions.js";
-import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { ClientMarkId } from "../../views/personal/AiClientLogo.js";
 
 const pages = [
   { id: "general", name: "General", Icon: Settings2 },
@@ -355,10 +355,7 @@ export function ProjectSettingsDialog({
   const [now] = useState(Date.now);
   // Client and latest activity per Conversation, for the row's mark and age.
   const facts = useMemo(() => {
-    const map = new Map<
-      string,
-      { client?: SupportedMemoryModelDriverId; latestAt?: string }
-    >();
+    const map = new Map<string, { client?: ClientMarkId; latestAt?: string }>();
     for (const project of projects)
       for (const thread of project.threads)
         if (thread.sessionId && !map.has(thread.sessionId)) {

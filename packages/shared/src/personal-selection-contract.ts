@@ -20,7 +20,9 @@ export const personalProjectNativeRecallSourceSchema = z.enum([
   "claude-code",
   "pi",
   "antigravity-cli",
-  "antigravity-app"
+  "antigravity-app",
+  "grok-build-cli",
+  "grok-build-desktop"
 ]);
 export const personalProjectsRecallTargetSchema = z
   .object({

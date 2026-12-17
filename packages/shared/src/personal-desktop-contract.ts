@@ -444,6 +444,17 @@ export const personalConversationSourceReferenceSchema = z
   })
   .strict();
 
+export const personalThreadAiClientSchema = z.enum([
+  "codex",
+  "codex-cli",
+  "claude-code",
+  "pi",
+  "antigravity-cli",
+  "antigravity-app",
+  "grok-build-cli",
+  "grok-build-desktop"
+]);
+
 export const personalDesktopProjectThreadSchema = z
   .object({
     id: identifierSchema,
@@ -469,16 +480,7 @@ export const personalDesktopProjectThreadSchema = z
       .object({ id: identifierSchema, name: z.string().max(80) })
       .nullable()
       .optional(),
-    sourceAiClient: z
-      .enum([
-        "codex",
-        "codex-cli",
-        "claude-code",
-        "pi",
-        "antigravity-cli",
-        "antigravity-app"
-      ])
-      .nullable(),
+    sourceAiClient: personalThreadAiClientSchema.nullable(),
     projectId: identifierSchema,
     projectName: projectNameSchema,
     projectPath: localProjectPathSchema.nullable(),

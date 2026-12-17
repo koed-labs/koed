@@ -52,6 +52,8 @@ import { createClaudeHistoricalProviderAdapter } from "./claude-historical-impor
 import { startClaudeTranscriptWatcher } from "./claude-transcript-watcher.js";
 import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
 import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
+import { createGrokBuildHistoricalProvider } from "./grok-build-historical-import.js";
+import { startGrokBuildWatcher } from "./grok-build-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
 import { createAntigravityHistoricalProviderAdapter } from "./antigravity-historical-import.js";
 import { settleExcludedHistoricalSources } from "./automatic-historical-provider.js";
@@ -91,6 +93,7 @@ import {
   isAiClientConnected,
   connectionForAiClient,
   readAiClientConnections,
+  setGrokBuildHistory,
   readAntigravityHistoricalImportConsent,
   readAntigravityLiveCaptureConsent,
   type AiClientConnectionId
@@ -418,6 +421,7 @@ export interface LocalAiRuntimeServiceDependencies {
   startCodexTranscriptWatcher: typeof startCodexTranscriptWatcher;
   startClaudeTranscriptWatcher: typeof startClaudeTranscriptWatcher;
   startPiTranscriptWatcher?: typeof startPiTranscriptWatcher;
+  startGrokBuildWatcher?: typeof startGrokBuildWatcher;
   startAntigravityTranscriptWatcher?: typeof startAntigravityTranscriptWatcher;
   discoverConnectedAntigravityInstallations?: typeof discoverConnectedAntigravityInstallations;
   createClaudeHistoricalProviderAdapter?: typeof createClaudeHistoricalProviderAdapter;
@@ -447,6 +451,7 @@ const defaultServiceDependencies: LocalAiRuntimeServiceDependencies = {
   startCodexTranscriptWatcher,
   startClaudeTranscriptWatcher,
   startPiTranscriptWatcher,
+  startGrokBuildWatcher,
   startAntigravityTranscriptWatcher,
   discoverConnectedAntigravityInstallations,
   createClaudeHistoricalProviderAdapter,
@@ -500,12 +505,26 @@ export const startDefaultLocalAiRuntimeServices = async (
     AiClientConnectionId,
     CaptureHandle & { historyPending: boolean }
   >();
+  const grokWatchers = new Map<
+    "cli" | "desktop",
+    CaptureHandle & { revision: number }
+  >();
+  const grokHistory = new Map<
+    "cli" | "desktop",
+    CaptureHandle & { id: string }
+  >();
   let connectionTimer: NodeJS.Timeout | undefined;
   let reconciling: Promise<void> = Promise.resolve();
   const stopCaptures = async () => {
     clearInterval(connectionTimer);
     await reconciling;
-    const running = [...captures.values()];
+    const running = [
+      ...captures.values(),
+      ...grokWatchers.values(),
+      ...grokHistory.values()
+    ];
+    grokHistory.clear();
+    grokWatchers.clear();
     captures.clear();
     await Promise.all(running.map((capture) => capture.stop()));
   };
@@ -546,7 +565,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       ? readHistoricalWindowConfig(environment)
       : undefined;
     const startHistory = <Candidate>(
-      aiClient: AiClientConnectionId,
+      aiClient: string,
       adapter: HistoricalProviderAdapter<Candidate>,
       options?: { selectionScope: string; discoveryRetryMs: number }
     ) => {
@@ -764,11 +783,90 @@ export const startDefaultLocalAiRuntimeServices = async (
     // Koed reads an AI Client only while the User has connected it. Koed
     // Server records explicit connections after setup; follow that
     // record so connecting or disconnecting takes effect without a restart.
+    let grokCliRevision: number | undefined;
     let antigravityConnectionRevision: number | undefined;
     let antigravityProfileState: "default" | "isolated" | "invalid" = "default";
     let antigravityDiscoveryAfter = 0;
     const reconcileCaptures = async () => {
       let connections = readAiClientConnections(koedHome);
+      const grokRevision = connections?.clients["grok-build"]?.cli?.revision;
+      if (grokRevision !== grokCliRevision) {
+        grokCliRevision = grokRevision;
+        void capabilityPublisher
+          ?.refresh("grok-build")
+          .catch((error) =>
+            logger.warn({ err: error }, "Grok Build capability refresh failed")
+          );
+      }
+      const startGrok = dependencies.startGrokBuildWatcher;
+      if (startGrok && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1") {
+        const installations = ["cli", "desktop"] as const;
+        const grok = connections?.clients["grok-build"];
+        if (grok && historicalEnabled) {
+          const waiting = installations.filter(
+            (id) => grok[id]?.historyAwaitingRange
+          );
+          if (waiting.length) {
+            // Promote only the confirmed range choice. An explicit Stop import
+            // or Disconnect changes the revision and wins over this read.
+            setGrokBuildHistory(koedHome, waiting, grok.revision, true);
+            connections = readAiClientConnections(koedHome);
+          }
+        }
+        for (const installation of installations) {
+          const grant = connections?.clients["grok-build"]?.[installation];
+          const id = historicalEnabled ? grant?.historyId : undefined;
+          const previous = grokHistory.get(installation);
+          if (previous?.id !== id) {
+            await previous?.stop();
+            grokHistory.delete(installation);
+            if (id) {
+              const controller = new AbortController();
+              const adapter = createGrokBuildHistoricalProvider(
+                backgroundClient,
+                koedHome,
+                installation,
+                id,
+                controller.signal
+              );
+              const history = startHistory(adapter.aiClient, adapter, {
+                selectionScope: id,
+                discoveryRetryMs: 30_000
+              });
+              if (history)
+                grokHistory.set(installation, {
+                  id,
+                  async stop() {
+                    controller.abort();
+                    await history.stop();
+                  }
+                });
+            }
+          }
+          const running = grokWatchers.get(installation);
+          if (running?.revision === grant?.revision) continue;
+          await running?.stop();
+          grokWatchers.delete(installation);
+          if (grant) {
+            const onError = () =>
+              logger.warn({ installation }, "Grok Build Capture unavailable");
+            try {
+              const watcher = await startGrok(
+                backgroundClient,
+                koedHome,
+                installation,
+                onError
+              );
+              grokWatchers.set(installation, {
+                ...watcher,
+                revision: grant.revision
+              });
+            } catch {
+              onError();
+            }
+          }
+        }
+      }
       const antigravity = connections?.clients.antigravity;
       let discovered = false;
       if (
@@ -1137,7 +1235,7 @@ export const startLocalAiRuntime = async ({
             return;
           }
           const driver = z
-            .enum(["codex", "claude", "pi", "antigravity"])
+            .enum(["codex", "claude", "pi", "antigravity", "grok-build"])
             .optional()
             .parse(requestUrl.searchParams.get("driver") ?? undefined);
           const publications =

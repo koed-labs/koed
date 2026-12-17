@@ -53,6 +53,10 @@ describe("Commander help and lightweight actions", () => {
       "--provider"
     ],
     [["project", "anchor", "--help"], "--checkout-id", "--kind"],
+    [["setup", "--help"], "grok-build", "--import-history"],
+    [["check", "--help"], "grok-build", "--import-history"],
+    [["repair", "--help"], "grok-build", "--import-history"],
+    [["remove", "--help"], "grok-build", "--import-history"],
     [
       ["setup", "codex", "--help"],
       "--without-memory-guidance",

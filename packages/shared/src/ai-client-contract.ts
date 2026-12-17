@@ -78,7 +78,8 @@ export interface AiClientPermissionContract {
 export const supportedAiClientDriverIds = ["codex", "claude", "pi"] as const;
 export const supportedMemoryModelDriverIds = [
   ...supportedAiClientDriverIds,
-  "antigravity"
+  "antigravity",
+  "grok-build"
 ] as const;
 export type SupportedMemoryModelDriverId =
   (typeof supportedMemoryModelDriverIds)[number];

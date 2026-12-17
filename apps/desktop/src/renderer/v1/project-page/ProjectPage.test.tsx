@@ -222,6 +222,33 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it("labels the Grok Build icon in Project Conversations", async () => {
+  const api = {
+    loadConversationRecall: async () => ({
+      conversations: [],
+      indexAvailable: true
+    })
+  } as unknown as PersonalDesktopApi;
+  await act(async () =>
+    root.render(
+      <ProjectPage
+        project={project}
+        group={{
+          ...group,
+          conversations: [{ ...group.conversations[0]!, client: "grok-build" }]
+        }}
+        api={api}
+        revision={1}
+        onOpenConversation={vi.fn()}
+        onOpenQuestion={vi.fn()}
+      />
+    )
+  );
+  const icon = container.querySelector('.v1-project-client-mark[role="img"]');
+  expect(icon?.getAttribute("title")).toBe("Grok Build");
+  expect(icon?.getAttribute("aria-label")).toBe("Grok Build");
+});
+
 it("keeps Recall details and opens the Conversation from its title without showing snippets", async () => {
   const loadConversationRecall = vi.fn(async () => ({
     conversations: [quietRecall, activeRecall],

@@ -919,6 +919,37 @@ records an explicit `over_limit` state and may move the Team into `grace` with
 only that seat-caused grace state. External billing provider synchronization
 remains a later integration on top of this durable seat lifecycle state.
 
+## Grok Build Capture
+
+The Local AI Runtime follows the separate CLI and Desktop grants. Each
+Transcript Watcher checks its pending turns on startup, after a hook
+signal and every 30 seconds. The headless runtime skips both watchers.
+
+1. The watcher binds a completed request to the local API Token's User.
+   The local API checks the installation, device, Conversation and Folder.
+   It checks Capture Pause and the effective Capture Policy before the
+   watcher reads a transcript range.
+2. The watcher verifies any previous signed range and reads one completed
+   turn. The API checks the range digest and native message evidence.
+   It signs the source segment with the device key. A gap starts a new
+   generation. Byte offsets remain absolute. Line numbers count retained
+   records with one marker per gap.
+3. The API reads back the segment, projects the two messages and schedules
+   further processing. It advances the live cursor only after these steps.
+   After an interruption it can finish from the journal. Repeating a
+   native turn reuses its existing items. Another turn with the same text
+   has its own identity.
+
+Only the local API exposes this operation. Grok Build has no general raw
+message or transfer registration. New installations use the saved range for
+[Historical Import](raw-ingestion-projection.md#grok-build-historical-import).
+Onboarding waits for the User to confirm that range. If the User chooses
+**New conversations only**, Koed waits until the runtime starts with a
+history range. An explicit **Stop import** cancels that request.
+The Local AI Runtime starts a separate coordinator for each permission.
+It shares the batch scheduler with other AI Clients. Stopping the import
+leaves the live watcher running. See [native observations](raw-ingestion-projection.md#grok-build-observations).
+
 ## Ingestion
 
 Capture is provider-specific but follows one correctness boundary: each

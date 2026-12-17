@@ -1,6 +1,11 @@
 import {
   aiClientConnectionRevision,
   grantAiClientConnection,
+  grantGrokBuildConsent,
+  grokBuildRevision,
+  revokeGrokBuildConsent,
+  type GrokBuildInstallation,
+  type GrokBuildHistoryChoice,
   revokeAiClientConnection,
   type AiClientConnectionId
 } from "@koed-labs/shared/ai-client-connections";
@@ -16,7 +21,8 @@ import {
 // disconnects the client before touching its integration, so a failed or
 // interrupted removal never leaves capture running.
 
-const clientNames: Record<AiClientConnectionId, string> = {
+const clientNames: Record<AiClientConnectionId | "grok-build", string> = {
+  "grok-build": "Grok Build",
   codex: "Codex",
   claude: "Claude Code",
   pi: "Pi",
@@ -51,25 +57,33 @@ export const noteAiClientConnectionRevision = (
   }
 };
 
-export const connectAiClientAfterSetup = async <R extends OperationResult>({
-  client,
-  koedHome,
-  run,
-  verify,
-  historicalImport,
-  deferHistory,
-  antigravityUnified
-}: {
-  client: AiClientConnectionId;
+type SetupOptions<R> = {
   koedHome: string;
   run: () => Promise<R>;
   verify: (koedHome: string) => Promise<boolean>;
-  historicalImport?: true;
-  deferHistory?: boolean;
-  antigravityUnified?: true;
-}): Promise<R> => {
+} & (
+  | {
+      client: AiClientConnectionId;
+      historicalImport?: true;
+      deferHistory?: boolean;
+      antigravityUnified?: true;
+    }
+  | {
+      client: "grok-build";
+      history?: GrokBuildHistoryChoice;
+      registrations: Partial<Record<GrokBuildInstallation, string>>;
+    }
+);
+
+export const connectAiClientAfterSetup = async <R extends OperationResult>(
+  options: SetupOptions<R>
+): Promise<R> => {
+  const { client, koedHome, run, verify } = options;
   const name = clientNames[client];
-  const revision = noteAiClientConnectionRevision(koedHome, client);
+  const revision =
+    client === "grok-build"
+      ? grokBuildRevision(koedHome)
+      : noteAiClientConnectionRevision(koedHome, client);
   const result = await run();
   if (!result.ok) return result;
   if (result.koedHome !== koedHome)
@@ -90,12 +104,27 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
     );
   let granted = false;
   try {
-    granted = grantAiClientConnection(koedHome, client, revision, undefined, {
-      deferHistory,
-      historicalImport:
-        historicalImport ?? (antigravityUnified ? "default" : undefined),
-      antigravityUnified
-    });
+    granted =
+      options.client === "grok-build"
+        ? grantGrokBuildConsent(
+            koedHome,
+            revision,
+            options.registrations,
+            options.history
+          )
+        : grantAiClientConnection(
+            koedHome,
+            options.client,
+            revision,
+            undefined,
+            {
+              deferHistory: options.deferHistory,
+              historicalImport:
+                options.historicalImport ??
+                (options.antigravityUnified ? "default" : undefined),
+              antigravityUnified: options.antigravityUnified
+            }
+          );
   } catch (error) {
     return failed(
       result,
@@ -110,20 +139,24 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
       );
 };
 
-export const disconnectAiClientThenRemove = <R extends OperationResult>({
-  client,
-  koedHome,
-  remove,
-  antigravityUnified
-}: {
-  client: AiClientConnectionId;
-  koedHome: string;
-  remove: () => R;
-  antigravityUnified?: true;
-}): R => {
+export const disconnectAiClientThenRemove = <R extends OperationResult>(
+  options: {
+    koedHome: string;
+    remove: () => R;
+  } & (
+    | { client: AiClientConnectionId; antigravityUnified?: true }
+    | { client: "grok-build"; installations: readonly GrokBuildInstallation[] }
+  )
+): R => {
+  const { client, koedHome, remove } = options;
   let revocationError: string | null = null;
   try {
-    revokeAiClientConnection(koedHome, client, { antigravityUnified });
+    if (options.client === "grok-build")
+      revokeGrokBuildConsent(koedHome, options.installations);
+    else
+      revokeAiClientConnection(koedHome, options.client, {
+        antigravityUnified: options.antigravityUnified
+      });
   } catch (error) {
     revocationError = error instanceof Error ? error.message : String(error);
   }
@@ -150,6 +183,8 @@ export const verifyAiClientIntegration = async (
     return checkAntigravityProductIntegration(koedHome, environment).ok;
   if (client === "antigravity-app")
     return checkAntigravityIntegration(koedHome, "app").ok;
+  if (client !== "codex" && client !== "claude" && client !== "pi")
+    return false;
   const status = await collectStatus(
     { ...environment, KOED_HOME: koedHome },
     { ...dependencies, revokeAiClientConnection: () => false }

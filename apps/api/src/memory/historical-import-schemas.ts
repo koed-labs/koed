@@ -1,5 +1,6 @@
 import {
   antigravityAppSourceAdapter,
+  grokBuildSourceAdapters,
   antigravityCliSourceAdapter,
   HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
   HISTORICAL_IMPORT_BATCH_MAX_ITEMS
@@ -90,8 +91,11 @@ export const createHistoricalImportSourceSchema = z
       "claude",
       "pi",
       antigravityCliSourceAdapter.sourceKind,
+      grokBuildSourceAdapters.cli.sourceKind,
+      grokBuildSourceAdapters.desktop.sourceKind,
       antigravityAppSourceAdapter.sourceKind
     ]),
+    grokHistoryId: z.uuid().optional(),
     antigravityHistoryConsentId: z.uuid().optional(),
     maxFrontierOffset: boundedOffset.optional(),
     sourceEventFrom: z.string().datetime({ offset: true }).optional(),
@@ -195,6 +199,8 @@ const historicalConversationItem = (maximumTextLength: number) =>
           "claude-code-transcript-v1",
           "pi-session-v1",
           antigravityCliSourceAdapter.sourceAdapterVersion,
+          grokBuildSourceAdapters.cli.sourceAdapterVersion,
+          grokBuildSourceAdapters.desktop.sourceAdapterVersion,
           antigravityAppSourceAdapter.sourceAdapterVersion
         ])
         .optional(),
@@ -270,6 +276,7 @@ export const historicalImportBatchSchema = z
     segmentIndex: z.number().int().nonnegative().max(2_147_483_647),
     lastVerifiedDigest: digest,
     parserState: z.record(z.string(), z.unknown()).optional(),
+    grokHistoryId: z.uuid().optional(),
     antigravityHistoryConsentId: z.uuid().optional(),
     skippedRecordCount: boundedCounter.optional(),
     malformedRecordCount: boundedCounter.optional(),
@@ -336,6 +343,7 @@ export const historicalImportJournalRangeSchema = z
     sourceOffset: boundedOffset,
     segmentIndex: z.number().int().nonnegative().max(2_147_483_647),
     lastVerifiedDigest: digest,
+    grokHistoryId: z.uuid().optional(),
     antigravityHistoryConsentId: z.uuid().optional(),
     // Codex items depend on the thread they belong to, which only the
     // importer's selection knows.

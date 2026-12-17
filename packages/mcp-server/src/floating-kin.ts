@@ -5,6 +5,7 @@ import {
   floatingKinEvidenceBudgetBytes,
   floatingKinEvidenceLimit,
   floatingKinSummarySchema,
+  isSupportedMemoryModelDriverId,
   projectSummaryAnchorSourceIdSchema,
   projectSummaryInstructions,
   projectSummaryPrompt,
@@ -25,6 +26,7 @@ import {
 import { resolveConfiguredLocalAiClientInstance } from "./ai-client-instance-registry.js";
 import {
   ClaudeSummaryClientError,
+  aiClientExecutionIdentity,
   runAiClientJsonTask,
   type AiClientProvider,
   type AiClientRunConfig
@@ -252,13 +254,7 @@ async function resolveAssignment(
         reasoningEffort,
         timeoutMs
       } = setting;
-      if (
-        provider !== "codex" &&
-        provider !== "claude" &&
-        provider !== "pi" &&
-        provider !== "antigravity"
-      )
-        return null;
+      if (!isSupportedMemoryModelDriverId(provider)) return null;
       const instance = resolveConfiguredLocalAiClientInstance({
         instanceId: aiClientInstanceId,
         driverId: provider,
@@ -407,12 +403,10 @@ async function synthesize(
       datedEvidence[0]?.occurredAt ?? new Date().toISOString()
     ),
     truncated: evidence.truncated,
-    client:
-      config.provider === "claude"
-        ? "claude-code"
-        : config.provider === "antigravity"
-          ? "antigravity-cli"
-          : config.provider,
+    client: aiClientExecutionIdentity(
+      config.provider,
+      config.aiClientInstanceId
+    ).sourceRuntime,
     model: result.model,
     effort: config.reasoningEffort || null
   });

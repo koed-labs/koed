@@ -4,19 +4,13 @@ import type { PersonalDesktopConversationRecall } from "@koed-labs/shared/person
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { SidebarConversation } from "../project-sidebar-model.js";
 import { recallQuestionPreview } from "../recall-activity-model.js";
+import { clients } from "../onboarding/model.js";
 import { conversationTime } from "./presentation.js";
 import { ConversationRecallStatus } from "./ConversationRecall.js";
 import { ConversationSummaryCard } from "./ConversationSummaryCard.js";
 import type { ConversationSummaryCards } from "./use-conversation-summary.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const CLIENTS = [
-  ["codex", "Codex"],
-  ["claude", "Claude Code"],
-  ["pi", "Pi"],
-  ["antigravity", "Antigravity"],
-  [null, "Unknown client"]
-] as const;
 
 function ProjectTime({
   value,
@@ -139,7 +133,8 @@ export function ConversationRow({
   const bodyId = useId();
   const [open, setExpanded] = useState(defaultExpanded);
   const expanded = alwaysExpanded || open;
-  const clientLabel = CLIENTS.find(([client]) => client === row.client)?.[1];
+  const clientLabel =
+    clients.find(({ id }) => id === row.client)?.label ?? "Unknown client";
   const summarySessionId = summaryCards?.resources.conversation
     ? row.sessionId
     : undefined;

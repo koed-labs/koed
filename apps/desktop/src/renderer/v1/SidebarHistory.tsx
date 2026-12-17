@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties
+} from "react";
 import { Popover } from "@koed-labs/ui";
 import { ArrowRight, ChevronUp, FileClock, TriangleAlert } from "lucide-react";
 import {
@@ -124,10 +130,18 @@ export function SidebarHistory({
   const priority =
     admission?.admitted === false &&
     admission.reason === "live_projection_pressure";
-  const liveIds =
-    available && projection?.liveRows
-      ? (projection.liveClients ?? noClients)
-      : null;
+  const liveIds = useMemo(() => {
+    if (!available || !projection?.liveRows) return null;
+    return [
+      ...new Set(
+        (projection.liveClients ?? noClients).map((id: string) =>
+          id === "grok-build-cli" || id === "grok-build-desktop"
+            ? "grok-build"
+            : id
+        )
+      )
+    ];
+  }, [available, projection?.liveRows, projection?.liveClients]);
   const clients = historyClients(
     status,
     stopped ? snapshot?.stoppedProgress : status?.historicalIngestion,

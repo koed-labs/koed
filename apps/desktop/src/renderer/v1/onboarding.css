@@ -412,7 +412,8 @@
   height: 30px;
   margin-inline: -2px;
 }
-.lp-client-icon-antigravity {
+.lp-client-mark {
+  fill: currentColor;
   background: none;
   color: var(--lp-text);
 }

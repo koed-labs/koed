@@ -108,6 +108,7 @@ export interface KoedServerStatus {
     configured: boolean;
     detected?: boolean;
   };
+  grokBuild?: import("./grok-build-product.js").GrokBuildReport;
   antigravityApp?: KoedServerComponentStatus & {
     configured: boolean;
     detected: boolean;
@@ -127,7 +128,13 @@ export interface KoedServerStatus {
     HistoricalIngestionProgress
   > &
     Partial<
-      Record<"antigravity" | "antigravity-app", HistoricalIngestionProgress>
+      Record<
+        | "antigravity"
+        | "antigravity-app"
+        | "grok-build-cli"
+        | "grok-build-desktop",
+        HistoricalIngestionProgress
+      >
     >;
   /**
    * Content-free Diagnostic Status; null when the API could not report it,

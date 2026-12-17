@@ -125,6 +125,21 @@ const type = async (value: string) => {
   });
 };
 describe("History settings", () => {
+  it("explains a Grok Build timestamp skip in Import status", async () => {
+    status.status!.historicalIngestion!["grok-build-cli"] = {
+      ...progress,
+      outcomes: {
+        ...progress.outcomes!,
+        skipReasons: { grok_history_invalid_timestamp: 1 }
+      }
+    };
+    await render();
+    await click("Grok Build");
+    await click("View reasons");
+    expect(mount.textContent).toContain(
+      "A Grok Build timestamp was missing, unsupported or inconsistent with the Conversation."
+    );
+  });
   it("shows coordinator outcomes, updates without losing the selection and explains skipped history", async () => {
     await render();
     expect(field().value).toBe("30");

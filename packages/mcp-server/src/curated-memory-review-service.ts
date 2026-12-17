@@ -16,6 +16,7 @@ const localReviewerByTransport = {
   app_server: "local_codex_app_server",
   agent_sdk: "local_claude_agent_sdk",
   pi_rpc: "local_pi_rpc",
+  grok_build_cli: "local_grok_build_cli",
   antigravity_cli: "local_antigravity_cli"
 } satisfies Record<AiClientTransport, string>;
 

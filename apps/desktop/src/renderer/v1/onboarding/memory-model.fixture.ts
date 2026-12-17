@@ -26,6 +26,9 @@ const fixtureModels = {
   codex: [gpt, { ...gpt, model: "gpt-6-luna", displayName: "GPT-6 Luna" }],
   claude: [sonnet, { ...sonnet, model: "haiku", displayName: "Haiku 5.5" }],
   pi: [gpt, sonnet],
+  "grok-build": [
+    { model: "grok-4.7", displayName: "grok-4.7", provider: "xai" }
+  ],
   antigravity: [
     {
       model: "gemini-4-hydrogen-low",
@@ -47,7 +50,8 @@ const fixtureModels = {
 
 export function memoryModelFixture(
   connected: () => readonly ClientId[],
-  requiresPrivateProfile: () => boolean | "signed_out" = () => false
+  requiresPrivateProfile: () => boolean | "signed_out" = () => false,
+  grokEfforts: string[] = []
 ) {
   let settings: LocalAiClientReadModel["settings"] = [];
   const defaults = Object.fromEntries(
@@ -99,7 +103,7 @@ export function memoryModelFixture(
           },
           models: fixtureModels[i.driverId].map((model) => {
             const fullId =
-              i.driverId === "antigravity"
+              i.driverId === "antigravity" || i.driverId === "grok-build"
                 ? model.model
                 : model.provider + "/" + model.model;
             return {
@@ -107,9 +111,11 @@ export function memoryModelFixture(
               id: i.driverId === "pi" ? fullId : model.model,
               fullId,
               reasoningEfforts:
-                i.driverId === "antigravity"
-                  ? ["none"]
-                  : ["low", "medium", "high"]
+                i.driverId === "grok-build"
+                  ? ["none", ...grokEfforts]
+                  : i.driverId === "antigravity"
+                    ? ["none"]
+                    : ["low", "medium", "high"]
             };
           })
         };

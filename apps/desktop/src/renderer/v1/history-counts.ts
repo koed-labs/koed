@@ -1,15 +1,19 @@
 import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
 
+// Combined rows retain the original checkpoints. A settled import can have
+// saved outcomes while its sibling still has live indexing counts.
+export type HistoryProgress = Progress & { sources?: readonly Progress[] };
+
 // The legacy skipped count describes the root thread. A skipped root can
 // contain retained history, so prefer the mutually exclusive family outcomes.
-export function historyCounts(imports: readonly Progress[]) {
+export function historyCounts(imports: readonly HistoryProgress[]) {
   let selected = 0,
     searchable = 0,
     pending = 0,
     partial = 0,
     skipped = 0;
   let known = imports.length > 0;
-  for (const p of imports) {
+  for (const p of imports.flatMap((item) => item.sources ?? [item])) {
     const gaps = p.outcomes?.partiallyImported ?? 0;
     const omitted = p.outcomes?.skipped ?? p.skipped;
     partial += gaps;
