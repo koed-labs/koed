@@ -237,15 +237,19 @@ const validSelection = (
 
 const loadState = (
   statePath: string,
-  selectionScope?: string
+  selectionScope?: string,
+  restoring = false
 ): HistoricalIngestionCoordinatorState => {
   try {
     const value = JSON.parse(readFileSync(statePath, "utf8")) as Record<
       string,
       unknown
     >;
-    if (value.selectionScope !== selectionScope)
+    if (value.selectionScope !== selectionScope) {
+      // Only ordinary startup can treat a new consent grant as a fresh import.
+      if (restoring) throw new Error("historical_ingestion_scope_mismatch");
       return emptyState(selectionScope);
+    }
     if (
       (value.version !== 1 && value.version !== STATE_VERSION) ||
       typeof value.selectionFrozen !== "boolean" ||
@@ -305,7 +309,7 @@ const loadState = (
     };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR")
+    if (!restoring && (code === "ENOENT" || code === "ENOTDIR"))
       return emptyState(selectionScope);
     throw new Error("historical_ingestion_state_unreadable", { cause: error });
   }
@@ -344,7 +348,7 @@ export const historicalPassErrorCode = (error: unknown): string => {
   return "historical_ingestion_pass_failed";
 };
 
-export const startHistoricalIngestionCoordinator = <Candidate>(input: {
+interface CoordinatorOptions<Candidate> {
   adapter: HistoricalProviderAdapter<Candidate>;
   koedHome: string;
   retryMs: number;
@@ -355,13 +359,93 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   now?: () => Date;
   onError?: (code: string) => void;
   settleExcluded?(candidateIds: ReadonlySet<string>): Promise<void>;
-}): HistoricalIngestionCoordinatorHandle<Candidate> => {
+}
+
+export const startHistoricalIngestionCoordinator = <Candidate>(
+  input: CoordinatorOptions<Candidate>
+): HistoricalIngestionCoordinatorHandle<Candidate> => {
+  let awaitingActivation = false;
+  try {
+    return openCoordinator(input, false);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      ![
+        "historical_ingestion_state_unreadable",
+        "codex_activation_checkpoint_unreadable"
+      ].includes(error.message)
+    )
+      throw error;
+    awaitingActivation =
+      error.message === "codex_activation_checkpoint_unreadable";
+    input.onError?.(error.message);
+  }
+
+  // A transient read error must not become a new selection. Keep only the
+  // latest inventory while waiting; do not hold the shared discovery lease.
+  type Handle = HistoricalIngestionCoordinatorHandle<Candidate>;
+  let resumed: Handle | undefined;
+  let pending: Parameters<Handle["offerCandidates"]> | undefined;
+  let stopped = false;
+  const retry = setInterval(
+    () => {
+      let opened: Handle;
+      try {
+        opened = openCoordinator(input, true, awaitingActivation);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === "codex_activation_checkpoint_unreadable"
+        )
+          awaitingActivation = true;
+        return;
+      }
+      if (pending) {
+        try {
+          opened.offerCandidates(...pending);
+        } catch (error) {
+          // The checkpoint may be readable before a plan can be saved.
+          // Release this attempt's discovery wait and keep the latest offer.
+          void opened.stop();
+          input.onError?.(historicalPassErrorCode(error));
+          return;
+        }
+      }
+      resumed = opened;
+      pending = undefined;
+      clearInterval(retry);
+    },
+    Math.max(30_000, input.retryMs)
+  );
+  retry.unref();
+  return {
+    offerCandidates(...args) {
+      if (stopped) return;
+      if (resumed) resumed.offerCandidates(...args);
+      else pending = args;
+    },
+    selectionFor: (id) => resumed?.selectionFor(id),
+    snapshot: () => resumed?.snapshot() ?? emptyState(input.selectionScope),
+    async stop() {
+      stopped = true;
+      clearInterval(retry);
+      pending = undefined;
+      await resumed?.stop();
+    }
+  };
+};
+
+const openCoordinator = <Candidate>(
+  input: CoordinatorOptions<Candidate>,
+  restoring: boolean,
+  awaitingActivation = false
+): HistoricalIngestionCoordinatorHandle<Candidate> => {
   const statePath = path.join(
     input.koedHome,
     "state",
     `${input.adapter.aiClient}-historical-ingestion.json`
   );
-  let state = loadState(statePath, input.selectionScope);
+  let state = loadState(statePath, input.selectionScope, restoring);
   if (
     state.selectionFrozen &&
     !state.fullInventory &&
@@ -384,6 +468,15 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     !state.history
       ? input.adapter.legacyActivationAt?.(input.koedHome)
       : undefined;
+  // A checkpoint can briefly disappear while being repaired. A previously
+  // unreadable activation date must not turn into an unanchored legacy run.
+  if (
+    awaitingActivation &&
+    state.selectionFrozen &&
+    !state.history &&
+    !legacyAnchor
+  )
+    throw new Error("codex_activation_checkpoint_unreadable");
   const depth =
     config.lookbackDays ??
     inheritedHistoryLookback(

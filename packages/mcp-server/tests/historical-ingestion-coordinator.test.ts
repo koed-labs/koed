@@ -27,6 +27,7 @@ import {
 } from "../src/historical-ingestion-coordinator.js";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import { buildCodexHistoricalJournalRange } from "../src/codex-transcript-parser.js";
+import { readCodexWatcherActivation } from "../src/codex-transcript-watcher.js";
 import * as codexJournal from "../src/codex-transcript-journal.js";
 import { historicalCompletionOutcome } from "../src/automatic-historical-provider.js";
 import {
@@ -426,6 +427,265 @@ describe("historical window configuration", () => {
 });
 
 describe("provider-owned historical discovery", () => {
+  it("holds malformed and differently scoped repairs until the matching grant returns", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const file = path.join(directory, "scoped-historical-ingestion.json");
+    writeFileSync(file, "{");
+    const discoverCandidates = vi.fn(async () => [] as string[]);
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "scoped",
+      candidateId: (id) => id,
+      discoverCandidates,
+      selectCandidates: () => [],
+      processNextBatch: async ({ selection }) => ({
+        state: "completed",
+        selection
+      })
+    };
+    const checkpoint = {
+      version: 1,
+      fullInventory: true,
+      selectionFrozen: true,
+      runCompleted: true,
+      selections: []
+    };
+    vi.useFakeTimers();
+    const options = {
+      adapter,
+      koedHome,
+      selectionScope: "active",
+      retryMs: 1000
+    };
+    const coordinator = startHistoricalIngestionCoordinator(options);
+    try {
+      for (const invalid of [{}, { ...checkpoint, selectionScope: "prior" }]) {
+        const bytes = JSON.stringify(invalid);
+        writeFileSync(file, bytes);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(readFileSync(file, "utf8")).toBe(bytes);
+        expect(discoverCandidates).not.toHaveBeenCalled();
+      }
+      writeFileSync(
+        file,
+        JSON.stringify({ ...checkpoint, selectionScope: "active" })
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(coordinator.snapshot().runCompleted).toBe(true);
+      await coordinator.stop();
+      const next = startHistoricalIngestionCoordinator({
+        ...options,
+        selectionScope: "next"
+      });
+      try {
+        expect(discoverCandidates).toHaveBeenCalledTimes(1);
+      } finally {
+        await next.stop();
+      }
+    } finally {
+      await coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a buffered inventory after the checkpoint becomes readable before it is writable", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const file = path.join(directory, "buffered-historical-ingestion.json");
+    writeFileSync(file, "{");
+    const seen: string[] = [];
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "buffered",
+      candidateId: (id) => id,
+      selectCandidates: (ids, now) =>
+        ids.map((candidateId) => ({
+          candidateId,
+          aiClient: "buffered",
+          frontierOffset: 123,
+          frontierLine: 1,
+          latestActivityAt: now.toISOString()
+        })),
+      async processNextBatch({ selection }) {
+        seen.push(selection.candidateId);
+        return { state: "completed", selection };
+      }
+    };
+    vi.useFakeTimers();
+    const scheduler = createHistoricalBatchScheduler(60_000);
+    const onError = vi.fn();
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter,
+      koedHome,
+      retryMs: 1000,
+      onError,
+      batchScheduler: scheduler
+    });
+    try {
+      coordinator.offerCandidates(["stale"]);
+      coordinator.offerCandidates(["saved"]);
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: false,
+          runCompleted: false,
+          selections: []
+        })
+      );
+      const blocked = file + "." + process.pid + ".tmp";
+      mkdirSync(blocked);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(onError).toHaveBeenCalledWith(
+        "historical_ingestion_state_persist_failed"
+      );
+      expect(seen).toEqual([]);
+      rmSync(blocked, { recursive: true });
+      const otherClient = vi.fn(async () => undefined);
+      const other = scheduler.runExclusive(otherClient);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(otherClient).toHaveBeenCalledTimes(1);
+      await other;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(seen).toEqual(["saved"]);
+    } finally {
+      await coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["repair", "disconnect"])(
+    "holds a damaged checkpoint until %s",
+    async (mode) => {
+      const koedHome = temporaryDirectory();
+      const directory = path.join(koedHome, "state");
+      mkdirSync(directory);
+      const file = path.join(directory, "held-historical-ingestion.json");
+      writeFileSync(file, "{");
+      const onError = vi.fn();
+      const seen: number[] = [];
+      const adapter: HistoricalProviderAdapter<string> = {
+        aiClient: "held",
+        candidateId: (id) => id,
+        selectCandidates: () => [],
+        async processNextBatch({ selection }) {
+          seen.push(selection.frontierOffset);
+          return { state: "completed", selection };
+        }
+      };
+      vi.useFakeTimers();
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter,
+        koedHome,
+        onError,
+        retryMs: 1000
+      });
+      try {
+        coordinator.offerCandidates(["saved"]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(onError).toHaveBeenCalledWith(
+          "historical_ingestion_state_unreadable"
+        );
+        expect(readFileSync(file, "utf8")).toBe("{");
+        expect(seen).toEqual([]);
+        rmSync(file);
+        await vi.advanceTimersByTimeAsync(30_000);
+        if (mode === "disconnect") await coordinator.stop();
+        writeFileSync(
+          file,
+          JSON.stringify({
+            version: 1,
+            selectionFrozen: true,
+            runCompleted: false,
+            selections: [
+              {
+                candidateId: "saved",
+                aiClient: "held",
+                frontierOffset: 123,
+                frontierLine: 2,
+                latestActivityAt: "2026-01-01T00:00:00Z"
+              }
+            ]
+          })
+        );
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(seen).toEqual(mode === "repair" ? [123] : []);
+      } finally {
+        await coordinator.stop();
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it("resumes a frozen selection after the legacy activation checkpoint is repaired", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const activation = path.join(directory, "codex-transcript-watcher.json");
+    writeFileSync(activation, "{");
+    const saved = {
+      candidateId: "saved",
+      aiClient: "codex",
+      frontierOffset: 123,
+      frontierLine: 2,
+      latestActivityAt: "2026-01-01T00:00:00.000Z"
+    };
+    writeFileSync(
+      path.join(directory, "codex-historical-ingestion.json"),
+      JSON.stringify({
+        version: 1,
+        selectionFrozen: true,
+        runCompleted: false,
+        selections: [saved]
+      })
+    );
+    const onError = vi.fn();
+    const seen: number[] = [];
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "codex",
+      legacyActivationAt: readCodexWatcherActivation,
+      candidateId: (id) => id,
+      selectCandidates: () => [{ ...saved, frontierOffset: 999 }],
+      async processNextBatch({ selection }) {
+        seen.push(selection.frontierOffset);
+        return { state: "completed", selection };
+      }
+    };
+    vi.useFakeTimers();
+    try {
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter,
+        koedHome,
+        retryMs: 1000,
+        onError
+      });
+      try {
+        coordinator.offerCandidates(["saved"]);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(onError).toHaveBeenCalledWith(
+          "codex_activation_checkpoint_unreadable"
+        );
+        expect(seen).toEqual([]);
+        const activatedAt = "2026-01-02T00:00:00.000Z";
+        rmSync(activation);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(seen).toEqual([]);
+        writeFileSync(
+          activation,
+          JSON.stringify({ version: 5, baselineFileFrontiers: {}, activatedAt })
+        );
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(coordinator.snapshot().history?.anchorAt).toBe(activatedAt);
+        expect(seen).toEqual([123]);
+      } finally {
+        await coordinator.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([0, 1])(
     "finishes %i skipped selections locally without scheduling retries",
     async (count) => {

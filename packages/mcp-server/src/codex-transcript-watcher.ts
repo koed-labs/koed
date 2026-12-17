@@ -280,6 +280,12 @@ const watcherStatePath = (
 ): string =>
   path.join(config.koedHome, "state", "codex-transcript-watcher.json");
 
+type DiscoveryPage = {
+  files: string[];
+  cycleComplete: boolean;
+  directoryError?: Error;
+};
+
 type ConversationFrontier = { frontier: number; tailDigest: string };
 
 type WatcherActivationState = {
@@ -297,7 +303,8 @@ const emptyActivationState = (): WatcherActivationState => ({
 });
 
 const readActivationState = (
-  config: Pick<CodexTranscriptWatcherConfig, "koedHome">
+  config: Pick<CodexTranscriptWatcherConfig, "koedHome">,
+  restoring = false
 ): WatcherActivationState => {
   try {
     const parsed = JSON.parse(
@@ -309,7 +316,31 @@ const readActivationState = (
       baselineFileFrontiers?: unknown;
       baselineConversationFrontiers?: unknown;
     };
-    if (parsed.version !== WATCHER_VERSION) return emptyActivationState();
+    if (parsed.version !== WATCHER_VERSION) {
+      if (
+        !restoring &&
+        typeof parsed.version === "number" &&
+        Number.isInteger(parsed.version) &&
+        parsed.version > 0 &&
+        parsed.version < WATCHER_VERSION
+      )
+        return emptyActivationState();
+      throw new Error("invalid_version");
+    }
+    // The original v5 writer included file frontiers. The Conversation
+    // frontier map was introduced later without changing the version.
+    if (parsed.baselineFileFrontiers === undefined)
+      throw new Error("missing_file_frontiers");
+    for (const map of [
+      parsed.baselineFileFrontiers,
+      parsed.baselineConversationFrontiers
+    ]) {
+      if (
+        map !== undefined &&
+        (!map || typeof map !== "object" || Array.isArray(map))
+      )
+        throw new Error("invalid_frontiers");
+    }
     const frontiers = new Map<string, number | null>();
     if (
       parsed.baselineFileFrontiers &&
@@ -326,7 +357,7 @@ const readActivationState = (
           frontier >= 0
         ) {
           frontiers.set(fileKey, frontier);
-        }
+        } else throw new Error("invalid_frontier");
       }
     }
     const conversationFrontiers = new Map<string, ConversationFrontier>();
@@ -349,18 +380,27 @@ const readActivationState = (
           /^[0-9a-f]{64}$/.test(tailDigest)
         ) {
           conversationFrontiers.set(sessionId, { frontier, tailDigest });
-        }
+        } else throw new Error("invalid_conversation_frontier");
       }
     }
     const activatedAt =
       parsed.activatedAtMs ?? Date.parse(parsed.activatedAt ?? "");
+    if (
+      (parsed.activatedAtMs !== undefined ||
+        parsed.activatedAt !== undefined) &&
+      (!Number.isFinite(activatedAt) ||
+        !Number.isFinite(new Date(activatedAt).getTime()))
+    )
+      throw new Error("invalid_activation");
     return {
       activatedAt: Number.isFinite(activatedAt) ? activatedAt : null,
       baselineFileFrontiers: frontiers,
       baselineConversationFrontiers: conversationFrontiers
     };
-  } catch {
-    return emptyActivationState();
+  } catch (error) {
+    if (!restoring && (error as NodeJS.ErrnoException).code === "ENOENT")
+      return emptyActivationState();
+    throw new Error("codex_activation_checkpoint_unreadable", { cause: error });
   }
 };
 
@@ -431,13 +471,15 @@ const frontierTailDigest = (
 };
 
 class BoundedTranscriptDiscovery {
+  private directoryError?: Error;
   private directories: string[] = [];
   private current?: { path: string; entries: Dirent[]; index: number };
 
   constructor(private readonly config: CodexTranscriptWatcherConfig) {}
 
-  async scan(): Promise<{ files: string[]; cycleComplete: boolean }> {
+  async scan(): Promise<DiscoveryPage> {
     if (!this.current && this.directories.length === 0) {
+      this.directoryError = undefined;
       this.directories.push(...this.config.roots);
     }
     const files: string[] = [];
@@ -473,6 +515,7 @@ class BoundedTranscriptDiscovery {
     }
     return {
       files,
+      directoryError: this.directoryError,
       cycleComplete: !this.current && this.directories.length === 0
     };
   }
@@ -486,13 +529,22 @@ class BoundedTranscriptDiscovery {
       const directory = this.directories.shift()!;
       try {
         const details = await lstat(directory);
-        if (details.isSymbolicLink() || !details.isDirectory()) continue;
+        if (details.isSymbolicLink()) continue;
+        if (!details.isDirectory()) throw new Error("not_a_directory");
         const entries = await readdir(directory, { withFileTypes: true });
         entries.sort((left, right) => right.name.localeCompare(left.name));
         this.current = { path: directory, entries, index: 0 };
         return true;
-      } catch {
-        // Missing/inaccessible supported roots are retried next full cycle.
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        // Keep visiting healthy roots for live capture. A single failure
+        // invalidates the entire inventory, including later bounded pages.
+        this.directoryError ??= new Error(
+          "codex_discovery_directory_unreadable",
+          {
+            cause: error
+          }
+        );
       }
     }
     return false;
@@ -504,7 +556,9 @@ export const discoverCodexTranscripts = async (
 ): Promise<string[]> => {
   const discovery = new BoundedTranscriptDiscovery(config);
   try {
-    return (await discovery.scan()).files;
+    const page = await discovery.scan();
+    if (page.directoryError) throw page.directoryError;
+    return page.files;
   } finally {
     discovery.close();
   }
@@ -713,11 +767,9 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   private readonly config: CodexTranscriptWatcherConfig;
   private readonly client: CodexTranscriptWatcherClient;
   private activatedAt: number | null;
-  private readonly baselineFileFrontiers: Map<string, number | null>;
-  private readonly baselineConversationFrontiers: Map<
-    string,
-    ConversationFrontier
-  >;
+  private activationPending = false;
+  private baselineFileFrontiers: Map<string, number | null>;
+  private baselineConversationFrontiers: Map<string, ConversationFrontier>;
   private readonly discovery: BoundedTranscriptDiscovery;
   private readonly compressedReader: CodexCompressedTranscriptReader;
   private readonly historyMetadataReader?: CodexHistoryMetadataReader;
@@ -793,7 +845,13 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     this.config = config;
     this.historicalObserver = historicalObserver;
     this.historyMetadataReader = historyMetadataReader;
-    const activationState = readActivationState(config);
+    let activationState: WatcherActivationState;
+    try {
+      activationState = readActivationState(config);
+    } catch {
+      this.activationPending = true;
+      activationState = emptyActivationState();
+    }
     this.activatedAt = activationState.activatedAt;
     this.baselineFileFrontiers = activationState.baselineFileFrontiers;
     this.baselineConversationFrontiers =
@@ -928,6 +986,15 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     }
   }
 
+  private async processDiscoveryPage(discovery: DiscoveryPage): Promise<void> {
+    this.metrics.filesDiscovered += discovery.files.length;
+    for (const transcriptPath of discovery.files) {
+      if (this.stopped) break;
+      await this.serviceFilesystemHints();
+      await this.processPathOnce(transcriptPath, this.discoverySweepActive);
+    }
+  }
+
   private async runScan(): Promise<void> {
     this.historyMetadataReads.clear();
     this.historyMetadataFailures.clear();
@@ -935,6 +1002,15 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     this.metrics.lastScanAt = new Date().toISOString();
     const failuresBefore = this.failureCount;
     try {
+      if (this.activationPending) {
+        const restored = readActivationState(this.config, true);
+        this.activatedAt = restored.activatedAt;
+        this.baselineFileFrontiers = restored.baselineFileFrontiers;
+        this.baselineConversationFrontiers =
+          restored.baselineConversationFrontiers;
+        this.activationPending = false;
+        if (this.activatedAt !== null) this.metrics.state = "running";
+      }
       const periodicPoll = this.periodicPollRequested;
       this.periodicPollRequested = false;
       if (
@@ -953,7 +1029,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         this.historicalInventoryIncomplete = false;
         this.historicalCandidates.clear();
       }
-      let discovery = { files: [] as string[], cycleComplete: true };
+      let discovery: DiscoveryPage = { files: [], cycleComplete: true };
       if (this.discoverySweepActive) {
         discovery = await this.discovery.scan();
       } else if (periodicPoll) {
@@ -964,11 +1040,21 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           newest.close();
         }
       }
-      this.metrics.filesDiscovered += discovery.files.length;
-      for (const transcriptPath of discovery.files) {
-        if (this.stopped) break;
-        await this.serviceFilesystemHints();
-        await this.processPathOnce(transcriptPath, this.discoverySweepActive);
+      await this.processDiscoveryPage(discovery);
+      if (discovery.directoryError) {
+        if (this.discoverySweepActive) {
+          if (discovery.cycleComplete) {
+            // Restart with fresh candidates on the next wake or poll. Avoid
+            // spinning on a permanently unavailable directory.
+            this.discoverySweepActive = false;
+            this.discoverySweepPending = true;
+            this.historicalCandidates.clear();
+            this.unresolvedHistoricalPaths.clear();
+          } else {
+            this.scanRequested = true;
+          }
+        }
+        throw discovery.directoryError;
       }
       if (this.activatedAt === null) {
         if (discovery.cycleComplete) {

@@ -248,6 +248,18 @@ begins. The watcher does not poll after activation: a missed filesystem
 notification is recovered by the next Hook signal, source event, explicit
 verification, or process restart through the same idempotent source cursor.
 
+If the watcher reports `codex_activation_checkpoint_unreadable`, restore
+access to the original checkpoint or a matching known-good copy. Do not
+delete the file. During recovery a missing file keeps the watcher on hold,
+and restarting without it can establish a fresh baseline. The watcher leaves
+the checkpoint untouched and retries on a subsequent scan. Historical Import also
+retries opening a frozen legacy selection that needs this activation date.
+Once repaired, it resumes from the saved selection boundaries. A missing optional
+root is normal, but `codex_discovery_directory_unreadable` holds the
+inventory and initial activation until a full scan succeeds. After activation,
+live Capture continues for readable roots. A retry rebuilds the inventory
+from the beginning. Neither error requires a restart.
+
 The TypeScript Supported Capture Hook is only a low-latency signal. It receives
 no API credentials and reads only bounded source-routing and lifecycle fields
 from stdin. Ordinary events write a private timestamp wake hint. `Stop` and
