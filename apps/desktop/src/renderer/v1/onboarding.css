@@ -481,6 +481,15 @@
   opacity: 1;
   cursor: wait;
 }
+.lp-client-replacement {
+  margin: 16px 0 0;
+  color: var(--lp-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.lp-client-replacement + .lp-client-actions {
+  margin-top: 12px;
+}
 .lp-client-actions {
   display: flex;
   align-items: center;

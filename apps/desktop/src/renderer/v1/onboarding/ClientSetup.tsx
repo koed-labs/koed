@@ -3,6 +3,10 @@ import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
+  conflictingMcpEntryName,
+  integrationConsentArgs
+} from "../../views/preferences/integration-consent.js";
+import {
   antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
@@ -10,7 +14,9 @@ import {
   clientReady,
   clients,
   errorText,
+  hasKoedInstallation,
   operationError,
+  replacementNotice,
   type ClientId
 } from "./model.js";
 import openaiIcon from "./icons/openai.svg";
@@ -95,6 +101,7 @@ export function ClientSetup({
   const selectionCallback = useRef(onSelection);
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
+  const claudeConflict = conflictingMcpEntryName(status?.claudeCode?.details);
   const antigravityVersion = antigravityInstalledVersion(status);
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
@@ -110,6 +117,14 @@ export function ClientSetup({
       !successful.includes(c)
   );
   const hasFailure = unresolved.length > 0;
+  const showReplacementNotice =
+    phase === "choose"
+      ? scanned && !scanning && hasKoedInstallation(status)
+      : phase === "results" &&
+        hasKoedInstallation(
+          status,
+          unresolved.map(({ id }) => id)
+        );
   const busy = scanning || phase === "connecting" || !!busyCommand;
   const canContinue = phase === "results" && successful.length > 0 && !busy;
 
@@ -178,16 +193,23 @@ export function ClientSetup({
         [id]: { state: "connecting" }
       }));
       try {
-        const command = clientCommand(
-          id,
-          id === "antigravity" ? status : statusStore.current().status
-        );
+        // Keep the name detected at Connect, even if another client refreshes status.
+        const command =
+          id === "claude" && claudeConflict
+            ? "repair_claude"
+            : clientCommand(
+                id,
+                id === "antigravity" ? status : statusStore.current().status
+              );
         const { result, status: fresh } =
           await statusStore.runWithStatus<unknown>(
             command,
             command.startsWith("check_")
               ? undefined
-              : { operatorConsented: true, deferHistory: true }
+              : {
+                  ...integrationConsentArgs(command, claudeConflict),
+                  deferHistory: true
+                }
           );
         const failure = operationError(result);
         if (failure) throw new Error(failure);
@@ -369,6 +391,9 @@ export function ClientSetup({
           );
         })}
       </div>
+      {showReplacementNotice && (
+        <p className="lp-client-replacement">{replacementNotice}</p>
+      )}
       <div className="lp-client-actions">
         {phase === "choose" ? (
           <>

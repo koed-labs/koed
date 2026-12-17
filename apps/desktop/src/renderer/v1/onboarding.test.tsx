@@ -1025,6 +1025,108 @@ describe("desktop onboarding", () => {
     // Installation evidence must not make unknown capabilities ready.
     expect(text()).not.toContain("Continue");
   });
+  const replacementNotice =
+    "This will replace any existing koed MCP installations";
+  it.each(["codex", "claude", "pi", "antigravity", "antigravity-app"])(
+    "shows one notice above the buttons for an existing %s integration",
+    async (id) => {
+      const { click } = await render({ status: serverStatus([id], [id]) });
+      await click("Next");
+      expect(
+        container.querySelector(".lp-client-actions")?.previousElementSibling
+          ?.textContent
+      ).toBe(replacementNotice);
+      expect(text().split(replacementNotice)).toHaveLength(2);
+    }
+  );
+  it("does not warn for installed clients without Koed or after first-time setup", async () => {
+    const { click } = await render();
+    await click("Next");
+    expect(text()).not.toContain(replacementNotice);
+    await click("Connect");
+    expect(text()).not.toContain(replacementNotice);
+  });
+  it("shows a single notice for multiple installations including partial Claude setup", async () => {
+    const status = serverStatus(["codex", "claude"], ["codex"]);
+    status.claudeCode!.details = {
+      mcpConfigured: true,
+      captureConfigured: false
+    };
+    const { click } = await render({ status });
+    await click("Next");
+    expect(text().split(replacementNotice)).toHaveLength(2);
+    expect(
+      container.querySelector(".lp-client-list")?.textContent
+    ).not.toContain(replacementNotice);
+  });
+  it.each([
+    ["koed", "needs_attention"],
+    ["custom-koed", "not_configured"]
+  ] as const)(
+    "connects Claude Code over an existing %s entry in one click",
+    async (mcpName, profileState) => {
+      const status = serverStatus(["claude"]);
+      status.claudeCode = {
+        configured: false,
+        state: "needs_attention",
+        details: { mcpEntryConflict: true, mcpName }
+      };
+      status.aiClients!.claude!.profile.state = profileState;
+      const { click, invoke } = await render({ status });
+      await click("Next");
+      expect(text()).toContain(replacementNotice);
+      expect(
+        container.querySelector('[data-provider="claude"]')?.textContent
+      ).not.toContain("MCP Server entry");
+      await click("Connect");
+      expect(
+        invoke.mock.calls.filter(([command]) => command !== "status")
+      ).toEqual([
+        [
+          "repair_claude",
+          {
+            operatorConsented: true,
+            deferHistory: true,
+            replaceMcpEntryNamed: mcpName
+          }
+        ]
+      ]);
+      expect(text()).toContain("Continue");
+    }
+  );
+  it("keeps Claude replacement tied to the name detected before Codex refreshes status", async () => {
+    const conflict = (mcpName: string) => {
+      const status = serverStatus(["codex", "claude"]);
+      status.claudeCode = {
+        configured: false,
+        state: "needs_attention",
+        details: { mcpEntryConflict: true, mcpName }
+      };
+      return status;
+    };
+    const { click, invoke, setStatus } = await render({
+      status: conflict("koed")
+    });
+    await click("Next");
+    setStatus(conflict("changed"));
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command) => {
+      if (command === "repair_claude") throw new Error("Entry changed");
+      return original(command);
+    });
+    await click("Connect");
+    expect(invoke).toHaveBeenCalledWith(
+      "repair_claude",
+      expect.objectContaining({ replaceMcpEntryNamed: "koed" })
+    );
+    expect(text()).toContain(replacementNotice);
+    expect(text()).not.toContain("“changed”");
+    await click("Retry failed");
+    expect(invoke).toHaveBeenCalledWith(
+      "repair_claude",
+      expect.objectContaining({ replaceMcpEntryNamed: "changed" })
+    );
+  });
   it("repairs a configured Codex profile that points at another runtime", async () => {
     const status = serverStatus(["codex"], ["codex"]);
     status.aiClients!.codex!.profile.state = "needs_attention";
@@ -1489,6 +1591,31 @@ describe("desktop onboarding", () => {
       );
     }
   );
+
+  it("shows Default for Haiku 4.5 and saves without an effort override", async () => {
+    const memoryApi = memoryModelFixture(() => ["claude"]);
+    const result = await memoryApi.refresh();
+    const haiku = result.readModel.capabilitySnapshots[0]!.models.find(
+      (model) => model.id === "haiku"
+    )!;
+    haiku.displayName = "Haiku 4.5";
+    haiku.reasoningEfforts = ["none"];
+    vi.spyOn(memoryApi, "refresh").mockResolvedValue(result);
+    const save = vi.spyOn(memoryApi, "setMemoryModel");
+    const { click, select } = await render({
+      draft: { version: 2, step: "memory-model", selected: ["claude"] },
+      memoryApi
+    });
+    await select("Model", "Haiku 4.5");
+    expect(
+      container.querySelector('[aria-label="Reasoning"]')?.textContent
+    ).toBe("Default");
+    await select("Reasoning", "Default");
+    await click("Save and continue");
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "haiku", reasoning_effort: "none" })
+    );
+  });
 
   it("selects the first connected client after a retry even if discovery lists it last", async () => {
     const memoryApi = memoryModelFixture(() => ["codex", "pi"]);

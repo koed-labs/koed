@@ -310,6 +310,31 @@ export function antigravityIntegrationStatus(status: KoedServerStatus | null):
   };
 }
 
+export const replacementNotice =
+  "This will replace any existing koed MCP installations";
+
+export function hasKoedInstallation(
+  status: KoedServerStatus | null,
+  providers: readonly ClientId[] = clients.map(({ id }) => id)
+) {
+  if (!status || status.diagnostic) return false;
+  return providers.some((id) => {
+    if (id === "antigravity") {
+      const integration = antigravityIntegrationStatus(status);
+      return integration?.configured || integration?.details.needsRepair;
+    }
+    if (id === "claude") {
+      const claude = status.claudeCode;
+      return (
+        claude?.configured ||
+        claude?.details?.mcpConfigured === true ||
+        claude?.details?.mcpEntryConflict === true
+      );
+    }
+    return status[id]?.configured;
+  });
+}
+
 export function clientDetected(
   id: ClientId,
   status: KoedServerStatus | null

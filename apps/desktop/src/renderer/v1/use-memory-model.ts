@@ -402,7 +402,10 @@ export function useMemoryModel(
           }))
         : (model?.reasoningEfforts ?? []).map((e) => ({
             value: e,
-            label: reasoningLabel(e)
+            label:
+              instance?.driverId === "claude" && e === "none"
+                ? "Default"
+                : reasoningLabel(e)
           })),
       onChange: (value: string) => {
         if (antigravityGroups) {
