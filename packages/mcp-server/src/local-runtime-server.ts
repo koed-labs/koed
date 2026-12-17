@@ -51,7 +51,10 @@ import {
 import { createClaudeHistoricalProviderAdapter } from "./claude-historical-import.js";
 import { startClaudeTranscriptWatcher } from "./claude-transcript-watcher.js";
 import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
-import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
+import {
+  piHistoryLookup,
+  startPiTranscriptWatcher
+} from "./pi-transcript-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
 import { createAntigravityHistoricalProviderAdapter } from "./antigravity-historical-import.js";
 import { settleExcludedHistoricalSources } from "./automatic-historical-provider.js";
@@ -736,7 +739,7 @@ export const startDefaultLocalAiRuntimeServices = async (
             : dependencies.startPiTranscriptWatcher!(
                 backgroundClient,
                 liveEnvironment,
-                history?.selectionFor
+                history ? piHistoryLookup(history) : undefined
               );
         return {
           stop: async () => {

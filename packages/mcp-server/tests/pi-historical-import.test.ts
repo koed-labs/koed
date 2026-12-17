@@ -12,6 +12,7 @@ import {
 } from "@koed-labs/server";
 
 import { MemoryApiClient, MemoryApiError } from "../src/index.js";
+import { piSourceFingerprint } from "../src/pi-transcript-watcher.js";
 import { buildPiHistoricalJournalRange } from "../src/pi-session-parser.js";
 import {
   createPiHistoricalProviderAdapter,
@@ -373,7 +374,7 @@ describe("Pi historical transcript registration", () => {
       });
       const candidate = {
         sourceSessionId,
-        transcriptPath,
+        transcriptPath: fs.realpathSync(transcriptPath),
         cwd,
         latestActivityAt: "2026-08-17T00:00:00.000Z",
         frontierOffset: frozenFrontier,
@@ -620,7 +621,10 @@ describe("Pi historical transcript registration", () => {
             providerCursorLine: 2,
             liveStartOffset: activationFrontier,
             liveStartLine: 2,
-            sourceFingerprint: "fingerprint"
+            sourceFingerprint: piSourceFingerprint(
+              sourceSessionId,
+              fs.realpathSync(transcriptPath)
+            )
           }
         })),
         appendConversationSourceSegment: vi.fn()
@@ -634,7 +638,7 @@ describe("Pi historical transcript registration", () => {
       });
       const candidate = {
         sourceSessionId,
-        transcriptPath,
+        transcriptPath: fs.realpathSync(transcriptPath),
         cwd,
         latestActivityAt: "2026-08-17T00:00:00.000Z",
         frontierOffset: invalidBoundary
@@ -760,7 +764,10 @@ describe("Pi automatic historical policy ordering", () => {
       providerCursorLine: 0,
       liveStartOffset: activationFrontier,
       liveStartLine: 11,
-      sourceFingerprint: "fingerprint"
+      sourceFingerprint: piSourceFingerprint(
+        sourceSessionId,
+        fs.realpathSync(transcriptPath)
+      )
     };
     const client = {
       effectiveCapturePolicy: vi.fn(async () => ({
@@ -794,7 +801,7 @@ describe("Pi automatic historical policy ordering", () => {
     });
     const candidate = {
       sourceSessionId,
-      transcriptPath,
+      transcriptPath: fs.realpathSync(transcriptPath),
       cwd,
       latestActivityAt: "2026-08-17T00:01:00.000Z",
       frontierOffset: discoveryFrontier,

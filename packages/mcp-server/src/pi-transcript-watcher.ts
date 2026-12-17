@@ -33,6 +33,7 @@ interface PiWatcherState {
   version: 1;
   activatedAt: string;
   baselines: Record<string, number>;
+  pendingHistory?: Record<string, { sessionId: string; offset: number }>;
   excludedThrough?: Record<string, number>;
 }
 export interface PiTranscriptWatcherHandle {
@@ -74,6 +75,8 @@ const piJournalPageBytes = (env: NodeJS.ProcessEnv): number => {
 
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export const PI_HISTORY_IDENTITY_CHANGED =
+  "pi_historical_source_identity_changed";
 export const piSourceFingerprint = (
   sessionId: string,
   transcriptPath: string
@@ -346,7 +349,22 @@ const lookupArtifact = async (
 
 type PiHistoryLookup = (
   sessionId: string
-) => HistoricalCandidateSelection | undefined;
+) => HistoricalCandidateSelection | null | undefined;
+
+// A coordinator without a frozen inventory may still be opening a saved plan.
+// Cache readiness once observed, avoiding a full snapshot for every Session.
+export const piHistoryLookup = (history: {
+  selectionFor(id: string): HistoricalCandidateSelection | undefined;
+  snapshot(): { selectionFrozen: boolean };
+}): PiHistoryLookup => {
+  let ready = false;
+  return (id) => {
+    const selection = history.selectionFor(id);
+    if (selection) return selection;
+    ready ||= history.snapshot().selectionFrozen;
+    return ready ? undefined : null;
+  };
+};
 
 export const processPiTranscriptSignal = async (
   client: MemoryApiClient,
@@ -372,16 +390,47 @@ export const processPiTranscriptSignal = async (
     // Do not move the start of live Capture past records appended since then.
     const selected =
       !liveOnly && baseline > 0 ? selectionFor?.(identity.id) : undefined;
+    const pending = state.pendingHistory?.[target];
+    if (selected === null) {
+      // Preserve the first observed boundary for a Session outside the plan.
+      // A later selection can still supply the authoritative prefix.
+      if (!(await policyAllowsCapture(client, signal)))
+        (state.excludedThrough ??= {})[target] = boundary;
+      if (pending?.sessionId !== identity.id)
+        (state.pendingHistory ??= {})[target] = {
+          sessionId: identity.id,
+          offset: boundary
+        };
+      return;
+    }
+    if (
+      !liveOnly &&
+      selectionFor &&
+      baseline > 0 &&
+      pending?.sessionId === identity.id
+    ) {
+      if (
+        !Number.isSafeInteger(pending.offset) ||
+        pending.offset <= 0 ||
+        pending.offset > boundary ||
+        newlineTerminatedTranscriptBoundary(target, pending.offset) !==
+          pending.offset
+      )
+        throw new Error("pi_session_invalid_pending_boundary");
+      baseline = pending.offset;
+    }
     if (
       selected?.aiClient === "pi" &&
       selected.candidateId === identity.id &&
       selected.adapterState?.projectId === identity.cwd &&
-      selected.terminalState !== "skipped"
+      (selected.terminalState !== "skipped" ||
+        (selected.terminalReason === PI_HISTORY_IDENTITY_CHANGED &&
+          artifact?.sourceFingerprint))
     ) {
       // Existing selections predate source fingerprints. With multiple copies
       // wait for the registered artifact to identify the selected file.
       const selectedFingerprint =
-        selected.adapterState.sourceFingerprint ?? artifact?.sourceFingerprint;
+        artifact?.sourceFingerprint ?? selected.adapterState.sourceFingerprint;
       if (selectedFingerprint === undefined && ambiguousSession)
         throw new Error("pi_session_ambiguous_history_source");
       if (
@@ -392,7 +441,13 @@ export const processPiTranscriptSignal = async (
         // A lone replacement cannot inherit another file's history. Give it
         // the usual first-scan baseline so future appends are still visible.
       } else {
-        const offset = selected.frontierOffset;
+        // The immutable journal wins if rediscovery selected a different copy.
+        const offset =
+          artifact?.sourceFingerprint &&
+          selected.adapterState.sourceFingerprint !== undefined &&
+          artifact.sourceFingerprint !== selected.adapterState.sourceFingerprint
+            ? artifact.liveStartOffset
+            : selected.frontierOffset;
         if (
           !Number.isSafeInteger(offset) ||
           offset < 0 ||
@@ -404,6 +459,7 @@ export const processPiTranscriptSignal = async (
       }
     }
   }
+  if (state.pendingHistory) delete state.pendingHistory[target];
   state.baselines[target] = baseline;
   const excludedThrough = (state.excludedThrough ??= {});
   if (!artifact && boundary === baseline) return;

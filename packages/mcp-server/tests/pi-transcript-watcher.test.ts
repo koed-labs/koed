@@ -15,6 +15,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { MemoryApiClient, MemoryApiError } from "../src/index.js";
 import {
+  piHistoryLookup,
+  piSourceFingerprint,
   processPiTranscriptSignal,
   startPiTranscriptWatcher
 } from "../src/pi-transcript-watcher.js";
@@ -56,6 +58,9 @@ describe("Pi transcript watcher", () => {
     { checkout: "unavailable", futureOnly: false },
     { checkout: "root", futureOnly: true },
     { checkout: "root", futureOnly: false, first: "history" },
+    { checkout: "root", futureOnly: false, first: "restored" },
+    { checkout: "root", futureOnly: false, first: "registered copy" },
+    { checkout: "root", futureOnly: false, first: "not selected" },
     { checkout: "root", futureOnly: false, first: "live" },
     { checkout: "root", futureOnly: false, newOnly: true },
     { checkout: "root", futureOnly: false, pendingFork: true }
@@ -344,6 +349,24 @@ describe("Pi transcript watcher", () => {
             () => selected,
             true
           );
+          await expect(
+            createPiHistoricalProviderAdapter({ client, env }).processNextBatch(
+              {
+                candidate: {
+                  sourceSessionId,
+                  transcriptPath: fs.realpathSync(duplicate),
+                  cwd,
+                  latestActivityAt: state.activatedAt,
+                  frontierOffset,
+                  frontierLine: 1
+                },
+                selection: selected!
+              }
+            )
+          ).resolves.toMatchObject({
+            state: "skipped",
+            diagnosticCode: "pi_historical_source_identity_changed"
+          });
           const replacement = structuredClone(state);
           await processPiTranscriptSignal(
             client,
@@ -401,8 +424,57 @@ describe("Pi transcript watcher", () => {
           expect(registrations).toEqual([]);
           expect(createdExternalItemIds).toEqual([]);
         }
-        if (first === "history") {
+        let frozen = false;
+        const recovering = piHistoryLookup({
+          selectionFor: () =>
+            frozen && first === "restored" ? selected : undefined,
+          snapshot: () => ({ selectionFrozen: frozen })
+        });
+        if (first === "restored" || first === "not selected") {
+          const content = fs.readFileSync(transcriptPath);
+          const paused = {
+            ...structuredClone(state),
+            excludedThrough: {} as Record<string, number>
+          };
+          captureEnabled = false;
+          await processPiTranscriptSignal(
+            client,
+            paused,
+            signal,
+            env,
+            recovering
+          );
+          captureEnabled = true;
+          expect(paused.excludedThrough[fs.realpathSync(transcriptPath)]).toBe(
+            content.length
+          );
+          if (first === "not selected")
+            fs.writeFileSync(transcriptPath, preconsent);
+          await processPiTranscriptSignal(
+            client,
+            state,
+            signal,
+            env,
+            recovering
+          );
+          expect(
+            state.baselines[fs.realpathSync(transcriptPath)]
+          ).toBeUndefined();
+          expect(registrations).toEqual([]);
+          if (first === "not selected")
+            fs.appendFileSync(transcriptPath, content.subarray(frontierOffset));
+          frozen = true;
+        }
+        if (first === "history" || first === "registered copy") {
           artifact = {
+            ...(first === "registered copy"
+              ? {
+                  sourceFingerprint: piSourceFingerprint(
+                    sourceSessionId,
+                    fs.realpathSync(transcriptPath)
+                  )
+                }
+              : {}),
             id: randomUUID(),
             sessionId: randomUUID(),
             providerCursorOffset: 0,
@@ -418,7 +490,23 @@ describe("Pi transcript watcher", () => {
           state,
           signal,
           env,
-          first === "live" ? () => selected : selectionFor
+          first === "registered copy"
+            ? () => ({
+                ...selectionFor(),
+                adapterState: {
+                  projectId: cwd,
+                  sourceFingerprint: piSourceFingerprint(
+                    sourceSessionId,
+                    "other.jsonl"
+                  )
+                },
+                frontierOffset: fs.statSync(transcriptPath).size
+              })
+            : first === "live"
+              ? () => selected
+              : first === "history"
+                ? selectionFor
+                : recovering
         );
         expect(createdExternalItemIds).toEqual(["user-1:0"]);
         expect(registrations[0]).toMatchObject({
