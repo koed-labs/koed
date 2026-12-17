@@ -364,6 +364,7 @@ interface CoordinatorOptions<Candidate> {
 export const startHistoricalIngestionCoordinator = <Candidate>(
   input: CoordinatorOptions<Candidate>
 ): HistoricalIngestionCoordinatorHandle<Candidate> => {
+  let awaitingActivation = false;
   try {
     return openCoordinator(input, false);
   } catch (error) {
@@ -375,6 +376,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(
       ].includes(error.message)
     )
       throw error;
+    awaitingActivation =
+      error.message === "codex_activation_checkpoint_unreadable";
     input.onError?.(error.message);
   }
 
@@ -388,8 +391,13 @@ export const startHistoricalIngestionCoordinator = <Candidate>(
     () => {
       let opened: Handle;
       try {
-        opened = openCoordinator(input, true);
-      } catch {
+        opened = openCoordinator(input, true, awaitingActivation);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === "codex_activation_checkpoint_unreadable"
+        )
+          awaitingActivation = true;
         return;
       }
       if (pending) {
@@ -429,7 +437,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(
 
 const openCoordinator = <Candidate>(
   input: CoordinatorOptions<Candidate>,
-  restoring: boolean
+  restoring: boolean,
+  awaitingActivation = false
 ): HistoricalIngestionCoordinatorHandle<Candidate> => {
   const statePath = path.join(
     input.koedHome,
@@ -459,6 +468,15 @@ const openCoordinator = <Candidate>(
     !state.history
       ? input.adapter.legacyActivationAt?.(input.koedHome)
       : undefined;
+  // A checkpoint can briefly disappear while being repaired. A previously
+  // unreadable activation date must not turn into an unanchored legacy run.
+  if (
+    awaitingActivation &&
+    state.selectionFrozen &&
+    !state.history &&
+    !legacyAnchor
+  )
+    throw new Error("codex_activation_checkpoint_unreadable");
   const depth =
     config.lookbackDays ??
     inheritedHistoryLookback(

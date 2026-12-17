@@ -3002,70 +3002,150 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
   });
 
-  it("holds discovery until an unreadable directory is available", async () => {
+  it("keeps live capture in readable roots while holding an incomplete inventory", async () => {
     const root = temporaryDirectory();
     const config = watcherConfig(root);
-    const missing = path.join(root, "offline");
-    writeFileSync(missing, "unavailable");
-    config.roots.push(path.join(missing, "sessions"));
-    writeFileSync(transcriptPath(root), line(sessionRecord("healthy")));
+    const client = new FakeWatcherClient();
+    const initial = trackedWatcher(client, config);
+    await initial.scanNow();
+    await initial.stop();
+    const offline = path.join(root, "offline");
+    writeFileSync(offline, "unavailable");
+    config.roots.unshift(path.join(offline, "sessions"));
+    writeFileSync(
+      transcriptPath(root),
+      line(sessionRecord("new-live")) + line(userRecord("live while offline"))
+    );
     const offerCandidates = vi.fn();
+    const watcher = trackedWatcher(client, config, {
+      offerCandidates,
+      selectionFor: () => undefined
+    });
+    await watcher.scanNow();
+    expect(watcher.snapshot().lastErrorCode).toBe(
+      "codex_discovery_directory_unreadable"
+    );
+    expect(offerCandidates).not.toHaveBeenCalled();
+    expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+      "", // Session metadata
+      "live while offline"
+    ]);
+    rmSync(offline);
+    await watcher.scanNow();
+    expect(offerCandidates).toHaveBeenCalledTimes(1);
+    expect(client.itemBatches.flat()).toHaveLength(2);
+  });
+
+  it("rebuilds the entire inventory after a later discovery page fails", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root, { maxFilesPerScan: 1 });
+    const offline = path.join(root, "a-offline");
+    writeFileSync(offline, "unavailable");
+    config.roots.push(path.join(offline, "sessions"));
+    const file = transcriptPath(root);
+    writeFileSync(file, line(sessionRecord("removed")));
+    const offerCandidates =
+      vi.fn<CodexHistoricalCandidateObserver["offerCandidates"]>();
     const watcher = trackedWatcher(new FakeWatcherClient(), config, {
       offerCandidates,
       selectionFor: () => undefined
     });
     await watcher.scanNow();
-    expect(watcher.snapshot()).toMatchObject({
-      state: "starting",
-      lastErrorCode: "codex_discovery_directory_unreadable"
-    });
+    expect(watcher.snapshot().filesDiscovered).toBe(1);
+    await watcher.scanNow();
+    expect(watcher.snapshot().lastErrorCode).toBe(
+      "codex_discovery_directory_unreadable"
+    );
     expect(offerCandidates).not.toHaveBeenCalled();
-    rmSync(missing);
+    rmSync(file);
+    rmSync(offline);
     mkdirSync(config.roots[1]!, { recursive: true });
     writeFileSync(
-      path.join(config.roots[1]!, "rollout-other.jsonl"),
+      path.join(config.roots[1]!, "rollout-restored.jsonl"),
       line(sessionRecord("restored"))
     );
     await watcher.scanNow();
-    expect(watcher.snapshot().state).toBe("running");
-    expect(offerCandidates.mock.calls[0]?.[0]).toHaveLength(2);
+    await watcher.scanNow();
+    expect(offerCandidates.mock.calls[0]?.[0]).toHaveLength(1);
+    expect(offerCandidates.mock.calls[0]?.[1]).toBe(true);
   });
 
-  it.each(["{", '{"version":5,"baselineFileFrontiers":{"key":-1}}'])(
-    "resumes from a repaired activation checkpoint (%s)",
-    async (broken) => {
+  it.each(["root", "ancestor"])(
+    "holds discovery until an unreadable directory is available (%s)",
+    async (mode) => {
       const root = temporaryDirectory();
       const config = watcherConfig(root);
-      const file = transcriptPath(root);
-      writeFileSync(file, line(sessionRecord("recover")));
-      const client = new FakeWatcherClient();
-      const initial = trackedWatcher(client, config);
-      await initial.scanNow();
-      await initial.stop();
-      const checkpoint = path.join(
-        config.koedHome,
-        "state",
-        "codex-transcript-watcher.json"
+      const missing = path.join(root, "offline");
+      writeFileSync(missing, "unavailable");
+      config.roots.push(
+        mode === "root" ? missing : path.join(missing, "sessions")
       );
-      const saved = readFileSync(checkpoint);
-      writeFileSync(checkpoint, broken);
-      appendFileSync(file, line(userRecord("during outage")));
-      const watcher = trackedWatcher(client, config);
+      writeFileSync(transcriptPath(root), line(sessionRecord("healthy")));
+      const offerCandidates = vi.fn();
+      const watcher = trackedWatcher(new FakeWatcherClient(), config, {
+        offerCandidates,
+        selectionFor: () => undefined
+      });
       await watcher.scanNow();
       expect(watcher.snapshot()).toMatchObject({
         state: "starting",
-        lastErrorCode: "codex_activation_checkpoint_unreadable"
+        lastErrorCode: "codex_discovery_directory_unreadable"
       });
-      expect(readFileSync(checkpoint, "utf8")).toBe(broken);
-      expect(client.itemBatches).toEqual([]);
-      writeFileSync(checkpoint, saved);
+      expect(offerCandidates).not.toHaveBeenCalled();
+      rmSync(missing);
+      mkdirSync(config.roots[1]!, { recursive: true });
+      writeFileSync(
+        path.join(config.roots[1]!, "rollout-other.jsonl"),
+        line(sessionRecord("restored"))
+      );
       await watcher.scanNow();
-      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
-        "during outage"
-      ]);
-      expect(watcher.snapshot().lastErrorCode).toBeNull();
+      expect(watcher.snapshot().state).toBe("running");
+      expect(offerCandidates.mock.calls[0]?.[0]).toHaveLength(2);
     }
   );
+
+  it.each([
+    "{",
+    '{"version":5}',
+    '{"version":5,"baselineFileFrontiers":{"key":-1}}'
+  ])("resumes from a repaired activation checkpoint (%s)", async (broken) => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const file = transcriptPath(root);
+    writeFileSync(file, line(sessionRecord("recover")));
+    const client = new FakeWatcherClient();
+    const initial = trackedWatcher(client, config);
+    await initial.scanNow();
+    await initial.stop();
+    const checkpoint = path.join(
+      config.koedHome,
+      "state",
+      "codex-transcript-watcher.json"
+    );
+    const saved = readFileSync(checkpoint);
+    writeFileSync(checkpoint, broken);
+    appendFileSync(file, line(userRecord("during outage")));
+    const watcher = trackedWatcher(client, config);
+    await watcher.scanNow();
+    expect(watcher.snapshot()).toMatchObject({
+      state: "starting",
+      lastErrorCode: "codex_activation_checkpoint_unreadable"
+    });
+    expect(readFileSync(checkpoint, "utf8")).toBe(broken);
+    expect(client.itemBatches).toEqual([]);
+    rmSync(checkpoint);
+    await watcher.scanNow();
+    expect(watcher.snapshot().lastErrorCode).toBe(
+      "codex_activation_checkpoint_unreadable"
+    );
+    expect(fs.existsSync(checkpoint)).toBe(false);
+    writeFileSync(checkpoint, saved);
+    await watcher.scanNow();
+    expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+      "during outage"
+    ]);
+    expect(watcher.snapshot().lastErrorCode).toBeNull();
+  });
 
   it("offers an incomplete history inventory when the saved frontier lookup fails", async () => {
     const root = temporaryDirectory();
@@ -3074,7 +3154,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(
       path.join(stateDir, "codex-transcript-watcher.json"),
-      JSON.stringify({ version: 5, activatedAt: "2026-01-02T00:00:00.000Z" })
+      JSON.stringify({
+        version: 5,
+        baselineFileFrontiers: {},
+        activatedAt: "2026-01-02T00:00:00.000Z"
+      })
     );
     const sourceSessionId = "capture-retry";
     const earlier =

@@ -668,7 +668,13 @@ describe("provider-owned historical discovery", () => {
         );
         expect(seen).toEqual([]);
         const activatedAt = "2026-01-02T00:00:00.000Z";
-        writeFileSync(activation, JSON.stringify({ version: 5, activatedAt }));
+        rmSync(activation);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(seen).toEqual([]);
+        writeFileSync(
+          activation,
+          JSON.stringify({ version: 5, baselineFileFrontiers: {}, activatedAt })
+        );
         await vi.advanceTimersByTimeAsync(31_000);
         expect(coordinator.snapshot().history?.anchorAt).toBe(activatedAt);
         expect(seen).toEqual([123]);
