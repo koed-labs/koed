@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
@@ -17,6 +18,19 @@ const lib = import.meta.dirname;
 const binary = (name) => join(lib, "pg", "bin", name);
 const env = { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" };
 const read = (path) => fs.readFileSync(path, "utf8");
+// WSL exposes Windows drives through DrvFS/9P. Unix ownership and private
+// modes cannot be assumed there, even if the files look locally owned.
+export function validateLinuxStorage(path, type) {
+  check(
+    !/^\/mnt\/[a-z](?:\/|$)/i.test(path) &&
+      ![0x01021997, 0x5346544e, 0x4d44, 0x2011bab0].includes(type >>> 0),
+    "Use a native Linux filesystem for the package, Koed home and results. In WSL use your Linux home directory."
+  );
+}
+export function checkStorage(path) {
+  if (process.platform === "linux")
+    validateLinuxStorage(fs.realpathSync(path), fs.statfsSync(path).type);
+}
 export function protectSpace(dir, required = 0) {
   const { bavail, bsize } = fs.statfsSync(dir);
   check(
@@ -26,6 +40,7 @@ export function protectSpace(dir, required = 0) {
 }
 export function localHome(home) {
   const root = fs.realpathSync(resolve(home));
+  checkStorage(root);
   const own = (p) => {
     const stat = fs.lstatSync(p);
     check(
@@ -37,6 +52,7 @@ export function localHome(home) {
     return p;
   };
   const data = own(join(root, "data/postgres"));
+  checkStorage(data);
   check(
     read(own(join(data, "PG_VERSION"))).trim() === "17",
     "This study requires a Koed PostgreSQL 17 installation."
@@ -80,7 +96,27 @@ function stopped(source) {
     .update(fs.readFileSync(join(source, "global/pg_control")))
     .digest("hex");
 }
-export function copyStopped(source, target) {
+// A reflink is an optimisation only. Budget for an independent full copy on
+// ext4 and WSL, including files present in a cleanly stopped cluster.
+export async function linuxCopy(source, target, guard) {
+  guard();
+  fs.mkdirSync(target, { mode: 0o700 });
+  for (const item of fs.readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, item.name);
+    const to = join(target, item.name);
+    if (item.isDirectory()) await linuxCopy(from, to, guard);
+    else {
+      check(item.isFile(), "Refusing to copy a link or special file.");
+      guard(fs.lstatSync(from).size);
+      await fs.promises.copyFile(
+        from,
+        to,
+        fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL
+      );
+    }
+  }
+}
+export async function copyStopped(source, target, guard) {
   const original = stopped(source);
   for (const name of ["standby.signal", "recovery.signal", "backup_label"])
     check(
@@ -88,24 +124,33 @@ export function copyStopped(source, target) {
       "Standby and recovery databases are unsupported."
     );
   const validate = (dir) => {
+    let bytes = 0;
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
       check(
         item.isFile() || item.isDirectory(),
         "The database contains links, tablespaces or special files. Use a standard local installation."
       );
-      if (item.isDirectory()) validate(join(dir, item.name));
+      const path = join(dir, item.name);
+      if (item.isDirectory()) bytes += validate(path);
+      else if (process.platform === "linux") bytes += fs.lstatSync(path).size;
     }
+    return bytes;
   };
-  validate(source);
-  try {
-    execFileSync(join(lib, "clone"), [source, target], {
-      env,
-      stdio: "ignore"
-    });
-  } catch {
-    throw new StudyError(
-      "Snapshot needs APFS on the same volume. Start Koed and retry the online backup instead."
-    );
+  const size = validate(source);
+  if (process.platform === "linux") {
+    guard(size + gib);
+    await linuxCopy(source, target, guard);
+  } else {
+    try {
+      execFileSync(join(lib, "clone"), [source, target], {
+        env,
+        stdio: "ignore"
+      });
+    } catch {
+      throw new StudyError(
+        "Snapshot needs APFS on the same volume. Start Koed and retry the online backup instead."
+      );
+    }
   }
   validate(target);
   check(
@@ -218,24 +263,39 @@ async function logicalCopy(source, info, dir) {
   }
 }
 export async function snapshot(source, signal, work) {
-  const dir = fs.mkdtempSync("/private/tmp/koed-study-");
-  const data = join(dir, "db"),
-    cfg = join(dir, "postgresql.conf");
+  const linux = process.platform === "linux";
+  // Keep the Unix socket short. On Linux /tmp may be a small tmpfs.
+  const dir = fs.mkdtempSync(
+    linux ? "/tmp/koed-study-" : "/private/tmp/koed-study-"
+  );
+  const cfg = join(dir, "postgresql.conf");
+  let storage = dir;
+  let data = join(storage, "db");
   let server,
     pool,
     interval,
     low = false;
-  const guard = () => {
+  const guard = (required = 0) => {
     signal.throwIfAborted();
-    protectSpace(dir);
+    protectSpace(storage, required);
     check(!low, "Study stopped at the disk reserve.");
   };
   try {
+    if (linux) {
+      const home = fs.realpathSync(homedir());
+      checkStorage(home);
+      check(
+        home !== source.data && !home.startsWith(source.data + "/"),
+        "Choose a Linux home directory outside PostgreSQL data."
+      );
+      storage = fs.mkdtempSync(join(home, ".koed-study-db-"));
+      data = join(storage, "db");
+    }
     guard();
     const running = fs.existsSync(join(source.data, "postmaster.pid"));
     const live = running ? await runningInfo(source) : null;
     if (live) {
-      protectSpace(dir, Math.ceil(live.bytes * 1.4) + gib);
+      guard(Math.ceil(live.bytes * 1.4) + gib);
       console.log("Taking a consistent read-only backup of running Koed.");
       await run("initdb", [
         "-D",
@@ -248,8 +308,8 @@ export async function snapshot(source, signal, work) {
         "--auth=trust"
       ]).done;
     } else {
-      console.log("Cloning the stopped PostgreSQL database locally.");
-      copyStopped(source.data, data);
+      console.log("Copying the stopped PostgreSQL database locally.");
+      await copyStopped(source.data, data, guard);
     }
     guard();
     fs.writeFileSync(join(dir, "hba"), "local all koed trust\n");
@@ -289,7 +349,7 @@ export async function snapshot(source, signal, work) {
     signal.addEventListener("abort", stop, { once: true });
     interval = setInterval(() => {
       try {
-        protectSpace(dir);
+        protectSpace(storage);
       } catch {
         low = true;
         stop();
@@ -370,6 +430,7 @@ export async function snapshot(source, signal, work) {
       !fs.existsSync(join(data, "postmaster.pid")),
       "Study server did not shut down. Retained private temporary files for recovery."
     );
+    if (storage !== dir) fs.rmSync(storage, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

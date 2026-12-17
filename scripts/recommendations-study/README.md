@@ -6,13 +6,22 @@ Nothing is applied to Koed. You choose whether to share your results.
 
 ## 1. Before you start
 
-- Use an **Apple silicon Mac** with your own standalone local Koed installation,
+- Choose the ZIP for your system. Use your own standalone local Koed installation,
   PostgreSQL 17, an active Personal API Token and at least one named Project
   with captured activity. Team, replicated and remote deployments are excluded.
-  No checkout, developer tools or Koed upgrade are needed.
+  The archive includes Node, PostgreSQL and pgvector. You do not need a
+  checkout, developer tools, Docker or a Koed upgrade.
+- **Linux and WSL 2** require x86-64, glibc 2.35 or newer, OpenSSL 3 and
+  the standard C++ runtime. Ubuntu 22.04 is the build target. Use your usual
+  Linux account in the same distribution as Koed. Run without sudo.
+  For optional AI review, sign in to the Linux Codex CLI there.
+- **macOS** requires an Apple silicon Mac and the Mac ZIP. This internal
+  build is not notarised. If macOS blocks it, follow your organisation's
+  software approval process.
 - Choose a private folder outside shared or synced storage. Keep at least
-  15 GiB free **in addition to** space for the temporary database. Closing
-  Koed normally first can save space. Leave it stopped during the scan.
+  15 GiB free **in addition to** space for a temporary copy of your database.
+  On WSL, check the free space on the Windows drive holding your Linux
+  distribution too. The Linux disk can grow during a copy.
 - Optional AI reviews require a signed-in Codex CLI on your PATH, a ChatGPT
   account and access to GPT-6 Luna. You can take part without these.
 - **Optional private list.** Before seeing any suggestions, write down up to
@@ -21,23 +30,44 @@ Nothing is applied to Koed. You choose whether to share your results.
 
 ## 2. Check and run the package
 
-In Terminal, open the folder containing both files you received. Run the
-following command. Continue only if it prints `Koed-Study-v2.tar.gz: OK`.
+Unzip the participant ZIP once. Keep the inner .tar.gz archive and its
+.sha256 file together. Open a terminal in their folder. Use a fresh folder
+for each platform because both archives have the same inner filenames.
+
+**On WSL 2**, copy the two files into a private folder in your Linux home
+directory first. For example, from the unzipped folder in a WSL shell, run
+
+```sh
+study_dir=$(mktemp -d "$HOME/koed-participant.XXXXXX")
+cp Koed-Study-v2.tar.gz Koed-Study-v2.tar.gz.sha256 "$study_dir/"
+cd "$study_dir"
+```
+
+Keep the extracted package, your existing Koed home and results on the
+Linux filesystem. Windows drives such as /mnt/c are unsupported. Use a
+Koed home created in Linux. Do not copy a Windows or Mac database into WSL.
+
+**Linux and WSL 2** use
+
+```sh
+sha256sum -c Koed-Study-v2.tar.gz.sha256
+```
+
+**macOS** uses
 
 ```sh
 shasum -a 256 -c Koed-Study-v2.tar.gz.sha256
 ```
 
-Extract once into a fresh folder. If you already unpacked the archive, open
-the extracted folder with `cd Koed-Study-v2` and skip the extraction command.
+Continue only if verification prints `Koed-Study-v2.tar.gz: OK`.
+Extract the archive and open the study folder.
 
 ```sh
 tar -xzf Koed-Study-v2.tar.gz
 cd Koed-Study-v2
 ```
 
-This internal build is not notarised. If macOS blocks it, follow your
-organisation's software approval process. Choose **one** of these commands.
+Choose **one** of these commands.
 
 For the full study with optional reviews, run
 
@@ -45,7 +75,7 @@ For the full study with optional reviews, run
 ./koed-recommendations-study
 ```
 
-To keep all analysis on your Mac, run
+To keep all analysis on your computer, run
 
 ```sh
 ./koed-recommendations-study --local-only
@@ -57,11 +87,15 @@ folder in your home directory. The runner prints the exact location.
 
 ### What happens during the study
 
-The runner makes a temporary database copy. If Koed is stopped cleanly,
-the runner needs APFS cloning on the same volume as /private/tmp. If Koed
-is running, it makes a read-only backup over loopback and needs room for a
-full restore. Only the copy is migrated and scanned. The study reads up to
-90 days of existing activity. Short histories can yield fewer suggestions.
+The runner reads up to 90 days of activity. Short histories can yield fewer
+suggestions. Only the temporary copy is migrated and scanned.
+
+- With Koed running, the study takes a read-only local backup and restores
+  it privately. Leave Koed running during the backup.
+- With Koed cleanly stopped, leave it stopped until the scan finishes.
+  Linux needs space for a full copy under your Linux home directory plus
+  1 GiB of working space and the 15 GiB reserve. macOS uses APFS cloning
+  on the same volume as /private/tmp.
 
 The full study chooses one Project for comparison, favouring a ready review
 and then the largest filtered sample. Local-only mode covers all selected
@@ -113,5 +147,6 @@ Keep the rest of the results folder private, including Review.md,
 study.private.json and usage.private.json. Do not send the folder or
 screenshots. Delete your results and the extracted package when finished.
 The temporary database is removed on normal exit and handled interruptions.
-A force quit may leave a private /private/tmp/koed-study-* folder. Contact
-the organiser for help before deleting any database files.
+A force quit may leave private folders matching `/private/tmp/koed-study-*`
+on macOS or `/tmp/koed-study-*` and `~/.koed-study-db-*` on Linux or WSL.
+Contact the organiser for help before deleting any database files.

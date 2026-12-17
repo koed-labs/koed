@@ -1,4 +1,4 @@
-// Build on the same platform and architecture as the study participants.
+// The JS bundle is portable. Cross-assembled Linux archives still need a native smoke test.
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -7,10 +7,9 @@ import { parseArgs } from "node:util";
 import { build } from "esbuild";
 const { values } = parseArgs({
   options: Object.fromEntries(
-    ["node", "postgres", "pg-license", "vector-license", "out"].map((k) => [
-      k,
-      { type: "string" }
-    ])
+    ["node", "postgres", "pg-license", "vector-license", "out", "target"].map(
+      (k) => [k, { type: "string" }]
+    )
   )
 });
 const { node, postgres, out } = values;
@@ -24,25 +23,53 @@ if (
   throw Error(
     "Supply --node, --postgres, --pg-license, --vector-license and a new --out directory"
   );
-if (process.platform !== "darwin" || process.arch !== "arm64")
-  throw Error("This build targets Apple silicon");
+const target = values.target ?? process.platform + "-" + process.arch;
+const linux = target === "linux-x64";
+const native = target === process.platform + "-" + process.arch;
+if (!linux && !(native && target === "darwin-arm64"))
+  throw Error("Choose linux-x64 or build darwin-arm64 on Apple silicon");
+function checkElf(file) {
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, "r");
+  try {
+    fs.readSync(fd, header);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (
+    header.readUInt32BE(0) !== 0x7f454c46 ||
+    header[4] !== 2 ||
+    header[5] !== 1 ||
+    header.readUInt16LE(18) !== 62
+  )
+    throw Error("Expected Linux x86-64 ELF binary at " + file);
+}
 const root = path.resolve(out),
   lib = path.join(root, "lib");
-if (fs.existsSync(root)) throw Error("Choose an empty build destination");
+if (
+  [root, root + ".tar.gz", root + ".tar.gz.sha256"].some((file) =>
+    fs.existsSync(file)
+  )
+)
+  throw Error("Choose an empty build destination");
 fs.mkdirSync(lib, { recursive: true });
 const copy = (src, dest) =>
   fs.cpSync(src, path.join(lib, dest), {
     recursive: true,
+    // Source builds also install static archives and development makefiles.
+    filter: (file) =>
+      !linux || !(file.endsWith(".a") || path.basename(file) === "pgxs"),
     verbatimSymlinks: true
   });
-execFileSync("/usr/bin/clang", [
-  "-Os",
-  "-Wall",
-  "-Werror",
-  "scripts/recommendations-study/clone.c",
-  "-o",
-  path.join(lib, "clone")
-]);
+if (!linux)
+  execFileSync("/usr/bin/clang", [
+    "-Os",
+    "-Wall",
+    "-Werror",
+    "scripts/recommendations-study/clone.c",
+    "-o",
+    path.join(lib, "clone")
+  ]);
 copy(node, "node");
 copy(path.resolve(node, "../../LICENSE"), "licenses/Node.txt");
 copy(values["pg-license"], "licenses/PostgreSQL.txt");
@@ -62,6 +89,10 @@ for (const file of [
   ...fs.readdirSync(lib + "/pg/bin").map((x) => "pg/bin/" + x),
   "pg/lib/vector.so"
 ]) {
+  if (linux) {
+    checkElf(path.join(lib, file));
+    continue;
+  }
   const linked = execFileSync("/usr/bin/otool", ["-L", lib + "/" + file], {
     encoding: "utf8"
   });
@@ -72,8 +103,19 @@ for (const file of [
   )
     throw Error("Use relocatable binaries");
 }
+if (linux) {
+  for (const name of [
+    "lib/libpq.so.5",
+    "lib/pgcrypto.so",
+    "share/extension/vector.control"
+  ]) {
+    if (!fs.existsSync(path.join(lib, "pg", name)))
+      throw Error("Missing Linux dependency " + name);
+  }
+}
 for (const f of fs.readdirSync(lib + "/pg", { recursive: true })) {
   const p = path.join(lib, "pg", f);
+  if (linux && /\.so(\.\d+)*$/.test(f) && fs.lstatSync(p).isFile()) checkElf(p);
   if (
     fs.lstatSync(p).isSymbolicLink() &&
     !fs.realpathSync(p).startsWith(lib + "/pg/")
@@ -128,10 +170,11 @@ fs.writeFileSync(
   { mode: 0o755 }
 );
 fs.copyFileSync("scripts/recommendations-study/README.md", root + "/README.md");
-execFileSync(root + "/koed-recommendations-study", ["--help"], {
-  stdio: "inherit",
-  cwd: root
-});
+if (native)
+  execFileSync(root + "/koed-recommendations-study", ["--help"], {
+    stdio: "inherit",
+    cwd: root
+  });
 const archive = root + ".tar.gz";
 execFileSync(
   "/usr/bin/tar",

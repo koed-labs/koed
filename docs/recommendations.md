@@ -730,20 +730,43 @@ qualifies independently. A reversal holds this activity for the Project.
 ## Standalone internal study
 
 The [participant guide](../scripts/recommendations-study/README.md) covers
-the Apple silicon archive, consent prompts, storage and private ratings.
-Build it on a trusted Mac from a matching checkout. Use a relocatable
+the Apple silicon and Linux x64 archives, WSL 2 setup, consent prompts,
+storage and private ratings. Build from a matching checkout. Use a relocatable
 official Node 24 distribution and the reviewed standalone Koed PostgreSQL
 17 runtime with pgvector. Provide the matching licence files. Keep generated
 archives and reports outside version control.
 
 ```sh
 pnpm exec tsc -b packages/db/tsconfig.json packages/mcp-server/tsconfig.json
-node --test scripts/recommendations-study/comparison.test.mjs
+node --test scripts/recommendations-study/*.test.mjs
 node scripts/recommendations-study/build.mjs \
   --node "$NODE_DIST/bin/node" --postgres "$POSTGRES_DIST" \
   --pg-license "$PG_COPYRIGHT" --vector-license "$VECTOR_LICENSE" \
   --out dist/Koed-Study-v2
 ```
+
+The default target follows the host. Build macOS on Apple silicon. To
+assemble a Linux archive on another host, add `--target linux-x64` and
+provide Linux inputs. Keep each platform in a separate directory with the
+same inner name, Koed-Study-v2. Bundle the resulting tarball, SHA-256 file
+and participant guide together in a platform-labelled ZIP.
+
+For Linux, build on Ubuntu 22.04 x86-64 using the PostgreSQL and pgvector
+checksums in `scripts/native-runtime/sources.linux-x64.json`. Use a prefix
+ending in `postgres`, OpenSSL 3, pgcrypto, no ICU, readline or zlib, and
+empty pgvector OPTFLAGS. Retain pg_dump, pg_restore, initdb, pg_controldata
+and postgres. Set each executable's RUNPATH to `$ORIGIN/../lib` with
+patchelf to load the packaged libpq. Check linkage and run the extracted
+archive on Linux as a regular user against running and cleanly stopped
+synthetic PostgreSQL instances before distribution. ELF header checks
+alone cannot establish that the binaries work after relocation.
+
+The Linux runner creates a private temporary database directory under the
+user's home and a short socket path in /tmp. For a stopped cluster it checks
+the source control file and shutdown state before and after copying, rejects
+links and special files, and reserves the full copy size plus working space.
+Filesystems supporting reflinks can reduce the actual allocation. On WSL 2
+the Windows host's remaining disk space can be lower than the guest reports.
 
 Review the archive and checksum together. The executable starts a private
 Unix-socket database, checks its identity before migrating and uses the

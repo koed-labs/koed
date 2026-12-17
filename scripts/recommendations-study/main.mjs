@@ -3,7 +3,13 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
-import { snapshot, localHome, check, StudyError } from "./snapshot.mjs";
+import {
+  snapshot,
+  localHome,
+  check,
+  checkStorage,
+  StudyError
+} from "./snapshot.mjs";
 import { study } from "./study.mjs";
 import { aggregate } from "./comparison.mjs";
 import { questionnaire } from "./questionnaire.mjs";
@@ -75,6 +81,7 @@ function writeReview(dir, result, localOnly) {
   exportReport(dir, result);
 }
 async function rate(dir) {
+  checkStorage(dir);
   const input = join(dir, "study.private.json");
   check(
     fs.existsSync(input),
@@ -115,7 +122,7 @@ async function main() {
     }
   });
   if (v.help) {
-    console.log(`Koed recommendations study v2 · macOS arm64
+    console.log(`Koed recommendations study v2 · ${process.platform === "linux" ? "Linux / WSL 2 x64" : "macOS arm64"}
   ./koed-recommendations-study [--koed-home PATH] [--output NEW_FOLDER] [--local-only]
   ./koed-recommendations-study --rate RESULTS_FOLDER
   --project UUID        limit scope to a named Project (repeatable)
@@ -125,6 +132,19 @@ Optional · Privately list up to five repeated requests before seeing suggestion
 Default home is KOED_HOME or ~/.koed. Two optional Codex calls require separate confirmations.
 Only anonymous.json is intended for sharing. The tool never uploads results.`);
     return;
+  }
+  if (process.platform === "linux") {
+    check(process.getuid() !== 0, "Run as your usual Koed user, without sudo.");
+    checkStorage(import.meta.dirname);
+    const [major, minor] = (
+      process.report.getReport().header.glibcVersionRuntime ?? ""
+    )
+      .split(".")
+      .map(Number);
+    check(
+      process.arch === "x64" && (major > 2 || (major === 2 && minor >= 35)),
+      "Use Linux x86-64 with glibc 2.35 or newer."
+    );
   }
   if (v.rate) {
     await rate(resolve(v.rate));
@@ -148,6 +168,7 @@ Only anonymous.json is intended for sharing. The tool never uploads results.`);
   check(path.trim().length > 0, "Choose an existing Koed home.");
   const source = localHome(path.replace(/^~(?=\/|$)/, homedir()));
   const out = resolve(v.output ?? join(homedir(), "Koed-study-" + Date.now()));
+  checkStorage(resolve(out, ".."));
   const dest = join(fs.realpathSync(resolve(out, "..")), out.split("/").at(-1));
   check(
     !fs.existsSync(out) && !dest.startsWith(source.root + "/"),
