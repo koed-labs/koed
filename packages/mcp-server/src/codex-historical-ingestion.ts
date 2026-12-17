@@ -723,19 +723,23 @@ const importNextBatch = async (input: {
       .filter((value): value is string => typeof value === "string")
       .sort();
     try {
-      await input.client.ingestHistoricalImportBatch(input.source.id, {
-        ...rangeEndingAt(cursor + checkpoint.bytesConsumed),
-        sourceLine: checkpoint.sourceLine,
-        parserState: checkpoint.parserState,
-        malformedRecordCount: checkpoint.malformedRecordCount,
-        ...(eventTimes[0]
-          ? {
-              sourceEventFrom: eventTimes[0],
-              sourceEventTo: eventTimes.at(-1)
-            }
-          : {}),
-        items
-      });
+      await input.client.ingestHistoricalImportBatch(
+        input.source.id,
+        {
+          ...rangeEndingAt(cursor + checkpoint.bytesConsumed),
+          sourceLine: checkpoint.sourceLine,
+          parserState: checkpoint.parserState,
+          malformedRecordCount: checkpoint.malformedRecordCount,
+          ...(eventTimes[0]
+            ? {
+                sourceEventFrom: eventTimes[0],
+                sourceEventTo: eventTimes.at(-1)
+              }
+            : {}),
+          items
+        },
+        "receipt"
+      );
       return true;
     } catch (error) {
       if (!(error instanceof MemoryApiError)) throw error;

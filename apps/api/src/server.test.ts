@@ -3533,6 +3533,13 @@ const createFakeRepository = () => {
       historicalImportSources.set(source.id, updated);
       return currentHistoricalSource(updated);
     },
+    async ingestHistoricalImportBatchReceipt(actor, input) {
+      const { items, replayed } = await this.ingestHistoricalImportBatch!(
+        actor,
+        input
+      );
+      return { itemCount: items.length, replayed };
+    },
     async ingestHistoricalImportBatch(actor, input) {
       const storedSource = historicalImportSources.get(input.sourceId);
       const source = storedSource
@@ -3641,6 +3648,10 @@ const createFakeRepository = () => {
       });
       historicalImportSources.set(source.id, updated);
       return { items, source: updated, policy, replayed: false };
+    },
+    async getHistoricalImportSourceContext(actor, sourceId) {
+      const source = historicalImportSources.get(sourceId);
+      return source?.ownerUserId === actor.userId ? source : null;
     },
     async getHistoricalImportSource(actor, sourceId) {
       const source = historicalImportSources.get(sourceId);
@@ -14981,9 +14992,16 @@ describe("account and access flows", () => {
       headers: ownerHeaders,
       payload: batchPayload
     });
+    const receipt = await app.inject({
+      method: "POST",
+      url: `/v1/historical-import-sources/${sourceId}/batches?response=receipt`,
+      headers: ownerHeaders,
+      payload: batchPayload
+    });
+    expect(receipt.json()).toEqual({ itemCount: 0, replayed: true });
     const mutatedReplay = await app.inject({
       method: "POST",
-      url: `/v1/historical-import-sources/${sourceId}/batches`,
+      url: `/v1/historical-import-sources/${sourceId}/batches?response=receipt`,
       headers: ownerHeaders,
       payload: { ...batchPayload, lastVerifiedDigest: "d".repeat(64) }
     });

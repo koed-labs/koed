@@ -1943,6 +1943,9 @@ describeDb("journal-backed historical import repository", () => {
     expect(result.replayed).toBe(false);
     expect(result.items).toHaveLength(1);
     expect(result.items[0]?.sessionId).toBe(fixture.sessionId);
+    await expect(
+      repo.ingestHistoricalImportBatchReceipt({ userId: owner.id }, batch)
+    ).resolves.toEqual({ itemCount: 0, replayed: true });
     expect(result.source).toMatchObject({
       state: "importing",
       historicalCursorOffset: fixture.frontier,
@@ -2427,6 +2430,29 @@ describeDb("journal-backed historical import repository", () => {
         (pendingEstimatedTokens + baselineQueueAhead) / 1_000
       )
     });
+
+    const setCoverage = (chunks: number, hash: string) =>
+      pool.query(
+        `update memory_embeddings set source_chunk_count = $2, source_hash = $3
+          where memory_event_id = $1 and invalidated_at is null`,
+        [liveEvent.id, chunks, hash]
+      );
+    const currentHash = digest(`live-event:${liveFixture.externalSessionId}`);
+    await setCoverage(2, currentHash);
+    await expect(
+      repo.getHistoricalImportSource({ userId: owner.id }, source!.id)
+    ).resolves.toMatchObject({
+      embeddingQueueAheadEstimatedTokenCount:
+        baselineQueueAhead + liveEventTokenCount
+    });
+    await setCoverage(1, digest("previous revision"));
+    await expect(
+      repo.getHistoricalImportSource({ userId: owner.id }, source!.id)
+    ).resolves.toMatchObject({
+      embeddingQueueAheadEstimatedTokenCount:
+        baselineQueueAhead + liveEventTokenCount
+    });
+    await setCoverage(1, currentHash);
 
     await pool.query(
       "delete from embedding_capacity_profiles where profile_key = $1",
@@ -3259,7 +3285,7 @@ describeDb("journal-backed historical import repository", () => {
     });
   });
 
-  it("replays an acknowledged batch with live readiness and no duplicate rows", async () => {
+  const prepareReplayBatch = async () => {
     const repo = createMemorySourceRepository(pool);
     const owner = await repo.createUser({
       email: `historical-replay-${randomUUID()}@example.com`
@@ -3305,6 +3331,25 @@ describeDb("journal-backed historical import repository", () => {
         })
       ]
     };
+    return { repo, owner, fixture, run, input };
+  };
+
+  it("counts canonical results in a receipt, including duplicate observations only on an advancing batch", async () => {
+    const { repo, owner, fixture, input } = await prepareReplayBatch();
+    const batch = { ...input, items: [...input.items, ...input.items] };
+    const submit = () =>
+      repo.ingestHistoricalImportBatchReceipt({ userId: owner.id }, batch);
+    await expect(submit()).resolves.toEqual({ itemCount: 2, replayed: false });
+    await expect(submit()).resolves.toEqual({ itemCount: 0, replayed: true });
+    const stored = await pool.query(
+      "select id from conversation_items where session_id = $1",
+      [fixture.sessionId]
+    );
+    expect(stored.rows).toHaveLength(1);
+  });
+
+  it("replays an acknowledged batch with live readiness and no duplicate rows", async () => {
+    const { repo, owner, fixture, run, input } = await prepareReplayBatch();
     const first = await repo.ingestHistoricalImportBatch(
       { userId: owner.id },
       input
@@ -3435,6 +3480,21 @@ describeDb("journal-backed historical import repository", () => {
       { artifactId: fixture.artifactId }
     );
     expect(resumedSource?.historicalCursorParserState).toEqual(resumeState);
+    const context = await repo.getHistoricalImportSourceContext(
+      { userId: owner.id },
+      resumedSource!.id
+    );
+    expect(context).toMatchObject({
+      artifactId: fixture.artifactId,
+      historicalCursorParserState: resumeState,
+      historicalCursorOffset: resumedSource!.historicalCursorOffset
+    });
+    expect(
+      await repo.getHistoricalImportSourceContext(
+        { userId: randomUUID() },
+        resumedSource!.id
+      )
+    ).toBeNull();
   });
 
   it("fails closed on wrong segment, cursor, ownership, or Capture Policy", async () => {

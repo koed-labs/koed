@@ -922,6 +922,13 @@ and invalidating an old leaf creates a new dispatch generation.
 
 ## Work Classes And Historical Backpressure
 
+When Historical Import locks a source to validate a page or state transition,
+it reads the source and cursor without estimating the embedding queue.
+The returned source status still includes the queue position and capacity
+estimate, including when Koed recognises a replay. Each status query groups
+active embedding chunks by Memory Event and source hash. Only complete
+coverage of the current revision removes an event from the estimate.
+
 Koed assigns work to four ordered classes: interactive Recall/Memory Questions,
 live Capture Projection, normal embedding/LCM work, and historical
 import/backfill. Lower numeric priority wins. FIFO is only the current
@@ -1284,6 +1291,19 @@ import state requires semantic and LCM completion; reaching the historical
 frontier alone reports raw ingestion only. Historical ingestion and Projection
 remain chronological. The processing outbox persists source event time and
 recovers eligible historical Memory Event embedding work newest-first.
+The API reads owner-scoped source details and the historical parser cursor
+before a transition or batch write. This preflight does not calculate queue
+position or live progress. The write still validates the locked source and
+returns the usual status, including the queue estimate, by default.
+For item batches, importers that already know the next parser state request
+`?response=receipt`. The receipt omits the queue estimate. When the cursor
+advances, `replayed` is false and `itemCount` counts the canonical Conversation
+Item records the full response would return. Duplicate observations can count
+the same item more than once. Observation-only records do not count. Replaying
+an already committed batch returns `replayed: true` and `itemCount: 0`.
+Journal ranges always return the committed cursor because Koed parses those
+records.
+
 KOE-354 owns throughput calibration and semantic-readiness ETA; KOE-355 owns the
 full cost-aware dynamic scheduler and aging/fairness policy.
 

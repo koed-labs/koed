@@ -24,6 +24,7 @@ import type {
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
   HistoricalImportSourceIdentity,
+  HistoricalImportSourceContext,
   HistoricalImportSourceRecord,
   HistoricalImportState
 } from "./types.js";
@@ -64,6 +65,14 @@ export interface HistoricalImportRepository {
     actor: ActorContext,
     input: HistoricalImportBatchWriteInput
   ): Promise<HistoricalImportBatchWriteResult>;
+  ingestHistoricalImportBatchReceipt(
+    actor: ActorContext,
+    input: HistoricalImportBatchWriteInput
+  ): Promise<{ itemCount: number; replayed: boolean }>;
+  getHistoricalImportSourceContext(
+    actor: ActorContext,
+    sourceId: string
+  ): Promise<HistoricalImportSourceContext | null>;
   getHistoricalImportSource(
     actor: ActorContext,
     sourceId: string
@@ -248,10 +257,7 @@ const sourceProjectionComplete = (projectedCount: string) => `
 
 type HistoricalEmbeddingConfig = ReturnType<typeof currentEmbeddingConfig>;
 
-const sourceSelect = (
-  embedding: HistoricalEmbeddingConfig,
-  liveProgress: boolean
-): string => `
+const SOURCE_WRITE_FIELDS = `
   source.id, source.run_id, source.owner_user_id, source.state,
   source.artifact_id, source.ai_client,
   artifact.source_kind,
@@ -265,6 +271,14 @@ const sourceSelect = (
   coalesce(historical_cursor.source_line, artifact.journal_start_line)
     as historical_cursor_line,
   historical_cursor.last_verified_digest as historical_cursor_digest,
+  source.failure_reason, source.detected_project
+`;
+
+const sourceSelect = (
+  embedding: HistoricalEmbeddingConfig,
+  liveProgress: boolean
+): string => `
+  ${SOURCE_WRITE_FIELDS},
   historical_cursor.parser_state as historical_cursor_parser_state,
   case
     when jsonb_typeof(historical_cursor.parser_state -> 'currentTurnId') = 'string'
@@ -330,8 +344,8 @@ const sourceSelect = (
       and profile.model_key = '${embedding.model}'
       and profile.embedding_dimensions = ${embedding.dimensions})
     as capacity_calibration_mode,
-  source.retry_count, source.failure_reason, source.next_retry_at,
-  source.detected_project, source.discovered_at, source.eligible_at,
+  source.retry_count, source.next_retry_at,
+  source.discovered_at, source.eligible_at,
   source.queued_at, source.import_started_at, source.paused_at,
   source.skipped_at, source.completed_at, source.failed_at,
   source.last_observed_at, source.created_at, source.updated_at
@@ -358,25 +372,23 @@ const EMBEDDING_QUEUE_CTES = `
       from memory_events event
       left join conversation_projection_processing_outbox processing
         on processing.event_id = event.id
+      left join (
+        select embedding.memory_event_id, embedding.source_hash,
+          count(*) = max(embedding.source_chunk_count)
+            and count(distinct embedding.source_chunk_index) = max(embedding.source_chunk_count)
+            and min(embedding.source_chunk_index) = 0
+            and max(embedding.source_chunk_index) = max(embedding.source_chunk_count) - 1 as complete
+        from memory_embeddings embedding
+        where embedding.memory_event_id is not null
+          and embedding.invalidated_at is null
+          and embedding.personal_deleted_at is null
+        group by embedding.memory_event_id, embedding.source_hash
+      ) coverage on coverage.memory_event_id = event.id and coverage.source_hash = event.source_hash
       where event.session_id is not null
         and event.invalidated_at is null
         and event.personal_deleted_at is null
         and event.include_in_embedding
-        and not exists (
-          select 1
-          from memory_embeddings embedding
-          where embedding.memory_event_id = event.id
-            and embedding.invalidated_at is null
-            and embedding.personal_deleted_at is null
-            and embedding.source_hash = event.source_hash
-          group by embedding.memory_event_id, embedding.source_hash
-          having count(*) = max(embedding.source_chunk_count)
-            and count(distinct embedding.source_chunk_index) =
-              max(embedding.source_chunk_count)
-            and min(embedding.source_chunk_index) = 0
-            and max(embedding.source_chunk_index) =
-              max(embedding.source_chunk_count) - 1
-        )
+        and coverage.complete is not true
   ), pending_summary_tokens as materialized (
       select coalesce(sum(greatest(coalesce(node.summary_token_estimate,
                                       node.source_token_estimate, 0), 0)), 0)::bigint as tokens
@@ -446,11 +458,59 @@ const mapRun = (row: RunRow): HistoricalImportRunRecord => ({
   updatedAt: row.updated_at.toISOString()
 });
 
-const mapSource = (row: SourceRow): HistoricalImportSourceRecord => {
+type SourceWriteRow = Pick<
+  SourceRow,
+  | "id"
+  | "run_id"
+  | "owner_user_id"
+  | "state"
+  | "artifact_id"
+  | "ai_client"
+  | "source_kind"
+  | "source_adapter_version"
+  | "source_session_id"
+  | "source_fingerprint"
+  | "session_id"
+  | "registration_frontier_offset"
+  | "redacted_source_label"
+  | "historical_cursor_offset"
+  | "historical_cursor_line"
+  | "historical_cursor_digest"
+  | "failure_reason"
+  | "detected_project"
+>;
+
+const mapSourceForWrite = (row: SourceWriteRow) => {
   const cursorOffset = Number(row.historical_cursor_offset);
   const frontier = Number(row.registration_frontier_offset);
-  const rawIngested = cursorOffset >= frontier;
-  const projected = rawIngested && row.projection_complete;
+  return {
+    id: row.id,
+    runId: row.run_id,
+    ownerUserId: row.owner_user_id,
+    state: row.state,
+    artifactId: row.artifact_id,
+    aiClient: row.ai_client,
+    sourceKind: row.source_kind,
+    sourceAdapterVersion: row.source_adapter_version,
+    sourceSessionId: row.source_session_id,
+    sourceFingerprint: row.source_fingerprint,
+    sessionId: row.session_id,
+    registrationFrontierOffset: frontier,
+    redactedSourceLabel: row.redacted_source_label,
+    historicalCursorOffset: cursorOffset,
+    historicalCursorLine: row.historical_cursor_line,
+    historicalCursorDigest: row.historical_cursor_digest,
+    rawIngested: cursorOffset >= frontier,
+    failureReason: row.failure_reason,
+    detectedProject: row.detected_project
+  };
+};
+
+type SourceForWrite = ReturnType<typeof mapSourceForWrite>;
+
+const mapSource = (row: SourceRow): HistoricalImportSourceRecord => {
+  const source = mapSourceForWrite(row);
+  const projected = source.rawIngested && row.projection_complete;
   const fullyEmbedded =
     row.embedding_eligible_event_count === row.embedded_event_count;
   const pendingEstimatedTokens = Number(
@@ -474,22 +534,7 @@ const mapSource = (row: SourceRow): HistoricalImportSourceRecord => {
       ? Math.ceil(estimatedCompletionTokens / (capacityRate * 0.6))
       : null;
   return {
-    id: row.id,
-    runId: row.run_id,
-    ownerUserId: row.owner_user_id,
-    state: row.state,
-    artifactId: row.artifact_id,
-    aiClient: row.ai_client,
-    sourceKind: row.source_kind,
-    sourceAdapterVersion: row.source_adapter_version,
-    sourceSessionId: row.source_session_id,
-    sourceFingerprint: row.source_fingerprint,
-    sessionId: row.session_id,
-    registrationFrontierOffset: frontier,
-    redactedSourceLabel: row.redacted_source_label,
-    historicalCursorOffset: cursorOffset,
-    historicalCursorLine: row.historical_cursor_line,
-    historicalCursorDigest: row.historical_cursor_digest,
+    ...source,
     historicalCursorParserState: row.historical_cursor_parser_state ?? {},
     ...(row.historical_cursor_current_turn_id
       ? {
@@ -528,7 +573,6 @@ const mapSource = (row: SourceRow): HistoricalImportSourceRecord => {
     newestEmbeddedSourceTime: iso(row.newest_embedded_source_time),
     lcmEligibleEventCount: row.lcm_eligible_event_count,
     lcmCompletedEventCount: row.lcm_completed_event_count,
-    rawIngested,
     projected,
     partiallyEmbedded:
       row.embedded_event_count > 0 &&
@@ -537,9 +581,7 @@ const mapSource = (row: SourceRow): HistoricalImportSourceRecord => {
     semanticReady: projected && fullyEmbedded,
     lcmComplete: row.lcm_eligible_event_count === row.lcm_completed_event_count,
     retryCount: row.retry_count,
-    failureReason: row.failure_reason,
     nextRetryAt: iso(row.next_retry_at),
-    detectedProject: row.detected_project,
     discoveredAt: row.discovered_at.toISOString(),
     eligibleAt: iso(row.eligible_at),
     queuedAt: iso(row.queued_at),
@@ -656,21 +698,26 @@ const requireSourceForUpdate = async (
   client: pg.PoolClient,
   actor: ActorContext,
   sourceId: string
-): Promise<HistoricalImportSourceRecord> => {
+): Promise<SourceForWrite> => {
   await client.query(
     `select id from historical_import_sources
       where owner_user_id = $1 and id = $2 for update`,
     [actor.userId, sourceId]
   );
-  const source = await sourceQuery(client, actor.userId, "source.id = $2", [
-    sourceId
-  ]);
+  // Read the cursor after acquiring the lock. Only returned status needs an ETA.
+  const {
+    rows: [source]
+  } = await client.query<SourceWriteRow>(
+    `select ${SOURCE_WRITE_FIELDS} ${SOURCE_SCOPE_JOINS}
+     where source.owner_user_id = $1 and source.id = $2`,
+    [actor.userId, sourceId]
+  );
   if (!source) {
     throw Object.assign(new Error("Historical import source not found"), {
       statusCode: 404
     });
   }
-  return source;
+  return mapSourceForWrite(source);
 };
 
 const getRun = async (
@@ -1006,9 +1053,7 @@ const refreshSourceProgress = async (
   return result.rows[0];
 };
 
-const projectPolicyId = (
-  source: HistoricalImportSourceRecord
-): string | undefined => {
+const projectPolicyId = (source: SourceForWrite): string | undefined => {
   for (const key of ["projectId", "path", "cwd"] as const) {
     const value = source.detectedProject[key];
     if (typeof value === "string" && value.trim()) return value;
@@ -1019,7 +1064,7 @@ const projectPolicyId = (
 const requireImportPolicy = async (
   client: pg.PoolClient,
   actor: ActorContext,
-  source: HistoricalImportSourceRecord
+  source: SourceForWrite
 ): Promise<EffectiveCapturePolicy> => {
   const policy = await createSettingsRepository(
     createDb(client as unknown as pg.Pool)
@@ -1065,7 +1110,7 @@ const requireWritableRun = async (
 
 const importedItem = (
   item: HistoricalImportBatchWriteInput["items"][number],
-  source: HistoricalImportSourceRecord,
+  source: SourceForWrite,
   observedAt: string
 ) => ({
   ...item,
@@ -1111,7 +1156,7 @@ const batchSourceEventRange = (
 
 const historicalCursor = async (
   client: pg.PoolClient,
-  source: HistoricalImportSourceRecord
+  source: SourceForWrite
 ): Promise<{
   sourceOffset: number;
   sourceLine: number;
@@ -1143,7 +1188,7 @@ const historicalCursor = async (
 
 const validateBatchBoundary = async (
   client: pg.PoolClient,
-  source: HistoricalImportSourceRecord,
+  source: SourceForWrite,
   input: HistoricalImportBatchWriteInput
 ): Promise<"advance" | "replay"> => {
   const cursor = await historicalCursor(client, source);
@@ -1383,11 +1428,15 @@ const transitionSourceRecord = (
   });
 };
 
-const ingestBatchRecord = (
+const ingestBatchRecord = <T>(
   pool: pg.Pool,
   actor: ActorContext,
-  input: HistoricalImportBatchWriteInput
-): Promise<HistoricalImportBatchWriteResult> =>
+  input: HistoricalImportBatchWriteInput,
+  respond: (
+    client: pg.PoolClient,
+    result: Omit<HistoricalImportBatchWriteResult, "source">
+  ) => Promise<T>
+): Promise<T> =>
   withTransaction(pool, async (client) => {
     await lockCapturePolicy(client, actor.userId);
     await lockImportOwner(client, actor.userId);
@@ -1395,15 +1444,7 @@ const ingestBatchRecord = (
     const action = await validateBatchBoundary(client, source, input);
     const policy = await requireImportPolicy(client, actor, source);
     if (action === "replay") {
-      const liveSource = await sourceQuery(
-        client,
-        actor.userId,
-        "source.id = $2",
-        [source.id],
-        true
-      );
-      if (!liveSource) throw new Error("Historical import source disappeared");
-      return { items: [], source: liveSource, policy, replayed: true };
+      return respond(client, { items: [], policy, replayed: true });
     }
     await requireWritableRun(client, actor, source.runId);
     if (!["queued", "importing"].includes(source.state)) {
@@ -1495,13 +1536,7 @@ const ingestBatchRecord = (
       });
     }
     await refreshRunCounters(client, actor.userId, source.runId);
-    const updated = await sourceQuery(client, actor.userId, "source.id = $2", [
-      source.id
-    ]);
-    if (!updated) {
-      throw new Error("Historical import source disappeared");
-    }
-    return { items, source: updated, policy, replayed: false };
+    return respond(client, { items, policy, replayed: false });
   });
 
 export const wakeHistoricalImportForSessionProgress = async (
@@ -1838,7 +1873,39 @@ export const createHistoricalImportRepository = (
   transitionHistoricalImportSource: (actor, input) =>
     transitionSourceRecord(pool, actor, input),
   ingestHistoricalImportBatch: (actor, input) =>
-    ingestBatchRecord(pool, actor, input),
+    ingestBatchRecord(pool, actor, input, async (client, result) => {
+      const source = await sourceQuery(
+        client,
+        actor.userId,
+        "source.id = $2",
+        [input.sourceId],
+        result.replayed
+      );
+      if (!source) throw new Error("Historical import source disappeared");
+      return { ...result, source };
+    }),
+  ingestHistoricalImportBatchReceipt: (actor, input) =>
+    ingestBatchRecord(pool, actor, input, (_, { items, replayed }) =>
+      Promise.resolve({ itemCount: items.length, replayed })
+    ),
+  getHistoricalImportSourceContext: async (actor, sourceId) => {
+    const {
+      rows: [row]
+    } = await pool.query<
+      SourceWriteRow & Pick<SourceRow, "historical_cursor_parser_state">
+    >(
+      `select ${SOURCE_WRITE_FIELDS}, historical_cursor.parser_state as historical_cursor_parser_state
+       ${SOURCE_SCOPE_JOINS}
+       where source.owner_user_id = $1 and source.id = $2`,
+      [actor.userId, sourceId]
+    );
+    return row
+      ? {
+          ...mapSourceForWrite(row),
+          historicalCursorParserState: row.historical_cursor_parser_state ?? {}
+        }
+      : null;
+  },
   getHistoricalImportSource: (actor, sourceId) =>
     sourceQuery(pool, actor.userId, "source.id = $2", [sourceId], true),
   getHistoricalImportSourceByIdentity: (actor, identity) =>
