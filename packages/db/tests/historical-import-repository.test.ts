@@ -3104,7 +3104,7 @@ describeDb("journal-backed historical import repository", () => {
     });
   });
 
-  it("preserves the cursor and observations when a fresh page collides with an earlier item", async () => {
+  const seedHistoricalPage = async () => {
     const repo = createMemorySourceRepository(pool);
     const owner = await repo.createUser({
       email: `mixed-page-${randomUUID()}@example.com`
@@ -3153,6 +3153,76 @@ describeDb("journal-backed historical import repository", () => {
       sourceOffset: fixture.frontier,
       sourceLine: 2
     };
+    return { repo, actor, fixture, source, item, first, page };
+  };
+
+  it("replays known observations after PDS closure without admitting new items", async () => {
+    const { repo, actor, fixture, source, item, first, page } =
+      await seedHistoricalPage();
+    await pool.query(
+      `with identity_row as (
+        insert into local_personal_identities (owner_user_id,opaque_identity_id)
+        values ($1,$3) returning id
+      ), group_row as (
+        insert into personal_device_groups
+          (local_personal_identity_id,group_id,authority_key_id,authority_public_key,
+          recovery_signing_key_id,recovery_signing_public_key,recovery_kem_key_id,
+          recovery_kem_public_key,recovery_kit_hash,current_epoch,head_sequence,head_hash)
+        select id,$3,'a','b','c','d','e','f','g','1','1','h' from identity_row returning id
+      )
+      insert into pds_session_closures
+        (group_id,owner_user_id,source_session_id,source_sequence,terminal_cursor,
+         terminal_item_count,source_closure_hash,package_id,source_manifest_hash,closed_at)
+      select id,$1,$2,'1','2','2',$3,$3,$3,now() from group_row`,
+      [actor.userId, fixture.sessionId, randomUUID()]
+    );
+    await expect(
+      repo.ingestHistoricalImportBatch(actor, {
+        ...page,
+        items: [item(32), item(96)]
+      })
+    ).rejects.toThrow("PDS closed source Session cannot accept later items");
+    expect(
+      (await repo.getHistoricalImportSource(actor, source.id))
+        ?.historicalCursorOffset
+    ).toBe(64);
+    const replay = await repo.ingestHistoricalImportBatch(actor, {
+      ...page,
+      items: [item(0), item(32)]
+    });
+    expect(replay.items.map((row) => row.id)).toEqual(
+      first.items.map((row) => row.id)
+    );
+    expect(replay.source.historicalCursorOffset).toBe(fixture.frontier);
+    const observations = await pool.query(
+      "select id from conversation_item_observations where session_id=$1",
+      [fixture.sessionId]
+    );
+    expect(observations.rows).toHaveLength(2);
+  });
+
+  it("falls back on a known canonical item with a new observation", async () => {
+    const { repo, actor, fixture, item, first, page } =
+      await seedHistoricalPage();
+    const result = await repo.ingestHistoricalImportBatch(actor, {
+      ...page,
+      items: [item(96), { ...item(32), observationKind: "reconciliation" }]
+    });
+    expect(result.items[1]?.id).toBe(first.items[1]?.id);
+    expect(result.source.historicalCursorOffset).toBe(fixture.frontier);
+    const rows = await pool.query<{ observation_kind: string }>(
+      "select observation_kind from conversation_item_observations where conversation_item_id=$1 order by observation_kind",
+      [first.items[1]!.id]
+    );
+    expect(rows.rows.map((row) => row.observation_kind)).toEqual([
+      "reconciliation",
+      "snapshot"
+    ]);
+  });
+
+  it("preserves the cursor and observations when a fresh page collides with an earlier item", async () => {
+    const { repo, actor, fixture, source, item, first, page } =
+      await seedHistoricalPage();
     await expect(
       repo.ingestHistoricalImportBatch(actor, {
         ...page,

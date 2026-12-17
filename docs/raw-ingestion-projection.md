@@ -47,8 +47,11 @@ builder, including canonical identity, observation-only records, and explicit
 inside the repository transaction. For a page of distinct new historical
 records from one session, Koed can insert canonical rows together and then
 insert their observations in the same transaction. It maps parents by
-canonical identity, not database return order. A collision rolls back the
-page attempt before replay and integrity checks run item by item. Chunked,
+canonical identity, not database return order. If any observation is already
+known, Koed checks the page item by item before attempting a batch insert.
+This permits exact replay after Personal Device Sync closes a source Session
+while still rejecting new items. A collision during a batch insert rolls back
+the page attempt before individual replay and integrity checks. Chunked,
 managed and observation-only records retain individual handling.
 Canonical identity is based on
 provider thread, turn, item, and component identifiers; content hashes validate

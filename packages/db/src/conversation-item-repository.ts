@@ -1962,9 +1962,10 @@ const tryFreshHistoricalPage = async (
 
   const page = items.map(prepareConversationItem);
   const keys = page.map((row) => row.canonicalItemKey);
+  const observationKeys = page.map((row) => row.observationKey);
   if (
     new Set(keys).size !== page.length ||
-    new Set(page.map((row) => row.observationKey)).size !== page.length
+    new Set(observationKeys).size !== page.length
   )
     return null;
 
@@ -1988,6 +1989,17 @@ const tryFreshHistoricalPage = async (
     order by position`,
     [keys.map((key) => `conversation-item:${actor.userId}:personal:${key}`)]
   );
+  // A closed PDS source rejects even speculative inserts before ON CONFLICT
+  // runs. Let the individual path validate known observations without writing.
+  const known = await client.query(
+    `select 1 from conversation_item_observations
+     where owner_user_id = $1 and visibility = 'personal'
+       and observation_key = any($2::text[])
+     limit 1`,
+    [actor.userId, observationKeys]
+  );
+  if (known.rows.length) return null;
+
   await client.query("savepoint historical_page");
   const replay = async () => {
     await client.query("rollback to savepoint historical_page");
