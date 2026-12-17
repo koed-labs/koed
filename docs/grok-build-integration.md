@@ -279,6 +279,15 @@ Another authorized client can still recall earlier Memory.
 The [platform tests](../packages/koed-server/src/grok-build-platform.test.ts)
 use a simulated CLI to check discovery, registration, status, Repair,
 history controls and Disconnect. They also simulate a WSL environment.
+
+On 17 December 2026, we ran the unified Grok Build CLI 2.0.21 in offline
+Linux x64 and arm64 containers. Both passed setup, registration checks,
+turning Historical Import off and on, repairing a missing hook and
+Disconnect. We repeated setup and removal with a custom Linux profile
+and simulated WSL environment variables. These checks used disposable
+profiles without signing in. They did not import Conversations or run on
+a Windows host.
+
 Signed-in tests on native Linux and WSL remain open. On each host, run
 [Historical Import](#test-historical-import), [Capture and Recall](#test-capture-and-recall)
 and [Memory Model selection](#choose-a-memory-model) with the Linux CLI.
