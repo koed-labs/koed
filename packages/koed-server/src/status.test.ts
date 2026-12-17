@@ -2606,34 +2606,38 @@ describe("status state aggregation", () => {
 });
 
 describe("Claude collision diagnostic", () => {
-  it("directs repair to replace the conflicting entry", async () => {
-    const root = tempDir();
-    const environment = { KOED_HOME: root, KOED_REPO_ROOT: root, HOME: root };
-    const status = await inspectClaudeCode(
-      environment,
-      resolveKoedServerPaths(environment),
-      {
-        existsSync: () => true,
-        readFileSync: () => "{}",
-        resolveClaudeExecutable: () => "/bin/sh",
-        spawnSync: (_command: string, args: string[]) =>
-          args[0] === "--version"
-            ? spawnResult("2.1.267 (Claude Code)")
-            : spawnResult(
-                "koed:\n  Args: /other/cli.js\n  Environment:\n    KOED_HOME=/other\n"
-              )
-      } as never
-    );
-    expect(status.action).toContain("Repair the Claude Code integration");
-    expect(status.action).toContain(
-      "replace the user-scoped MCP entry named koed"
-    );
-    expect(status.action).not.toContain("Rename or remove");
-    expect(status.details).toMatchObject({
-      mcpEntryConflict: true,
-      mcpName: "koed"
-    });
-  });
+  it.each([true, false])(
+    "directs repair to replace the conflicting entry (settings present: %s)",
+    async (settingsPresent) => {
+      const root = tempDir();
+      const environment = { KOED_HOME: root, KOED_REPO_ROOT: root, HOME: root };
+      const status = await inspectClaudeCode(
+        environment,
+        resolveKoedServerPaths(environment),
+        {
+          existsSync: (path: string) =>
+            settingsPresent || !path.endsWith("settings.json"),
+          readFileSync: () => "{}",
+          resolveClaudeExecutable: () => "/bin/sh",
+          spawnSync: (_command: string, args: string[]) =>
+            args[0] === "--version"
+              ? spawnResult("2.1.267 (Claude Code)")
+              : spawnResult(
+                  "koed:\n  Args: /other/cli.js\n  Environment:\n    KOED_HOME=/other\n"
+                )
+        } as never
+      );
+      expect(status.action).toContain("Repair the Claude Code integration");
+      expect(status.action).toContain(
+        "replace the user-scoped MCP entry named koed"
+      );
+      expect(status.action).not.toContain("Rename or remove");
+      expect(status.details).toMatchObject({
+        mcpEntryConflict: true,
+        mcpName: "koed"
+      });
+    }
+  );
 });
 
 describe("Pi integration status", () => {

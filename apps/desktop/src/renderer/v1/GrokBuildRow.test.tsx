@@ -42,6 +42,26 @@ function connectedReport(historyEnabled = true): GrokBuildReport {
     }))
   };
 }
+it("shows both connected Grok Build installations as one idle client in new-only mode", () => {
+  const status = homeStatus({ grokBuild: connectedReport(false) });
+  const runtime = {
+    enabled: true,
+    stopped: false,
+    unavailable: false,
+    newOnly: true
+  };
+  const rows = historyClients(status, {
+    enabled: true,
+    lookbackDays: "none",
+    runtimeState: "running",
+    runtimeEpoch: "one",
+    revision: "a".repeat(64),
+    readOnlyReason: null
+  }).filter((row) => showHistoryClient(row, status, [], runtime));
+  const grok = rows.filter((row) => row.id === "grok-build");
+  expect(grok).toHaveLength(1);
+  expect(historyState(grok[0]!, runtime)[0]).toBe("idle");
+});
 it("groups connected installations on Home and combines both imports", () => {
   const status = homeStatus({ grokBuild: connectedReport() });
   expect(
@@ -76,10 +96,16 @@ it("groups connected installations on Home and combines both imports", () => {
     outcomes: { ...done.outcomes, fullyProcessed: 3 }
   };
   const rows = (desktop?: typeof done | typeof running) =>
-    historyClients(status, {
-      "grok-build-cli": done,
-      ...(desktop ? { "grok-build-desktop": desktop } : {})
-    }).filter((e) => e.logo === "grok-build");
+    historyClients(
+      {
+        ...status,
+        historicalIngestion: {
+          "grok-build-cli": done,
+          ...(desktop ? { "grok-build-desktop": desktop } : {})
+        }
+      },
+      null
+    ).filter((e) => e.logo === "grok-build");
   expect(rows()).toMatchObject([
     { progress: { selected: null, phase: "discovering" } }
   ]);
@@ -95,7 +121,8 @@ it("groups connected installations on Home and combines both imports", () => {
     }
   ]);
   const row = rows(running)[0]!;
-  expect(showHistoryClient(row, status, [])).toBe(true);
+  const runtime = { enabled: true, stopped: false, unavailable: false };
+  expect(showHistoryClient(row, status, [], runtime)).toBe(true);
   expect(historyCounts([row.progress!])).toMatchObject({
     progress: { selected: 13, searchable: 7, remaining: 4, pending: 1 },
     skipped: 2
@@ -103,17 +130,17 @@ it("groups connected installations on Home and combines both imports", () => {
   expect(rows(done)).toMatchObject([
     { progress: { lifecycle: "completed", selected: 10 } }
   ]);
-  const failed = historyClients(status, {
-    "grok-build-cli": running,
-    "grok-build-desktop": { ...done, lifecycle: "failed" }
-  }).find((e) => e.id === "grok-build")!;
-  expect(
-    historyState(failed, {
-      enabled: true,
-      stopped: false,
-      unavailable: false
-    })[1]
-  ).toBe("Import failed");
+  const failed = historyClients(
+    {
+      ...status,
+      historicalIngestion: {
+        "grok-build-cli": running,
+        "grok-build-desktop": { ...done, lifecycle: "failed" }
+      }
+    },
+    null
+  ).find((e) => e.id === "grok-build")!;
+  expect(historyState(failed, runtime)[1]).toBe("Import failed");
 });
 function renderRow(report: GrokBuildReport) {
   const host = document.createElement("div");

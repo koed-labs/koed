@@ -142,11 +142,9 @@ export function SidebarHistory({
       )
     ];
   }, [available, projection?.liveRows, projection?.liveClients]);
-  const clients = historyClients(
-    status,
-    stopped ? snapshot?.stoppedProgress : status?.historicalIngestion,
-    liveIds ?? noClients
-  ).filter((client) => showHistoryClient(client, status, liveIds ?? noClients));
+  const clients = historyClients(status, snapshot).filter((client) =>
+    showHistoryClient(client, status, liveIds ?? noClients, runtime)
+  );
   const importingClients = clients.filter(
     (c) => !runtime.newOnly && isActive(c)
   );

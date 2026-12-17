@@ -18,7 +18,9 @@ The sidebar shows the current User's Project inventory, including Conversations
 captured from supported AI Clients, including previously managed Conversations.
 The bottom of the sidebar shows history import progress on Home, in Conversations,
 and in Recall activity. Select the progress ring to see a read-only summary.
-The **Idle** row groups finished and idle AI Clients. Imports with gaps or
+The **Idle** row groups finished and idle AI Clients. With **New conversations
+only**, connected AI Clients appear under **Idle** until they capture a new
+Conversation. Imports with gaps or
 errors remain visible individually. Select **Show more** to open
 **Settings → History** for per-client details. When the sidebar is closed,
 the same progress control appears above Recall activity in the navigation rail.
@@ -43,8 +45,9 @@ Stopping local services
 leaves saved progress available for inspection.
 
 The sidebar provides search, expandable Projects, and navigation history. On
-narrow windows, it opens as a drawer. While services or inventory are loading,
-the sidebar shows that state rather than an empty Conversation list.
+narrow windows, it opens as a drawer. During startup and refreshes, the sidebar
+keeps available rows visible and waits for the inventory before showing empty
+lists. Service status and loading messages stay out of the lists.
 **Projects** lists named Projects. Below it, **Anchors** lists every Git Anchor
 and Folder with captured Conversations, including Conversations a named Project
 also includes. **No anchor** lists Conversations that have no Git Anchor or
@@ -89,9 +92,22 @@ one Project or Anchor is open at a time. An open group shows five Conversations
 and a **Load More** button; the Projects and Anchors lists themselves load more
 groups as their end comes into view, including when the first page fits without
 scrolling. Select **Projects** to return to the Home view with the Project Kins.
-The chevron beside **Projects** expands or collapses the list. Select the
-**Anchors** heading to toggle its list, which starts collapsed. Each scrolls on its own with its heading kept in
-view. Opening a Conversation from another group keeps the same Conversation
+
+**Projects** and **Anchors** start open and share the available height equally.
+Drag the divider up or down, or focus it and use the up and down arrow keys.
+Koed remembers the proportion when you resize the window or restart Desktop.
+Double-click the divider or press Enter while it has focus to restore a 50/50 split.
+Each list scrolls independently with its heading in view.
+
+Use the chevron beside **Projects** or select the **Anchors** heading to collapse
+a list. The other list fills the space. Collapsed headings stay at their
+respective edges unless both lists are collapsed, when both headings sit at
+the top. Reopening both lists restores the split. When one list is collapsed,
+drag the divider down to reopen **Projects** or up to reopen **Anchors** at a
+new height. You can also focus the divider and press the corresponding arrow key.
+When both lists are collapsed, the divider stays inactive until you reopen a list.
+
+Opening a Conversation from another group keeps the same Conversation
 open. The clicked group sets the primary sidebar highlight, and other visible
 copies are marked more quietly. On macOS, the sidebar toggle sits beside the
 native window controls. The back and forward buttons align with the right

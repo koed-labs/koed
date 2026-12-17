@@ -423,7 +423,9 @@ export function useMemoryModel(
           : (model?.reasoningEfforts ?? []).map((e) => ({
               value: e,
               label:
-                instance?.driverId === "grok-build" && e === "none"
+                (instance?.driverId === "claude" ||
+                  instance?.driverId === "grok-build") &&
+                e === "none"
                   ? "Default"
                   : reasoningLabel(e)
             })),

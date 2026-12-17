@@ -638,22 +638,13 @@ export const inspectClaudeCode = async (
       detected: true
     };
   }
-  if (!deps.existsSync(settingsPath)) {
-    return {
-      ...notConfigured(
-        "Koed is not configured in Claude Code.",
-        "Set up Claude Code integration from Koed Desktop.",
-        { executable, version: versionText, settingsPath }
-      ),
-      configured: false,
-      detected: true
-    };
-  }
-  let settings: { hooks?: Record<string, unknown> };
+  // User-scoped MCP entries can exist before Claude creates settings.json.
+  let settings: { hooks?: Record<string, unknown> } = {};
   try {
-    settings = JSON.parse(
-      String(deps.readFileSync(settingsPath, "utf8"))
-    ) as typeof settings;
+    if (detectedFromConfig)
+      settings = JSON.parse(
+        String(deps.readFileSync(settingsPath, "utf8"))
+      ) as typeof settings;
   } catch {
     return {
       ...needsAttention(

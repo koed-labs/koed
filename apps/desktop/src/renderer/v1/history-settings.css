@@ -187,7 +187,6 @@
       min-height: 0;
       overflow: auto;
       overscroll-behavior: contain;
-      scrollbar-width: thin;
       border-right: 1px solid var(--v1-border);
       background: color-mix(in srgb, var(--v1-rail) 54%, transparent);
       padding: 8px;

@@ -1092,7 +1092,6 @@ button.v1-home-pill[data-repair]:hover {
   max-height: var(--v1-home-inspector-max-height);
   overflow: auto;
   background: var(--v1-rail);
-  scrollbar-width: thin;
 }
 /* Keep the repacking controls in view beside a selected item. */
 .v1-home-inspector:has(> :first-child + .v1-project-roll-up) {
@@ -1103,7 +1102,6 @@ button.v1-home-pill[data-repair]:hover {
 .v1-home-inspector:has(> :first-child + .v1-project-roll-up) > :first-child {
   border-block-start: 0;
   overflow: auto;
-  scrollbar-width: thin;
 }
 .v1-home-inspector .v1-project-roll-up:not(:first-child) {
   align-items: flex-end;

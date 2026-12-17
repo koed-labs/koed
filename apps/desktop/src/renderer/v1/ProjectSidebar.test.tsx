@@ -139,6 +139,143 @@ afterEach(async () => {
 });
 
 describe("Project sidebar interactions", () => {
+  const divider = () =>
+    container.querySelector<HTMLDivElement>(
+      '[role="separator"][aria-orientation="horizontal"]'
+    );
+
+  function setupDividerDrag(handle: HTMLDivElement) {
+    Object.defineProperty(handle.parentElement!, "clientHeight", {
+      value: 521
+    });
+    Object.defineProperty(handle, "offsetHeight", { value: 21 });
+    handle.setPointerCapture = vi.fn();
+    return (type: string, clientY: number) =>
+      act(async () => {
+        handle.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            button: 0,
+            clientY,
+            isPrimary: true,
+            pointerId: 2
+          })
+        );
+      });
+  }
+
+  it("previews a split, cancels safely and restores a completed drag after remount", async () => {
+    await act(async () => root.render(<Harness />));
+    const handle = divider()!;
+    expect(handle.getAttribute("aria-valuenow")).toBe("50");
+    expect(document.getElementById(handle.getAttribute("aria-controls")!)).toBe(
+      container.querySelector(".v1-nav-projects")
+    );
+    const pointer = setupDividerDrag(handle);
+    await pointer("pointerdown", 300);
+    expect(handle.setPointerCapture).toHaveBeenCalledWith(2);
+    await pointer("pointermove", 400);
+    expect(handle.getAttribute("aria-valuenow")).toBe("70");
+    await pointer("pointercancel", 400);
+    expect(handle.getAttribute("aria-valuenow")).toBe("50");
+    await pointer("pointerdown", 300);
+    await pointer("pointerup", 225);
+    expect(handle.getAttribute("aria-valuenow")).toBe("35");
+    await act(async () => root.render(<Harness key="remount" />));
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("35");
+    await act(async () => {
+      divider()!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    await act(async () => root.render(<Harness />));
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("50");
+  });
+
+  it.each([
+    {
+      name: "Projects",
+      selector: ".v1-nav-projects-disclosure",
+      start: 32,
+      move: 150,
+      end: 200,
+      key: "ArrowDown",
+      limit: 15
+    },
+    {
+      name: "Anchors",
+      selector: ".v1-nav-heading-toggle",
+      start: 458,
+      move: 350,
+      end: 300,
+      key: "ArrowUp",
+      limit: 85
+    }
+  ])(
+    "resizes from collapsed $name without changing the preference on click or cancellation",
+    async ({ selector, start, move, end, key, limit }) => {
+      await act(async () => root.render(<Harness />));
+      const toggle = container.querySelector<HTMLButtonElement>(selector)!;
+      await act(async () => toggle.click());
+      const handle = divider()!;
+      const pointer = setupDividerDrag(handle);
+      await pointer("pointerdown", start);
+      await pointer("pointerup", start);
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      await pointer("pointerdown", start);
+      await pointer("pointermove", move);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(handle.getAttribute("aria-valuenow")).toBe(String(move / 5));
+      await pointer("pointercancel", move);
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => toggle.click());
+      expect(handle.getAttribute("aria-valuenow")).toBe("50");
+      await act(async () => toggle.click());
+      await pointer("pointerdown", start);
+      await pointer("pointerup", end);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(handle.getAttribute("aria-valuenow")).toBe(String(end / 5));
+      await act(async () => toggle.click());
+      await act(async () => {
+        handle.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true })
+        );
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(handle.getAttribute("aria-valuenow")).toBe(String(limit));
+    }
+  );
+
+  it("preserves keyboard adjustments across collapse and search", async () => {
+    await act(async () => root.render(<Harness />));
+    const press = (key: string) =>
+      act(async () => {
+        divider()!.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true })
+        );
+      });
+    await press("ArrowDown");
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("55");
+    await act(async () => button("Collapse Projects").click());
+    expect(divider()?.getAttribute("aria-valuetext")).toBe(
+      "Projects collapsed"
+    );
+    await searchFor("Claude");
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("55");
+    await searchFor("");
+    expect(divider()?.getAttribute("aria-valuetext")).toBe(
+      "Projects collapsed"
+    );
+    await act(async () => button("Expand Projects").click());
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("55");
+    await press("Home");
+    await press("ArrowUp");
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("15");
+    await press("End");
+    await press("ArrowDown");
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("85");
+    await press("Enter");
+    expect(divider()?.getAttribute("aria-valuenow")).toBe("50");
+  });
+
   it("uses the sidebar foreground for Grok Build in light and dark themes", async () => {
     const project = projectWithConversations("project", "Koed", 1);
     const data: SidebarProject[] = [
@@ -195,11 +332,17 @@ describe("Project sidebar interactions", () => {
     const render = async (scope = "backend-a:owner-a") =>
       act(async () => root.render(<Harness data={data} scope={scope} />));
     const projectNames = () =>
-      [...container.querySelectorAll<HTMLButtonElement>(".v1-nav-project")].map(
-        (element) => element.textContent
-      );
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          ".v1-nav-projects .v1-nav-project"
+        )
+      ].map((element) => element.textContent);
     const pinnedProjects = () =>
-      [...container.querySelectorAll<HTMLButtonElement>(".v1-nav-project")]
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          ".v1-nav-projects .v1-nav-project"
+        )
+      ]
         .filter((element) => element.querySelector(".v1-nav-pin-mark"))
         .map((element) => element.textContent);
     const pinnedTitles = () =>
@@ -267,7 +410,6 @@ describe("Project sidebar interactions", () => {
       await act(async () => trigger!.click());
     };
     expect(container.querySelector(".v1-nav-conversations")).toBeNull();
-    await open("Anchors");
     await open("No anchor");
     const anchors = container.querySelector(".v1-nav-anchors");
     expect(anchors?.textContent).toContain("No project conversation 1");
@@ -467,13 +609,6 @@ describe("Project sidebar interactions", () => {
     );
     await act(async () =>
       container
-        .querySelector<HTMLButtonElement>(
-          ".v1-nav-anchors .v1-nav-heading-toggle"
-        )!
-        .click()
-    );
-    await act(async () =>
-      container
         .querySelector<HTMLButtonElement>(".v1-nav-anchors .v1-nav-project")!
         .click()
     );
@@ -589,6 +724,7 @@ describe("Project sidebar interactions", () => {
         container.querySelectorAll(".v1-nav-projects [data-project-drop]")
           .length;
       expect(groups()).toBe(15);
+      expect(container.textContent).not.toContain("Loading more");
       expect(button("Load more Projects")).toBeNull();
       await showEnd();
       expect(groups()).toBe(30);
@@ -658,10 +794,6 @@ describe("Project sidebar interactions", () => {
           ".v1-nav-heading-toggle"
         )
       ].find((toggle) => toggle.textContent === name)!;
-    expect(
-      container.querySelectorAll(".v1-nav-anchors .v1-nav-project")
-    ).toHaveLength(0);
-    await act(async () => heading("Anchors").click());
     const section = (name: string) =>
       [...container.querySelectorAll(".v1-nav-project")]
         .filter((row) =>
@@ -694,6 +826,7 @@ describe("Project sidebar interactions", () => {
     expect(section("Anchors")).toHaveLength(3);
     await act(async () => heading("Anchors").click());
     expect(section("Anchors")).toEqual([]);
+    expect(divider()).toBeNull();
     expect(button("Collapse all Projects")).toBeNull();
   });
 
@@ -738,7 +871,7 @@ describe("Project sidebar interactions", () => {
     );
   });
 
-  it("starts with Anchors collapsed and loads more Projects and Anchors as they scroll", async () => {
+  it("starts with both lists open and loads more Projects and Anchors as they scroll", async () => {
     const named = Array.from({ length: 20 }, (_, index) => ({
       ...projectWithConversations(`p${index}`, `Project ${index}`, 1),
       managed: true
@@ -753,7 +886,7 @@ describe("Project sidebar interactions", () => {
     const count = (section: string) =>
       container.querySelectorAll(`${section} .v1-nav-project`).length;
     expect(count(".v1-nav-projects")).toBe(15);
-    expect(count(".v1-nav-anchors")).toBe(0);
+    expect(count(".v1-nav-anchors")).toBe(16);
     const scrollToEnd = (section: string) =>
       act(async () => {
         const area = container.querySelector<HTMLElement>(section)!;
@@ -766,10 +899,6 @@ describe("Project sidebar interactions", () => {
       });
     await scrollToEnd(".v1-nav-projects");
     expect(count(".v1-nav-projects")).toBe(20);
-    const anchorsHeading = [
-      ...container.querySelectorAll<HTMLButtonElement>(".v1-nav-heading-toggle")
-    ].find((toggle) => toggle.textContent === "Anchors")!;
-    await act(async () => anchorsHeading.click());
     expect(count(".v1-nav-anchors")).toBe(16);
     expect(container.querySelector(".v1-nav-anchors")?.textContent).toContain(
       "No anchor"
@@ -966,35 +1095,59 @@ describe("Project sidebar interactions", () => {
     );
   });
 
-  it("distinguishes service startup, inventory loading and an empty inventory", async () => {
+  it("distinguishes an empty Projects list from an empty Project and search results", async () => {
+    const anchor = {
+      ...projectWithConversations("repo", "Repository", 1),
+      source: "git" as const
+    };
+    await act(async () => root.render(<Harness data={[anchor]} />));
+    const list = () => container.querySelector(".v1-nav-projects")?.textContent;
+    expect(list()).toContain("No projects yet");
+    await searchFor("Repository");
+    expect(list()).not.toContain("No projects yet");
+    expect(list()).not.toContain("No matching conversations or Projects");
+    await searchFor("Missing");
+    expect(list()).toContain("No matching conversations or Projects");
+    await searchFor("");
+    await act(async () =>
+      root.render(
+        <Harness
+          data={[projectWithConversations("empty", "Empty Project", 0)]}
+        />
+      )
+    );
+    expect(list()).not.toContain("No projects yet");
+    expect(list()).toContain("No conversations yet");
+  });
+
+  it("keeps startup and loading quiet until the inventory confirms an empty list", async () => {
     await act(async () =>
       root.render(<Harness data={[]} inventoryReady={false} />)
     );
-    expect(container.textContent).not.toContain("No conversations yet");
+    expect(container.textContent).not.toContain("No projects yet");
     expect(container.textContent).toContain("Projects");
     const anchors = container.querySelector<HTMLButtonElement>(
       '.v1-nav-anchors button[data-home-tour-target="anchors"]'
     )!;
     expect(anchors.textContent).toBe("Anchors");
-    await act(async () => anchors.click());
     expect(container.textContent).not.toContain("No anchors yet");
     await act(async () => root.render(<Harness data={[]} servicesStarting />));
-    expect(container.textContent).toContain("Services starting…");
-    expect(container.textContent).not.toContain("No conversations yet");
+    expect(container.textContent).not.toContain("Services starting…");
+    expect(container.textContent).not.toContain("No projects yet");
     expect(container.textContent).toContain("Projects");
     await act(async () => root.render(<Harness data={[]} loading />));
-    expect(container.textContent).toContain("Loading conversations…");
+    expect(container.textContent).not.toContain("Loading conversations…");
     expect(container.textContent).not.toContain("Services starting…");
-    expect(container.textContent).not.toContain("No conversations yet");
+    expect(container.textContent).not.toContain("No projects yet");
     expect(container.textContent).toContain("Projects");
     await act(async () => root.render(<Harness data={[]} />));
-    expect(container.textContent).toContain("No conversations yet");
+    expect(container.textContent).toContain("No projects yet");
     expect(container.textContent).toContain("No anchors yet");
     expect(container.textContent).toContain("Projects");
     expect(anchors.isConnected).toBe(true);
     await act(async () => root.render(<Harness servicesStarting />));
     expect(container.textContent).toContain("Captured from Claude");
-    expect(container.textContent).toContain("Services starting…");
+    expect(container.textContent).not.toContain("Services starting…");
   });
   it("persists pins across remounts, isolates owners, and supports unpinning", async () => {
     const pinned = () =>

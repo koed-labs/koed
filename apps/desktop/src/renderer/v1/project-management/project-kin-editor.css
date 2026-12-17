@@ -98,7 +98,6 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   padding: 2px 4px 2px 2px;
 }
 .v1-pm-kin-catalogue .v1-pm-kin-tile[data-slot="button"] {

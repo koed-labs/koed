@@ -90,6 +90,13 @@ export const integrationConsentCopy: Record<
   }
 };
 
+export function conflictingMcpEntryName(details?: Record<string, unknown>) {
+  return details?.mcpEntryConflict === true &&
+    typeof details.mcpName === "string"
+    ? details.mcpName
+    : null;
+}
+
 export function integrationConsentArgs(
   command: string,
   conflictingMcpName?: string | null

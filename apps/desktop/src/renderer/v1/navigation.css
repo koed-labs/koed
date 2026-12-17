@@ -245,24 +245,43 @@
   --v1-nav-chevron-width: 10px;
   --v1-nav-icon-width: 26px;
   --v1-nav-row-gap: 7px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 0;
   overflow: hidden;
-  padding: 10px 10px 0;
+  margin: 10px 10px 0;
+  padding: 0;
 }
-/* Projects and Anchors size to their rows and shrink to share the space. */
-.v1-nav-scroll .v1-nav-projects,
-.v1-nav-scroll .v1-nav-anchors {
-  flex: 0 1 auto;
-  /* Shrinking stops at the heading, so a section never clips its title. */
-  min-height: 32px;
+.v1-nav-scroll > [data-slot="sidebar-group"] {
+  min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  padding: 0;
 }
-.v1-nav-scroll .v1-nav-anchors:last-child,
-.v1-nav-scroll .v1-nav-projects:last-child {
-  padding-bottom: 28px;
+.v1-nav-divider {
+  display: grid;
+  align-items: center;
+}
+.v1-nav-divider::after {
+  content: "";
+  height: 1px;
+  background: var(--v1-hairline);
+}
+.v1-nav-divider[role="separator"] {
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+.v1-nav-divider[role="separator"]:is(
+    :hover,
+    :focus-visible,
+    [data-resizing]
+  )::after {
+  height: 2px;
+  background: var(--v1-accent);
 }
 /* Each section heading and its actions stay put while its rows scroll. */
 .v1-nav-scroll .v1-nav-section-heading {
@@ -270,9 +289,6 @@
   top: 0;
   z-index: 1;
   background: var(--v1-rail);
-}
-.v1-nav-scroll [data-slot="sidebar-group"] {
-  padding: 0;
 }
 .v1-nav-heading {
   display: flex;
@@ -573,18 +589,6 @@
   .v1-navigation [data-slot="sidebar-gap"] {
     transition: none;
   }
-}
-.v1-nav-scroll .v1-nav-anchors {
-  margin-top: 10px;
-  border-top: 1px solid var(--v1-hairline);
-  /* Its heading carries 10px of space above it. */
-  min-height: 43px;
-}
-/* The space above the heading is part of the opaque sticky heading, so rows
-   scrolling past never show above it. */
-.v1-nav-anchors .v1-nav-section-heading {
-  box-sizing: content-box;
-  padding-top: 10px;
 }
 /* The same open Conversation in the other list: a quiet echo of the selection. */
 .v1-nav-conversation[data-also-open] {

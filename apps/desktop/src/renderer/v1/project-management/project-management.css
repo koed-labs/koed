@@ -773,7 +773,6 @@ label.v1-pm-choice-row:hover {
   --v1-pm-list-bg: var(--v1-surface);
   background: var(--v1-pm-list-bg);
   outline: none;
-  scrollbar-width: thin;
   scrollbar-gutter: stable;
 }
 :root.light .v1-pm-conversation-list,

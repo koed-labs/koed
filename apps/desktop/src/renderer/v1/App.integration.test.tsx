@@ -1239,7 +1239,7 @@ describe("V1App launch integration", () => {
     expect(container.textContent).not.toContain("Services are stopped");
     expect(container.textContent).toContain("Making room for your Projects");
     expect(container.textContent).not.toContain("needs a hand");
-    expect(container.textContent).not.toContain("No conversations yet");
+    expect(container.textContent).not.toContain("No projects yet");
     expect(container.querySelector(".v1-nav-projects")).not.toBeNull();
     expect(inventoryLoad.calls).toBe(0);
 
@@ -1252,8 +1252,10 @@ describe("V1App launch integration", () => {
     await act(async () => {
       for (const listener of listeners) listener();
     });
-    expect(container.textContent).toContain("Services starting…");
-    expect(container.textContent).not.toContain("No conversations yet");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
+    expect(container.textContent).not.toContain("No projects yet");
     expect(container.querySelector(".v1-nav-projects")).not.toBeNull();
     expect(inventoryLoad.calls).toBe(0);
 
@@ -1263,7 +1265,9 @@ describe("V1App launch integration", () => {
     await act(async () => {
       for (const listener of listeners) listener();
     });
-    expect(container.textContent).toContain("Services starting…");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
     status = {
       ...status,
       state: "healthy",
@@ -1272,7 +1276,9 @@ describe("V1App launch integration", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(container.textContent).not.toContain("Services starting…");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
     expect(container.textContent).toContain("External captured Conversation");
     expect(inventoryLoad.calls).toBeGreaterThan(0);
     const readyProbes = invoke.mock.calls.length;
@@ -1289,8 +1295,12 @@ describe("V1App launch integration", () => {
     await act(async () => {
       for (const listener of listeners) listener();
     });
-    expect(container.textContent).not.toContain("Services starting…");
-    expect(container.textContent).toContain("Services are unavailable");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services are unavailable");
     expect(container.textContent).toContain("External captured Conversation");
     await act(async () => root!.unmount());
     root = undefined;
@@ -1384,7 +1394,9 @@ describe("V1App launch integration", () => {
       });
     desktopStatus.status = history(0);
     const render = await renderOwner();
-    expect(container!.textContent).toContain("Loading conversations…");
+    expect(
+      container!.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Loading conversations…");
     expect(coin()).toBeNull();
     // A replacement read would still be pending when the initial one resolves.
     const next = deferred<PersonalDesktopProject[]>();
@@ -1396,7 +1408,9 @@ describe("V1App launch integration", () => {
     }
     await act(async () => slow.resolve(groups));
     expect(coin()).not.toBeNull();
-    expect(container!.textContent).not.toContain("Loading conversations…");
+    expect(
+      container!.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Loading conversations…");
     expect(listProjects).not.toHaveBeenCalled();
     desktopStatus.status = history(4);
     await render();
@@ -1570,7 +1584,9 @@ describe("V1App launch integration", () => {
       expect(quietStart()?.textContent).toContain(
         "Making conversations searchable"
       );
-      expect(container!.textContent).toContain("Loading conversations…");
+      expect(
+        container!.querySelector(".v1-nav-scroll")!.textContent
+      ).not.toContain("Loading conversations…");
       expect(tour()).toBeNull();
 
       const importedProject =

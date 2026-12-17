@@ -1,6 +1,7 @@
 import type { KoedServerStatus } from "../../types.js";
 import type { LocalAiClientReadModel } from "../../ipc/local-ai-client-protocol.js";
 import { memoryModelFlowKeys } from "@koed-labs/shared/ai-client-flow-defaults";
+import { conflictingMcpEntryName } from "../views/preferences/integration-consent.js";
 import {
   modelMatches,
   snapshotFor
@@ -134,10 +135,7 @@ export function aiClientHealth(
       details?.captureConfigured === false) ||
       (details?.mcpConfigured === false &&
         details?.captureConfigured === true));
-  const conflictingMcpName =
-    details?.mcpEntryConflict === true && typeof details.mcpName === "string"
-      ? details.mcpName
-      : null;
+  const conflictingMcpName = conflictingMcpEntryName(details);
   const integrationFault =
     details?.needsRepair === true ||
     (!profileReady &&

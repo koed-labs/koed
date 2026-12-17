@@ -1,5 +1,6 @@
+import type { HistorySnapshot } from "@koed-labs/server";
 import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
-import type { KoedServerStatus } from "../../types.js";
+import type { ComponentStatus, KoedServerStatus } from "../../types.js";
 import { historyCounts, type HistoryProgress } from "./history-counts.js";
 import { clients, type ClientId } from "./onboarding/model.js";
 import { clientIntegrationStatus } from "./client-health.js";
@@ -8,16 +9,42 @@ export type Client = {
   id: string;
   logo: ClientId;
   name: string;
-  configured: boolean;
+  connected: boolean;
   progress?: HistoryProgress;
   importStopped?: boolean;
 };
 export function historyClients(
   status: KoedServerStatus | null,
-  history = status?.historicalIngestion,
-  live: readonly string[] = []
+  snapshot: HistorySnapshot | null | undefined
 ): Client[] {
+  // New-only capture has no current import. Old checkpoints are still
+  // inspectable when services are stopped.
+  const history =
+    snapshot?.runtimeState === "stopped"
+      ? (snapshot.stoppedProgress ?? status?.historicalIngestion)
+      : snapshot?.lookbackDays === "none"
+        ? undefined
+        : status?.historicalIngestion;
   const items: Client[] = [];
+  function add(
+    id: Exclude<ClientId, "grok-build"> | "antigravity-app",
+    logo: ClientId,
+    name: string,
+    integration: (ComponentStatus & { configured: boolean }) | undefined
+  ) {
+    const progress = history?.[id];
+    // A pre-existing integration can be configured without capture consent.
+    const connected =
+      !!integration?.configured &&
+      integration.details?.captureConnected !== false;
+    if (
+      connected ||
+      progress?.updatedAt ||
+      progress?.selected != null ||
+      progress?.phase
+    )
+      items.push({ id, logo, name, connected, progress });
+  }
   for (const { id, label } of clients) {
     if (id === "grok-build") {
       const connected =
@@ -29,12 +56,12 @@ export function historyClients(
         history?.["grok-build-desktop"],
         connected.filter((e) => e.historyEnabled).length
       );
-      if (connected.length || progress || live.includes(id))
+      if (connected.length || progress)
         items.push({
           id,
           logo: id,
           name: label,
-          configured: connected.length > 0,
+          connected: connected.length > 0,
           importStopped:
             !progress &&
             connected.every((e) => !e.historyEnabled && !e.historyPending),
@@ -42,39 +69,13 @@ export function historyClients(
         });
       continue;
     }
-    const progress = history?.[id];
-    const configured =
-      id === "antigravity"
-        ? !!status?.antigravity?.configured
-        : !!clientIntegrationStatus(id, status)?.configured;
-    if (
-      configured ||
-      live.includes(id) ||
-      progress?.updatedAt ||
-      progress?.selected != null ||
-      progress?.phase
-    )
-      items.push({
-        id,
-        logo: id,
-        name: id === "antigravity" ? "Antigravity CLI" : label,
-        configured,
-        progress
-      });
+    if (id === "antigravity") {
+      add(id, id, "Antigravity CLI", status?.antigravity);
+      add("antigravity-app", id, "Antigravity App", status?.antigravityApp);
+    } else {
+      add(id, id, label, clientIntegrationStatus(id, status));
+    }
   }
-  const app = history?.["antigravity-app"];
-  if (
-    app ||
-    status?.antigravityApp?.configured ||
-    live.includes("antigravity-app")
-  )
-    items.push({
-      id: "antigravity-app",
-      logo: "antigravity",
-      name: "Antigravity App",
-      configured: !!status?.antigravityApp?.configured,
-      progress: app
-    });
   return items;
 }
 
@@ -250,7 +251,7 @@ export function historyState(client: Client, runtime: Runtime): State {
       "Stopped",
       "Local services are stopped. Counts reflect the last saved import."
     ];
-  if (!client.configured)
+  if (!client.connected)
     return [
       "quiet",
       "Disconnected",

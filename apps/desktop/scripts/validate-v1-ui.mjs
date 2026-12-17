@@ -105,7 +105,116 @@ const run = async () => {
     })()`);
     const projectColumns = await sidebarColumns("projects");
     assert.ok(projectColumns, "an expanded Project has a conversation");
+    const assertScrollbar = async (selector) => {
+      if (await evaluate("matchMedia('(forced-colors: active)').matches"))
+        return;
+      const scrollbar = await evaluate(`(() => {
+        const list = document.querySelector(${JSON.stringify(selector)});
+        const thumb = getComputedStyle(list, "::-webkit-scrollbar-thumb");
+        return {
+          mode: getComputedStyle(list).scrollbarWidth,
+          width: getComputedStyle(list, "::-webkit-scrollbar").width,
+          height: getComputedStyle(list, "::-webkit-scrollbar").height,
+          border: thumb.borderLeftWidth,
+          minHeight: thumb.minHeight
+        };
+      })()`);
+      assert.deepEqual(
+        scrollbar,
+        {
+          mode: "auto",
+          width: "10px",
+          height: "10px",
+          border: "3px",
+          minHeight: "32px"
+        },
+        `${selector} uses the shared scrollbar style`
+      );
+    };
+    await assertScrollbar(".v1-nav-projects");
+    await assertScrollbar(".v1-nav-anchors");
+    const sectionSizes = () =>
+      evaluate(`(() => {
+        const rect = name => document.querySelector(".v1-nav-" + name).getBoundingClientRect();
+        const divider = rect("divider");
+        return {
+          projects: rect("projects").height, anchors: rect("anchors").height,
+          total: rect("scroll").height - divider.height,
+          x: Math.round(divider.x + divider.width / 2), y: Math.round(divider.y + divider.height / 2)
+        };
+      })()`);
+    const initial = await sectionSizes();
+    assert.ok(Math.abs(initial.projects - initial.total / 2) < 1);
+    assert.ok(Math.abs(initial.anchors - initial.projects) < 1);
+    const moveDivider = async (type, y, clickCount = 1) => {
+      window.webContents.sendInputEvent({
+        type,
+        x: initial.x,
+        y,
+        button: "left",
+        clickCount,
+        modifiers: type === "mouseMove" ? ["leftButtonDown"] : []
+      });
+      await paint();
+    };
+    await moveDivider("mouseDown", initial.y);
+    await moveDivider("mouseMove", initial.y + 80);
+    await moveDivider("mouseUp", initial.y + 80);
+    const resized = await sectionSizes();
+    assert.ok(Math.abs(resized.projects - initial.projects - 80) < 1);
+    await window.loadFile(page, { query: { sidebar: "1" } });
+    await paint();
+    assert.equal((await sectionSizes()).projects, resized.projects);
+    const ratio = resized.projects / resized.total;
+    window.setContentSize(1440, 720);
+    await paint();
+    const shorter = await sectionSizes();
+    assert.ok(shorter.total < resized.total);
+    assert.ok(Math.abs(shorter.projects - shorter.total * ratio) < 1);
     await click(".v1-nav-anchors .v1-nav-heading-toggle", "Anchors");
+    const collapsed = await sectionSizes();
+    assert.equal(collapsed.anchors, 42);
+    assert.equal(collapsed.projects, collapsed.total - collapsed.anchors);
+    assert.equal(
+      await evaluate(`document.querySelector(".v1-nav-scroll").getBoundingClientRect().bottom -
+        document.querySelector(".v1-nav-anchors .v1-nav-section-heading").getBoundingClientRect().bottom`),
+      10
+    );
+    await capture("sidebar-anchors-collapsed");
+    await click(".v1-nav-projects-disclosure", "");
+    const bothCollapsed = await sectionSizes();
+    assert.equal(bothCollapsed.projects, 32);
+    await moveDivider("mouseDown", bothCollapsed.y);
+    await moveDivider("mouseMove", bothCollapsed.y + 80);
+    await moveDivider("mouseUp", bothCollapsed.y + 80);
+    assert.deepEqual(await sectionSizes(), bothCollapsed);
+    await click(".v1-nav-anchors .v1-nav-heading-toggle", "Anchors");
+    assert.equal((await sectionSizes()).anchors, collapsed.total - 32);
+    await click(".v1-nav-projects-disclosure", "");
+    assert.equal((await sectionSizes()).projects, shorter.projects);
+    await click(".v1-nav-projects-disclosure", "");
+    const projectsCollapsed = await sectionSizes();
+    await moveDivider("mouseDown", projectsCollapsed.y);
+    await moveDivider("mouseMove", projectsCollapsed.y + 120);
+    assert.ok(Math.abs((await sectionSizes()).projects - 152) < 1);
+    await moveDivider("mouseUp", projectsCollapsed.y + 120);
+    assert.ok(Math.abs((await sectionSizes()).projects - 152) < 1);
+    await click(".v1-nav-anchors .v1-nav-heading-toggle", "Anchors");
+    await moveDivider("mouseDown", collapsed.y);
+    await moveDivider("mouseMove", collapsed.y - 120);
+    assert.ok(
+      Math.abs((await sectionSizes()).anchors - collapsed.anchors - 120) < 1
+    );
+    await moveDivider("mouseUp", collapsed.y - 120);
+    const reopened = await sectionSizes();
+    assert.ok(Math.abs(reopened.anchors - collapsed.anchors - 120) < 1);
+    await moveDivider("mouseDown", reopened.y, 2);
+    await moveDivider("mouseUp", reopened.y, 2);
+    assert.ok(
+      Math.abs((await sectionSizes()).projects - shorter.total / 2) < 1
+    );
+    window.setContentSize(1440, 1000);
+    await paint();
     await click(".v1-nav-anchors .v1-nav-project", "No anchor");
     const anchorColumns = await sidebarColumns("anchors");
     assert.deepEqual(
@@ -142,6 +251,8 @@ const run = async () => {
       })()`),
       "Wide code scrolls inside the user message without pushing the bubble outside its column"
     );
+    await assertScrollbar(".v1-conversation-scroll");
+    await assertScrollbar(".v1-conversation-message.is-user pre");
     // Hovering a tracked row swaps its live marker for the Actions button in
     // the same place, as a row's time does.
     await window.loadFile(page, { query: { sidebar: "1", kin: "1" } });
@@ -262,6 +373,32 @@ const run = async () => {
       "a pointer click on Summarize starts one summary"
     );
     window.setContentSize(1440, 1000);
+    await window.loadFile(page, { query: { projects: "1" } });
+    await waitFor(
+      `!!document.querySelector('button[aria-label="Settings"]')`,
+      "Settings"
+    );
+    // The validation profile starts with no clients. Give History a list to scroll.
+    await evaluate(`(() => {
+      const api = window.koedDesktop;
+      const invoke = api.invoke;
+      api.invoke = async (command, args) => {
+        const result = await invoke(command, args);
+        if (command === "status") result.codex = { state: "healthy", configured: true };
+        return result;
+      };
+    })()`);
+    await click('button[aria-label="Settings"]', "");
+    await assertScrollbar(".settings-scroll");
+    await click("#v1-settings-tab-history", "History");
+    await waitFor(
+      "!!document.querySelector('.history-settings .choose')",
+      "History clients"
+    );
+    await assertScrollbar(".history-settings .choose");
+    await click("#v1-settings-tab-services", "Services");
+    await click('[data-settings-page="performance"]', "Performance");
+    await assertScrollbar(".performance-scroll");
     await validateSidebarTour({
       window,
       page,
