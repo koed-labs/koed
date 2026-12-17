@@ -11,7 +11,6 @@ import path from "node:path";
 import {
   setGrokBuildHistory,
   readAiClientConnections,
-  revokeGrokBuildConsent,
   type GrokBuildInstallation
 } from "@koed-labs/shared/ai-client-connections";
 import {
@@ -391,12 +390,12 @@ export async function manageGrokBuild(
       }
     }
     try {
-      // A lost registration must never prevent revocation.
-      const missing = targets.filter(
-        (id) => !specs.some((spec) => spec.installation === id)
-      );
-      if (missing.length) revokeGrokBuildConsent(koedHome, missing);
-      if (specs.length && !removeGrokBuildRegistrations(koedHome, specs).ok)
+      // Revoke the entire selection in one write, even if we can only
+      // prove ownership of some of the native configuration entries.
+      if (
+        targets.length &&
+        !removeGrokBuildRegistrations(koedHome, specs, targets).ok
+      )
         conflict = true;
     } catch {
       return report("Could not verify Disconnect. Check Koed permissions.");

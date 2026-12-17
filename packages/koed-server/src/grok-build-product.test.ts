@@ -396,3 +396,31 @@ it("does not overwrite user changes or migrate a grant to a different profile", 
   expect(existsSync(path.join(profiles.desktop, "mcp.json"))).toBe(false);
   expect(readAiClientConnections(home)).toEqual(original);
 });
+
+it.each(["cli", "desktop"] as const)(
+  "revokes both grants in one revision when the %s registration is damaged",
+  async (damaged) => {
+    const { run, home, profiles } = fixture();
+    const both = ["cli", "desktop"] as const;
+    expect((await run("setup", [...both])).ok).toBe(true);
+    const grants = () => readAiClientConnections(home)!.clients["grok-build"]!;
+    const before = grants().revision;
+    writeFileSync(
+      path.join(home, "state", "grok-build", damaged + ".json"),
+      "invalid"
+    );
+    const result = await run("remove", [...both]);
+    expect(result.error).toMatch(/Access revoked/);
+    expect(grants()).toEqual({ revision: before + 1 });
+    for (const id of both) {
+      const hooks = path.join(
+        profiles[id],
+        id === "cli" ? "hooks/koed.json" : "hooks.json"
+      );
+      expect(
+        existsSync(hooks) &&
+          readFileSync(hooks, "utf8").includes("--source=grok-build-")
+      ).toBe(id === damaged);
+    }
+  }
+);

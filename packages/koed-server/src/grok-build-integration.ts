@@ -339,13 +339,17 @@ async function install(
 
 export function removeGrokBuildRegistrations(
   koedHome: string,
-  specs: readonly GrokBuildRegistrationSpec[]
+  specs: readonly GrokBuildRegistrationSpec[],
+  installations: readonly GrokBuildInstallation[] = specs.map(
+    (spec) => spec.installation
+  )
 ) {
   return disconnectAiClientThenRemove({
     client: "grok-build",
     koedHome,
-    installations: specs.map((s) => s.installation),
+    installations,
     remove: () => {
+      if (!specs.length) return { ok: true, koedHome };
       try {
         withFileLock(lock(koedHome), () => {
           const edits = preflight(koedHome, specs, "remove");
