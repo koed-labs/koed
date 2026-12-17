@@ -470,6 +470,18 @@ const frontierTailDigest = (
   return createHash("sha256").update(buffer).digest("hex");
 };
 
+const hasPreferredPlainSibling = async (
+  transcriptPath: string
+): Promise<boolean> => {
+  const sibling = await lstat(transcriptPath.slice(0, -4)).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  );
+  return sibling?.isFile() === true;
+};
+
 class BoundedTranscriptDiscovery {
   private directoryError?: Error;
   private directories: string[] = [];
@@ -501,15 +513,11 @@ class BoundedTranscriptDiscovery {
         this.directories.push(childPath);
         this.directories.sort((left, right) => right.localeCompare(left));
       } else if (child.isFile() && TRANSCRIPT_PATTERN.test(child.name)) {
-        if (child.name.endsWith(".zst")) {
-          const sibling = await lstat(childPath.slice(0, -4)).catch(
-            (error: NodeJS.ErrnoException) => {
-              if (error.code === "ENOENT") return null;
-              throw error;
-            }
-          );
-          if (sibling?.isFile() && !sibling.isSymbolicLink()) continue;
-        }
+        if (
+          child.name.endsWith(".zst") &&
+          (await hasPreferredPlainSibling(childPath))
+        )
+          continue;
         files.push(childPath);
       }
     }
@@ -1154,7 +1162,15 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     this.hintedTranscriptPaths.clear();
     for (const transcriptPath of transcriptPaths) {
       if (this.stopped || !existsSync(transcriptPath)) continue;
-      await this.processPathOnce(transcriptPath);
+      if (
+        this.activatedAt === null &&
+        transcriptPath.endsWith(".zst") &&
+        (await hasPreferredPlainSibling(transcriptPath))
+      )
+        continue;
+      // A hint can refresh a file already visited by this activation sweep.
+      // Refresh its historical offer whenever we advance the live baseline.
+      await this.processPathOnce(transcriptPath, this.activatedAt === null);
     }
   }
 
@@ -1241,7 +1257,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     const { resolvedSource, before } =
       await this.validateConfinedSource(transcriptPath);
     const fileKey = `${before.dev}:${before.ino}`;
-    const fileFrontier = this.baselineFileFrontiers.get(fileKey);
     this.rememberBaselineFile(fileKey);
     await this.compressedReader.withMaterialized(
       transcriptPath,
@@ -1261,6 +1276,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           boundary
         );
         this.rememberBaselineFile(fileKey, boundary);
+        const fileFrontier = this.baselineFileFrontiers.get(fileKey);
         const cachedIdentity = this.identities.get(transcriptPath);
         const identityKey = `${fileKey}:${before.ctimeMs}:${before.mtimeMs}`;
         const parsedIdentity =

@@ -18,6 +18,7 @@ import fs, {
   utimesSync,
   writeFileSync
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -1136,6 +1137,120 @@ describe("Codex Transcript Watcher source journal", () => {
       })
     ).toThrow("too broad");
   });
+
+  it.each([
+    ["restart", "history"],
+    ["restart", "live"],
+    ["filesystem hint", "history"],
+    ["filesystem hint", "live"],
+    ["stale compressed hint", "history"],
+    ["stale compressed hint", "live"]
+  ])(
+    "keeps one complete boundary across a discovery %s with %s registered first",
+    async (mode, first) => {
+      const root = temporaryDirectory();
+      const transcript = transcriptPath(root, "rollout-z.jsonl");
+      const initial =
+        line(
+          sessionRecord("handoff", "/missing/project", "2025-12-01T00:00:00Z")
+        ) + line(userRecord("original"));
+      writeFileSync(transcript, initial);
+      writeFileSync(
+        transcriptPath(root, "rollout-a.jsonl"),
+        line(sessionRecord("other"))
+      );
+      const client = new FakeWatcherClient();
+      const config = watcherConfig(root, { maxFilesPerScan: 1 });
+      let selected:
+        | { frontierOffset: number; frontierLine: number }
+        | undefined;
+      const observer: CodexHistoricalCandidateObserver = {
+        offerCandidates(candidates) {
+          const entry = candidates.find((c) => c.sourceSessionId === "handoff");
+          if (entry)
+            selected ??= {
+              frontierOffset: entry.frontierOffset,
+              frontierLine: 3
+            };
+        },
+        selectionFor: (id) => (id === "handoff" ? selected : undefined)
+      };
+      const watch = vi.spyOn(fs, "watch");
+      // Node 26 can retain the named fs.watch binding across a default-export spy.
+      let watcher: ReturnType<typeof trackedWatcher>;
+      let rootWatcher: fs.FSWatcher;
+      try {
+        syncBuiltinESMExports();
+        watcher = trackedWatcher(client, config, observer);
+        const result = watch.mock.results[0];
+        if (result?.type !== "return")
+          throw new Error("Root watch was not installed");
+        rootWatcher = result.value;
+      } finally {
+        watch.mockRestore();
+        syncBuiltinESMExports();
+      }
+      await watcher.scanNow();
+      expect(watcher.snapshot().state).toBe("starting");
+      if (mode === "restart") await watcher.stop();
+      const middle = line(userRecord("during discovery", 2));
+      const live = line(userRecord("after activation", 3));
+      appendFileSync(transcript, middle + live.slice(0, 10));
+      if (mode === "restart") {
+        watcher = trackedWatcher(client, config, observer);
+      } else {
+        rootWatcher.emit(
+          "change",
+          "change",
+          path.relative(config.roots[0]!, transcript)
+        );
+        if (mode === "stale compressed hint") {
+          const compressed = `${transcript}.zst`;
+          writeFileSync(compressed, zstdCompressSync(Buffer.from(initial)));
+          rootWatcher.emit(
+            "change",
+            "change",
+            path.relative(config.roots[0]!, compressed)
+          );
+        }
+      }
+      for (let i = 0; i < 3 && watcher.snapshot().state === "starting"; i++)
+        await watcher.scanNow();
+      expect(watcher.snapshot().state).toBe("running");
+      const frontier = Buffer.byteLength(initial + middle);
+      expect(selected?.frontierOffset).toBe(frontier);
+      const registerHistory = () =>
+        journalCodexHistoricalPrefix({
+          client,
+          sourceSessionId: "handoff",
+          sourceSession: {
+            externalSessionId: "handoff",
+            sourceRuntime: "codex",
+            captureMethod: "api",
+            idempotencyKey: "handoff",
+            metadata: {}
+          },
+          transcriptPath: transcript,
+          context: { threadKind: "conversation", transcriptMetadata: {} },
+          maxBytesPerBatch: 64 * 1024,
+          liveStartOffset: frontier,
+          liveStartLine: 3
+        });
+      if (first === "history") await registerHistory();
+      appendFileSync(transcript, live.slice(10));
+      await watcher.scanNow();
+      if (first === "live") await registerHistory();
+      const artifact = client.artifacts.get("handoff")!;
+      expect(artifact).toMatchObject({
+        journalStartOffset: 0,
+        providerCursorOffset: frontier + Buffer.byteLength(live),
+        liveStartOffset: frontier
+      });
+      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+        "after activation"
+      ]);
+    }
+  );
 
   it("automatically completes a bounded activation cycle before ingesting live growth", async () => {
     const root = temporaryDirectory();
