@@ -1289,6 +1289,42 @@ describe("Codex Transcript Watcher source journal", () => {
     );
   });
 
+  it("rebuilds an interrupted discovery and resumes all files at the published boundary", async () => {
+    const root = temporaryDirectory();
+    const client = new FakeWatcherClient();
+    const files = Array.from({ length: 4 }, (_, i) => {
+      const file = transcriptPath(root, `rollout-${i}.jsonl`);
+      writeFileSync(file, line(sessionRecord(`resume-${i}`)));
+      return file;
+    });
+    const config = watcherConfig(root, { maxFilesPerScan: 2 });
+    const interrupted = trackedWatcher(client, config);
+    await interrupted.scanNow();
+    expect(interrupted.snapshot().state).toBe("starting");
+    await interrupted.stop();
+    for (const file of files) appendFileSync(file, line(userRecord("before")));
+    const restarted = trackedWatcher(client, config);
+    await restarted.scanNow();
+    expect(restarted.snapshot().state).toBe("starting");
+    for (let i = 0; i < 3 && restarted.snapshot().state === "starting"; i++)
+      await restarted.scanNow();
+    expect(restarted.snapshot().state).toBe("running");
+    await restarted.stop();
+    expect(client.itemBatches).toEqual([]);
+
+    for (const [i, file] of files.entries())
+      appendFileSync(file, line(userRecord(`after-${i}`, 2)));
+    const active = trackedWatcher(client, config);
+    await active.scanNow();
+    await active.scanNow();
+    expect(
+      client.itemBatches
+        .flat()
+        .map((item) => item.rawText)
+        .sort()
+    ).toEqual(files.map((_, i) => `after-${i}`));
+  });
+
   it("refreshes a stale directory snapshot after a Hook wake during a bounded live sweep", async () => {
     const root = temporaryDirectory();
     const client = new FakeWatcherClient();
@@ -1796,40 +1832,44 @@ describe("Codex Transcript Watcher source journal", () => {
     expect(client.policyRequests).toHaveLength(1);
   });
 
-  it("resumes a baseline Conversation from its frontier after a compressed replacement", async () => {
-    const root = temporaryDirectory();
-    const plain = transcriptPath(root, "rollout-baseline-storage.jsonl");
-    const initial =
-      line(
-        sessionRecord(
-          "baseline-storage",
-          "/fixture/project",
-          "2026-01-01T00:00:00.000Z"
-        )
-      ) + line(userRecord("Before activation"));
-    writeFileSync(plain, initial);
-    const client = new FakeWatcherClient();
-    const first = trackedWatcher(client, watcherConfig(root));
-    await first.scanNow();
-    await first.stop();
-    expect(client.artifacts.size).toBe(0);
+  it.each(["before", "after"])(
+    "resumes from a compressed replacement when first discovered %s activation",
+    async (discovery) => {
+      const root = temporaryDirectory();
+      const plain = transcriptPath(root, "rollout-baseline-storage.jsonl");
+      const initial =
+        line(
+          sessionRecord(
+            "baseline-storage",
+            "/fixture/project",
+            "2026-01-01T00:00:00.000Z"
+          )
+        ) + line(userRecord("Before activation"));
+      const client = new FakeWatcherClient();
+      const first = trackedWatcher(client, watcherConfig(root));
+      if (discovery === "after") await first.scanNow();
+      writeFileSync(plain, initial);
+      await first.scanNow();
+      await first.stop();
+      expect(client.artifacts.size).toBe(0);
 
-    const appended = line(userRecord("After activation"));
-    writeFileSync(
-      `${plain}.zst`,
-      zstdCompressSync(Buffer.from(initial + appended))
-    );
-    unlinkSync(plain);
-    const restarted = trackedWatcher(client, watcherConfig(root));
-    await restarted.scanNow();
+      const appended = line(userRecord("After activation"));
+      writeFileSync(
+        `${plain}.zst`,
+        zstdCompressSync(Buffer.from(initial + appended))
+      );
+      unlinkSync(plain);
+      const restarted = trackedWatcher(client, watcherConfig(root));
+      await restarted.scanNow();
 
-    const artifact = client.artifacts.get("baseline-storage")!;
-    expect(artifact.liveStartOffset).toBe(Buffer.byteLength(initial));
-    expect(artifact.liveStartLine).toBe(2);
-    expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
-      "After activation"
-    ]);
-  });
+      const artifact = client.artifacts.get("baseline-storage")!;
+      expect(artifact.liveStartOffset).toBe(Buffer.byteLength(initial));
+      expect(artifact.liveStartLine).toBe(2);
+      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+        "After activation"
+      ]);
+    }
+  );
 
   it("defers a compressed replacement whose bytes before the frontier changed", async () => {
     const root = temporaryDirectory();
