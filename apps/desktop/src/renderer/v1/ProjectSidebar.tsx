@@ -2,6 +2,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -13,7 +14,6 @@ import {
   Badge,
   Button,
   Collapsible,
-  SidebarContent,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
@@ -56,6 +56,7 @@ import {
   type SidebarProjectReveal,
   type NavigationRoute
 } from "./project-sidebar-model.js";
+import { SidebarSections } from "./SidebarSections.js";
 import { SidebarPinsContext } from "./use-sidebar-pins.js";
 import {
   ConversationActions,
@@ -123,7 +124,7 @@ export const conversationActivity = (value: string, now: number) => {
  * enough that the list never scrolls.
  */
 function LoadMoreSentinel({ onVisible }: { onVisible: () => void }) {
-  const node = useRef<HTMLParagraphElement>(null);
+  const node = useRef<HTMLDivElement>(null);
   const latest = useRef(onVisible);
   latest.current = onVisible;
   useEffect(() => {
@@ -135,11 +136,7 @@ function LoadMoreSentinel({ onVisible }: { onVisible: () => void }) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  return (
-    <p className="v1-nav-empty" role="status" ref={node}>
-      Loading more…
-    </p>
-  );
+  return <div ref={node} aria-hidden="true" style={{ height: 1 }} />;
 }
 
 export function ProjectSidebar({
@@ -182,8 +179,9 @@ export function ProjectSidebar({
   const [visibleCounts, setVisibleCounts] = useState(new Map<string, number>());
   const initialized = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  const projectsId = useId();
   const [projectsOpen, setProjectsOpen] = useState(true);
-  const [anchorsOpen, setAnchorsOpen] = useState(false);
+  const [anchorsOpen, setAnchorsOpen] = useState(true);
   const [projectCount, setProjectCount] = useState(GROUPS_PER_PAGE);
   const [anchorCount, setAnchorCount] = useState(GROUPS_PER_PAGE);
   const [now, setNow] = useState(Date.now);
@@ -627,9 +625,12 @@ export function ProjectSidebar({
           )}
         </div>
       </SidebarHeader>
-      <SidebarContent
+      <SidebarSections
         ref={contentRef}
-        className="v1-nav-scroll"
+        projectsOpen={projectsOpen || searching}
+        anchorsOpen={anchorsOpen || searching}
+        onProjectsOpenChange={setProjectsOpen}
+        onAnchorsOpenChange={setAnchorsOpen}
         onClickCapture={(event) => {
           if (drag.suppressClick.current) {
             event.preventDefault();
@@ -639,6 +640,7 @@ export function ProjectSidebar({
         }}
       >
         <SidebarGroup
+          id={projectsId}
           className="v1-nav-projects"
           onScroll={loadMoreGroups(
             shownProjects.length,
@@ -722,21 +724,15 @@ export function ProjectSidebar({
                   />
                 )}
               </SidebarGroupContent>
-              {(servicesStarting || loading) && (
-                <p className="v1-nav-empty" role="status">
-                  {servicesStarting
-                    ? "Services starting…"
-                    : "Loading conversations…"}
-                </p>
-              )}
-              {!visible.length && showEmptyStates && (
-                <p className="v1-nav-empty">
-                  {query
-                    ? "No matching conversations or Projects"
-                    : "No conversations yet"}
-                </p>
-              )}
-              {error && (
+              {showEmptyStates &&
+                !(searching ? visible : projectGroups).length && (
+                  <p className="v1-nav-empty">
+                    {searching
+                      ? "No matching conversations or Projects"
+                      : "No projects yet"}
+                  </p>
+                )}
+              {error && !servicesStarting && !loading && (
                 <p className="v1-nav-empty" role="alert">
                   {error}
                   <button type="button" onClick={onRetry}>
@@ -799,7 +795,7 @@ export function ProjectSidebar({
             </Collapsible.Panel>
           </Collapsible.Root>
         </SidebarGroup>
-      </SidebarContent>
+      </SidebarSections>
       {drag.ghost &&
         createPortal(
           <div

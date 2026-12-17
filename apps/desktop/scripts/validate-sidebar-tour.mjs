@@ -533,7 +533,7 @@ export async function validateSidebarTour({
     `!document.querySelector('${historyPopup}')`,
     "history to close on Back"
   );
-  await pointerClick('[aria-label="Toggle navigation"]');
+  await pointerClick('[aria-label="Toggle sidebar"]');
   await waitFor(
     tipAligned("right", "history"),
     "the tip pointing to the compact history button"
@@ -568,7 +568,7 @@ export async function validateSidebarTour({
   await click(`${tour} button`, "Back");
   await waitForStep(10, "Back from Recall reopens the history popup");
   await pointerClick(tourNext);
-  await pointerClick('[aria-label="Toggle navigation"]');
+  await pointerClick('[aria-label="Toggle sidebar"]');
   await waitForStep(11, "the Recall activity tip");
   await checkActions(["Skip tour", "Back"]);
   const recallButton = '[data-home-tour-target="recall"]';

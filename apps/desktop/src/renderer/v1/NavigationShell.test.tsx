@@ -63,7 +63,9 @@ function renderUpdateShell(api?: DesktopUpdateApi) {
 }
 
 const resizeHandle = () =>
-  container.querySelector<HTMLDivElement>('[role="separator"][aria-valuenow]');
+  container.querySelector<HTMLDivElement>(
+    '[role="separator"][aria-orientation="vertical"]'
+  );
 
 const layoutWidth = () =>
   container
@@ -302,7 +304,7 @@ describe("Projects and Anchors sidebar resizing", () => {
     expect(window.localStorage.getItem("koed:sidebar-width")).toBe("350");
   });
 
-  it("keeps the narrow sidebar Sheet free of resize controls", async () => {
+  it("keeps the narrow sidebar Sheet free of width controls", async () => {
     setWindowWidth(900);
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => {
@@ -319,7 +321,7 @@ describe("Projects and Anchors sidebar resizing", () => {
     await act(async () => open.click());
     expect(document.querySelector('[data-mobile="true"]')).not.toBeNull();
     expect(
-      document.querySelector('[role="separator"][aria-valuenow]')
+      document.querySelector('[role="separator"][aria-orientation="vertical"]')
     ).toBeNull();
   });
 });

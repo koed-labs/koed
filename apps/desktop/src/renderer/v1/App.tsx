@@ -993,15 +993,12 @@ export function V1App({
     }
   );
   const serviceError =
-    startupPending || startingKoed || earlyInventory
-      ? null
-      : statusError && status?.api.state !== "healthy"
-        ? "Service status is unavailable. Try again."
-        : status?.lifecycle?.state === "stopped"
-          ? "Services are stopped. Start them in Settings."
-          : status?.lifecycle?.state === "unavailable"
-            ? "Services are unavailable. Check Settings."
-            : null;
+    !startupPending &&
+    !startingKoed &&
+    !earlyInventory &&
+    ((statusError && status?.api.state !== "healthy") ||
+      status?.lifecycle?.state === "stopped" ||
+      status?.lifecycle?.state === "unavailable");
   const servicesStarting = !serviceError && !canReadInventory;
   const {
     conversations: homeConversations,
@@ -1538,9 +1535,13 @@ export function V1App({
             quietStart === "importing"
           }
           servicesStarting={servicesStarting}
-          inventoryReady={inventoryReady}
+          inventoryReady={inventoryReady && !serviceError}
           anchorInventoryReady={verifiedPhase === "full"}
-          error={installingUpdate ? null : (serviceError ?? snapshot?.error)}
+          error={
+            installingUpdate || serviceError || !canReadInventory
+              ? null
+              : snapshot?.error
+          }
           onRetry={() => {
             if (serviceError || status?.api.state !== "healthy")
               void statusStore.refresh();
