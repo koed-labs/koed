@@ -717,9 +717,13 @@ minutes is reported as idle. Desktop Home raises a warning once a run has failed
 without progress for 10 minutes.
 
 The local coordinator groups up to 16 successful source completions from
-the same API run into one checkpoint. It saves sooner on the next completion
+the same API run into one checkpoint when it can recover every receipt without
+the original transcript. Codex qualifies when its artifact ID was already
+saved and has not changed. Other adapters save each completion immediately.
+The coordinator saves sooner on the next eligible completion
 after a second, at page boundaries, before closing the run and on orderly
-shutdown. Run identity, partial progress, skips and errors still save
+shutdown. If the final write fails, the runtime reports a checkpoint error
+and recovers the receipts on restart. Run identity, partial progress, skips and errors still save
 immediately. After an abrupt stop, the coordinator can recheck up to 15
 completed sources plus any in-flight request against the API's durable
 records. This does not delay raw ingestion or its database checkpoint.

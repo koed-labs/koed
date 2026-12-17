@@ -936,6 +936,11 @@ export const createCodexHistoricalProviderAdapter = (input: {
   return {
     aiClient: "codex",
     legacyActivationAt: readCodexWatcherActivation,
+    // With this ID the first operation on restart is lookupSource, even
+    // without a candidate. A newly assigned ID must be checkpointed first.
+    canReplayCompletion: (previous, completed) =>
+      Boolean(previous.artifactId) &&
+      previous.artifactId === completed.artifactId,
     retryLegacyHistoricalPrefix: (selection) =>
       (selection.terminalState === "completed" &&
         selection.frontierOffset > 0) ||

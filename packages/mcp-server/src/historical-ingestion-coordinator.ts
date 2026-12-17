@@ -69,6 +69,12 @@ export interface HistoricalProviderAdapter<Candidate> {
   retryLegacyHistoricalPrefix?(
     selection: HistoricalCandidateSelection
   ): boolean;
+  // Can this adapter recover a completed receipt from the previous checkpoint
+  // even if the local transcript has disappeared?
+  canReplayCompletion?(
+    previous: HistoricalCandidateSelection,
+    completed: HistoricalCandidateSelection
+  ): boolean;
   processNextBatch(input: {
     candidate?: Candidate;
     selection: HistoricalCandidateSelection;
@@ -453,13 +459,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     }
     state.progress = next;
   };
-  const reportError = (code: string): void => {
-    const at = nowIso();
-    record({
-      lastErrorCode: code,
-      lastErrorAt: at,
-      failingSince: state.progress?.failingSince ?? at
-    });
+  const saveBestEffort = (): void => {
     try {
       save();
     } catch (error) {
@@ -469,6 +469,15 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         console.error("historical_ingestion_state_persist_failed", error);
       }
     }
+  };
+  const reportError = (code: string): void => {
+    const at = nowIso();
+    record({
+      lastErrorCode: code,
+      lastErrorAt: at,
+      failingSince: state.progress?.failingSince ?? at
+    });
+    saveBestEffort();
     input.onError?.(code);
   };
   const schedule = (delayMs = 0): void => {
@@ -552,6 +561,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       result.diagnosticCode ||
       result.partial ||
       state.history?.rawFinished ||
+      !input.adapter.canReplayCompletion?.(current, next) ||
       ++pendingCompletions >= 16 ||
       performance.now() - lastCheckpoint >= 1000
     )
@@ -1053,7 +1063,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       if (timer) clearTimeout(timer);
       if (discoveryTimer) clearTimeout(discoveryTimer);
       await running;
-      if (pendingCompletions) save();
+      if (pendingCompletions) saveBestEffort();
     }
   };
 };
