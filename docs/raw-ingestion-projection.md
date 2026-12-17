@@ -916,7 +916,13 @@ embedding response replaces all chunks for that source atomically. Reconciliatio
 and historical semantic-readiness counters require current model, dimensions,
 version, source hash, active vector rows, and one complete contiguous chunk set.
 A partial, stale, deleted, or vectorless response cannot hide the source from
-reconciliation. LCM dispatch is
+reconciliation. LCM dispatch first excludes Memory Events already covered by
+an active leaf, then checks session readiness, source authority and semantic
+eligibility before ranking the remaining events in the same database snapshot.
+The coverage scan can stream uncovered events without materializing every
+payload. Dispatch reads approval metadata once per candidate event and source item,
+retaining both exclusion checks even when only the source identifies an approval.
+Dispatch is
 bounded by `MEMORY_LCM_COMPACTION_MAX_EVENTS` (default `1000`, maximum `10000`),
 and invalidating an old leaf creates a new dispatch generation.
 

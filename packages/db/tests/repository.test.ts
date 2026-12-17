@@ -22805,6 +22805,22 @@ describeDb("memory repository visibility", () => {
       [helper.id]
     );
     expect(semanticRows.rows[0]?.count).toBe("0");
+    const pendingIds = async () =>
+      (
+        await repo.listPendingLcmDispatchScopes({ ownerUserId: alice.id })
+      ).flatMap((scope) => scope.pendingMemoryEventIds);
+    const pending = await pendingIds();
+    expect(pending).toHaveLength(1);
+    // Source metadata can identify approval activity before the event is refreshed.
+    const updated = await pool.query(
+      `update conversation_items ci
+       set metadata = ci.metadata || '{"toolEventKind":"approval_response"}'::jsonb
+       from memory_event_sources source
+       where source.memory_event_id = $1 and source.conversation_item_id = ci.id`,
+      [pending[0]]
+    );
+    expect(updated.rowCount).toBe(1);
+    expect(await pendingIds()).toEqual([]);
   });
 
   it("does not assign canonical content identity to transcript lifecycle rows", async () => {
@@ -37843,6 +37859,15 @@ describeDb("memory repository visibility", () => {
         process.env.MEMORY_LCM_COMPACTION_MAX_EVENTS = previousMaxEvents;
       }
     }
+
+    await pool.query(
+      "update memory_events set payload = payload || jsonb_build_object('metadata', jsonb_build_object('approvalReview',true)) where id = $1",
+      [expectedIds[0]]
+    );
+    const eligible = await repo.listPendingLcmDispatchScopes({
+      ownerUserId: owner.id
+    });
+    expect(eligible[0]?.pendingMemoryEventIds).toEqual([expectedIds[1]]);
   });
 
   it("stores, searches, expands, and reconciles source-linked Curated Memory", async () => {
