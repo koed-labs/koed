@@ -180,7 +180,10 @@ import {
   truncateDisplayText
 } from "./value-helpers.js";
 import { createUserApiTokenRepository } from "./user-api-token-repository.js";
-import { createWorkflowTokenUsageRepository } from "./workflow-token-usage-repository.js";
+import {
+  createWorkflowTokenUsageRepository,
+  insertProjectedUsage
+} from "./workflow-token-usage-repository.js";
 import {
   codexIdePromptUserText,
   countTokensForModel,
@@ -219,6 +222,7 @@ import {
 
 import type {
   ActorContext,
+  WorkflowTokenUsageInput,
   CaptureMethod,
   ConversationItemInput,
   ConversationProjectionResult,
@@ -5868,6 +5872,35 @@ const buildMemorySourceRepository = (
           }
         };
 
+        const pendingUsage: WorkflowTokenUsageInput[] = [];
+        const recordUsage = async (
+          owner: ActorContext,
+          input: WorkflowTokenUsageInput
+        ) => {
+          if (!historicalBatch) {
+            await this.recordWorkflowTokenUsage(owner, input);
+            return;
+          }
+          // Isolate malformed counters before doing work for later items.
+          for (const value of [
+            input.modelContextWindow,
+            input.inputTokens,
+            input.cachedInputTokens,
+            input.outputTokens,
+            input.reasoningOutputTokens,
+            input.totalTokens
+          ]) {
+            if (
+              value != null &&
+              (!Number.isInteger(value) ||
+                value < -2_147_483_648 ||
+                value > 2_147_483_647)
+            ) {
+              throw new RangeError("Token usage must fit a PostgreSQL integer");
+            }
+          }
+          pendingUsage.push(input);
+        };
         const processedSourceIdentities = new Set<string>();
         const pendingToolNames: LinkedToolName[] = [];
         const pendingTools:
@@ -6469,7 +6502,7 @@ const buildMemorySourceRepository = (
                 if (!breakdown) {
                   continue;
                 }
-                await this.recordWorkflowTokenUsage(
+                await recordUsage(
                   { userId: actor.userId },
                   {
                     visibility: row.visibility,
@@ -6527,7 +6560,7 @@ const buildMemorySourceRepository = (
                 stringField(row.session_metadata ?? {}, "threadKind");
               const workflowType =
                 threadKind === "subagent" ? "subagent_turn" : "main_agent_turn";
-              await this.recordWorkflowTokenUsage(
+              await recordUsage(
                 { userId: actor.userId },
                 {
                   visibility: row.visibility,
@@ -7217,6 +7250,15 @@ const buildMemorySourceRepository = (
           if (workClass === "historical_import_backfill") {
             result.rawItemsNewlyWaitingForAgentSeal =
               marks.rows[0]?.newly_waiting ?? 0;
+          }
+        }
+        if (pendingUsage.length) {
+          try {
+            await insertProjectedUsage(pool, actor, pendingUsage);
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical usage", {
+              cause: error
+            });
           }
         }
         const finalPolicyState = await projectionCoordinatorClient.query<{
