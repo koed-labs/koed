@@ -339,6 +339,31 @@ Historical import identity requires trustworthy source-time context and cannot
 be inferred from the checkout's current contents. Desktop inspection reads the
 same effective assignment used by recall.
 
+### Historical Import and live Capture
+
+When Historical Import has already selected a prefix for a Pi Session in the
+same working directory, the first live scan starts at that complete record
+instead of skipping messages added since selection. A saved live baseline,
+Capture Pause exclusions and future-only or new-conversation settings still
+take precedence. An invalid selected boundary stops that Session's scan.
+While the coordinator is still discovering Sessions or restoring its checkpoint,
+the watcher keeps the first observed boundary of an older Session provisional.
+It applies the selected prefix when available, or keeps that first boundary
+if the frozen plan omits the Session. Capture Pause exclusions still apply.
+Sessions with saved baselines and newly created Sessions continue normally.
+
+New selections use the same canonical path fingerprint as the journal so a
+second copy cannot claim the selected prefix. If an older selection has no
+fingerprint and multiple copies are present, the watcher waits for the
+registered artifact to identify the source or for the ambiguity to clear.
+Rediscovery prefers the selected file regardless of scan order, even if a
+copy was created after activation. When the original moves or disappears,
+Historical Import can finish a registered source from its journal without
+reading the replacement. Capture Policy and admission checks still apply.
+Without a matching registered source, Historical Import skips a mismatched
+copy. The original file keeps its selected live boundary if it returns.
+A registered journal remains authoritative for live Capture.
+
 ### Historical Project assignment
 
 Pi historical Session headers record a working directory, not a source-time Git

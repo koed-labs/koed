@@ -99,30 +99,7 @@ const mapJobRow = <TData>(row: {
   createdAt: row.created_at
 });
 
-export const createLocalWorkQueueRepository = (
-  pool: pg.Pool
-): LocalWorkQueueRepository => ({
-  async enqueue(input) {
-    const maxAttempts = toPositiveInteger(input.maxAttempts, 1);
-    const priority = toNonNegativeInteger(
-      input.priority,
-      defaultKoedQueuePriority
-    );
-    const backoffMs = input.backoffMs ?? null;
-    const delayMs = toNonNegativeInteger(input.delayMs, 0);
-    const result = await pool.query<{ id: string }>(
-      `
-        insert into local_work_queue (
-          queue_name,
-          job_name,
-          job_key,
-          data,
-          priority,
-          max_attempts,
-          backoff_ms,
-          available_at
-        )
-        values ($1, $2, $3, $4::jsonb, $5, $6, $7, now() + ($8::text::interval))
+const localJobConflictSql = `
         on conflict (queue_name, job_key)
           where job_key is not null
           do update set
@@ -186,6 +163,82 @@ export const createLocalWorkQueueRepository = (
               when local_work_queue.status in ('failed', 'completed') then now()
               else local_work_queue.updated_at
             end
+`;
+
+// Both writes succeed or neither does. A failed statement leaves the outbox
+// available for the same recovery pass as an interrupted remote dispatch.
+export const dispatchLocalProjectionJobs = async (
+  pool: Pick<pg.Pool, "query">,
+  eventIds: string[],
+  jobs: Array<{
+    queueName: string;
+    jobName: string;
+    jobKey: string;
+    data: unknown;
+    priority: number;
+    maxAttempts: number;
+    backoffMs: number;
+  }>
+): Promise<void> => {
+  // Replayed events can share a job key. PostgreSQL cannot update the same
+  // conflict target twice in one INSERT. Preserve first admission order.
+  const unique = new Map<string, (typeof jobs)[number]>();
+  for (const job of jobs) {
+    const key = JSON.stringify([job.queueName, job.jobKey]);
+    if (!unique.has(key)) unique.set(key, job);
+  }
+  await pool.query(
+    `
+      with admitted as materialized (
+        -- Reserve FIFO ids before sorting the unique keys for conflict locks.
+        select nextval(pg_get_serial_sequence('local_work_queue', 'id')) as id, jobs.*
+        from jsonb_to_recordset($1::jsonb) as jobs(
+          "queueName" text, "jobName" text, "jobKey" text, data jsonb,
+          priority integer, "maxAttempts" integer, "backoffMs" integer
+        )
+      ), queued as (
+        insert into local_work_queue (
+          id, queue_name, job_name, job_key, data, priority, max_attempts, backoff_ms, available_at
+        )
+        select id, "queueName", "jobName", "jobKey", data, priority, "maxAttempts", "backoffMs", now()
+        from admitted
+        order by "queueName" collate "C", "jobKey" collate "C"
+        ${localJobConflictSql}
+      )
+      update conversation_projection_processing_outbox
+      set dispatched_at = now()
+      where event_id = any($2::uuid[])
+        and dispatched_at is null
+    `,
+    [JSON.stringify([...unique.values()]), eventIds]
+  );
+};
+
+export const createLocalWorkQueueRepository = (
+  pool: pg.Pool
+): LocalWorkQueueRepository => ({
+  async enqueue(input) {
+    const maxAttempts = toPositiveInteger(input.maxAttempts, 1);
+    const priority = toNonNegativeInteger(
+      input.priority,
+      defaultKoedQueuePriority
+    );
+    const backoffMs = input.backoffMs ?? null;
+    const delayMs = toNonNegativeInteger(input.delayMs, 0);
+    const result = await pool.query<{ id: string }>(
+      `
+        insert into local_work_queue (
+          queue_name,
+          job_name,
+          job_key,
+          data,
+          priority,
+          max_attempts,
+          backoff_ms,
+          available_at
+        )
+        values ($1, $2, $3, $4::jsonb, $5, $6, $7, now() + ($8::text::interval))
+        ${localJobConflictSql}
         returning id
       `,
       [

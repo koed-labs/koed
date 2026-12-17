@@ -44,7 +44,16 @@ to set canonical priority or Projection state. The local historical-import
 route instead accepts the complete output of the same trusted transcript
 builder, including canonical identity, observation-only records, and explicit
 `raw_only` classification, then enforces Personal Memory ownership and policy
-inside the repository transaction. Canonical identity is based on
+inside the repository transaction. For a page of distinct new historical
+records from one session, Koed can insert canonical rows together and then
+insert their observations in the same transaction. It maps parents by
+canonical identity, not database return order. If any observation is already
+known, Koed checks the page item by item before attempting a batch insert.
+This permits exact replay after Personal Device Sync closes a source Session
+while still rejecting new items. A collision during a batch insert rolls back
+the page attempt before individual replay and integrity checks. Chunked,
+managed and observation-only records retain individual handling.
+Canonical identity is based on
 provider thread, turn, item, and component identifiers; content hashes validate
 observations but never establish identity. Koed writes the canonical row and its
 observation in one transaction under an advisory identity lock. A replay of the
@@ -660,6 +669,16 @@ plans the selection, `reading` while it reads selected sources, `processing`
 while it settles the run after raw reading, and `finished` once it records
 every outcome and closes the run. `window` is present during windowed reading.
 Its one-based `page` and `pages` are relative to that date range.
+If a saved Historical Import checkpoint cannot be read, Koed logs
+`historical_ingestion_state_unreadable` and holds that import without
+blocking other AI Clients. Restore access to the original file or a matching
+known-good copy. The coordinator retries at most once every 30 seconds
+while connected. Removing a damaged file during recovery does not start a
+fresh selection. A consent-scoped checkpoint must match the active grant.
+If a restored checkpoint can be read but the new plan cannot be saved,
+Koed retains the latest offered inventory and retries without holding up
+other AI Clients. Disconnecting the AI Client cancels recovery.
+
 When the coordinator has recorded a range, `lookbackDays` reports that range.
 Legacy frozen selections use 30 days. Desktop **Settings → History** refreshes
 this status while open. The inspector shows the selected client's recorded
@@ -715,6 +734,18 @@ that confirms the assigned summary AI Client is signed out changes that reason
 to `lcm_summary_sign_in_required`. An unfinished run with no write for 15
 minutes is reported as idle. Desktop Home raises a warning once a run has failed
 without progress for 10 minutes.
+
+The local coordinator groups up to 16 successful source completions from
+the same API run into one checkpoint when it can recover every receipt without
+the original transcript. Codex qualifies when its artifact ID was already
+saved and has not changed. Other adapters save each completion immediately.
+The coordinator saves sooner on the next eligible completion
+after a second, at page boundaries, before closing the run and on orderly
+shutdown. If the final write fails, the runtime reports a checkpoint error
+and recovers the receipts on restart. Run identity, partial progress, skips and errors still save
+immediately. After an abrupt stop, the coordinator can recheck up to 15
+completed sources plus any in-flight request against the API's durable
+records. This does not delay raw ingestion or its database checkpoint.
 
 The coordinator adds a source to its import run only when it reaches that
 Conversation, so completion reconciliation can close the run while later
@@ -907,11 +938,24 @@ embedding response replaces all chunks for that source atomically. Reconciliatio
 and historical semantic-readiness counters require current model, dimensions,
 version, source hash, active vector rows, and one complete contiguous chunk set.
 A partial, stale, deleted, or vectorless response cannot hide the source from
-reconciliation. LCM dispatch is
+reconciliation. LCM dispatch first excludes Memory Events already covered by
+an active leaf, then checks session readiness, source authority and semantic
+eligibility before ranking the remaining events in the same database snapshot.
+The coverage scan can stream uncovered events without materializing every
+payload. Dispatch reads approval metadata once per candidate event and source item,
+retaining both exclusion checks even when only the source identifies an approval.
+Dispatch is
 bounded by `MEMORY_LCM_COMPACTION_MAX_EVENTS` (default `1000`, maximum `10000`),
 and invalidating an old leaf creates a new dispatch generation.
 
 ## Work Classes And Historical Backpressure
+
+When Historical Import locks a source to validate a page or state transition,
+it reads the source and cursor without estimating the embedding queue.
+The returned source status still includes the queue position and capacity
+estimate, including when Koed recognises a replay. Each status query groups
+active embedding chunks by Memory Event and source hash. Only complete
+coverage of the current revision removes an event from the estimate.
 
 Koed assigns work to four ordered classes: interactive Recall/Memory Questions,
 live Capture Projection, normal embedding/LCM work, and historical
@@ -924,6 +968,65 @@ source first discovered after registration has a zero frontier and is live from
 its first complete record. The coordinator persists that explicit
 classification on each raw row. Projection selection never infers it from
 source event time, insertion order, source path, or metadata.
+
+During Historical Import, Projection validates token usage against the
+owner, visibility, session, turn and source item together before inserting
+up to 128 records per statement in the same transaction. Projection checks
+integer ranges before queuing each occurrence. The Personal usage index
+skips only duplicate occurrence keys for the same owner, retaining fresh
+rows. Additional references, other conflicts and failed validation still
+require individual processing.
+
+The Worker commits a bounded Historical Import Projection pass in one
+transaction. It holds session, item and shared policy locks until commit.
+Dispatch and progress reporting use the committed result. If an item fails,
+Koed rolls back the pass and selects again using the usual per-item error
+handling and the original deadline. A page containing a previously failed
+item goes straight to per-item handling so a slow rejection cannot consume
+the same budget twice on every pass. Lock timeouts, deadlocks, cancellations
+and unexpected connection loss leave unfinished work available for retry.
+
+The transaction shares a lock with other historical passes. Approval Activity
+correction takes that lock exclusively before touching source rows, preventing
+a conflict with the order in which Projection locks backlog counters. A
+multi-session pass locks those counters in session and visibility order.
+Projection waits for all encrypted chunk reads before releasing the connection.
+Live and targeted Projection keep their per-item behaviour.
+
+Historical Projection locks Captured Sessions before their Conversation Items
+and then locks the backlog counters. This matches the order used by Personal
+Device Sync publication and source exclusion. If another transaction holds
+a conflicting Session or source row lock, a time-bounded pass stops before
+that selection unit. Earlier complete units can commit and the remaining
+items stay pending for a later pass. Projection checks ordinary item revisions
+together under row locks in ID order. Logical items assembled from multiple
+records retain individual checks. Repeated plaintext display and event writes
+use named statements on the transaction connection. A tool name on the current item takes precedence
+over lookup by call ID. Historical plaintext tool writes resolve missing names
+in one query per pass, matching each call within its owner and session and
+preferring the earliest observed name. Evidence links are inserted together per event and
+role, preserving their input positions and checking owner and visibility.
+
+For small batches of new, ordered plaintext tool pairs, Historical Projection
+inserts calls together and then updates them with their outputs. Keeping the
+two operations preserves Personal Selection change tracking and graph
+notifications. Encrypted display writes and mixed histories use ordered
+upserts. If a call already exists, a savepoint rolls back just the tool inserts
+before ordered upserts resume in the same pass. Other write failures still
+roll back the pass before per-item retry.
+
+Historical Projection inserts up to 32 new Memory Events per statement,
+checking session access and linking evidence in the same statement. It
+matches returned IDs by idempotency key before storing encrypted content
+and supporting evidence within the transaction. A time-bounded pass finishes
+the current segment’s event writes and encryption before checking whether
+another segment fits. It writes processing outbox records together before
+the pass commits. Existing events reuse their prepared data with the usual
+refresh and invalidation rules inside that transaction. Failed
+validation still rolls back the page and retries individually. Successful
+inserts and refreshes reuse the submitted payload instead
+of fetching the same JSON again. Duplicate recovery still reads the stored
+payload. Dispatch still starts from committed work.
 
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
@@ -945,6 +1048,17 @@ and raw-only rows, and turns are scoped to their owning User. Without this exclu
 would pause history indefinitely. When the turn completes or goes stale, its
 rows count again, and the live pass still runs before every historical batch.
 
+During automatic catch-up, dispatch and progress reconciliation for one
+committed historical batch can overlap the next Projection pass. The Worker
+still rechecks live work, health and the historical lease for every batch.
+It waits for the previous dispatch and progress before submitting another,
+before recovery scans or rebuilds, and when stopping. A failed dispatch
+leaves committed work recoverable from the processing outbox; the progress
+scan can also rediscover affected sources after a restart. Manual one-pass
+runs wait for all their work. After a failed pass, notifications do not
+bypass the retry delay (250 ms initially, capped at 10 seconds). The retry
+reads the durable backlog and checks live work first.
+
 Before producing each raw historical batch, the Local AI Runtime calls the
 authenticated, local-only `GET /v1/historical-import-admission` contract. Its
 content-free `{ admitted, reason }` response applies the same shared admission
@@ -958,6 +1072,12 @@ capacity. The runtime neither calls Operator-only `/ops/status` nor probes the
 Embedding Service or reconstructs Worker policy itself. A denied decision
 pauses only new historical production; it does not make `/ready` fail or stop
 live capture.
+
+For Codex, the Local AI Runtime groups the source setup transitions from
+discovered through importing into one admitted metadata pass. Each conditional
+request still uses the normal rate limiter and the preceding API response.
+An interruption resumes from the stored source state. Setup yields to the
+scheduler before any raw batch, which checks policy and admission again.
 
 The authenticated, local-only `GET /v1/embedding-state` contract reports the
 same signals as content-free Diagnostic Status. It returns Embedding Service
@@ -997,8 +1117,42 @@ requests local summary work through the work signal in `KOED_HOME`. The
 Local AI Runtime coalesces signals and keeps its periodic recovery poll. The
 connected AI Client still performs synthesis.
 
+Admission and Worker pressure checks read pending historical row and byte
+totals per Captured Session. PostgreSQL maintains these totals in the same
+transaction as each source change. The migration initializes them from
+existing pending and errored rows. Excluded and personally deleted rows do
+not count. The read still checks session validity, measures sessionless rows
+directly, and examines live turns separately for pending agent seals.
+To order Users for historical work, the Worker reads the oldest eligible
+item in each pending session and considers sessionless items separately.
+The oldest observation per User still wins, breaking ties by User ID.
+
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
+For historical batches without explicit item IDs, PostgreSQL first estimates
+which Captured Sessions could fill the row limit using only pending row
+counts. Statement triggers on Conversation Items maintain these counts and
+payload byte totals per owner, session and visibility. The final selector
+applies the byte limit to the eligible rows. The migration initializes both
+totals under the index build lock. Changes roll back with the source write;
+drained sessions leave no counter row. A session keeps its first
+import admission time even after earlier pages have been projected. Sessions
+with the same admission time stay together so their events can be ordered
+across sessions. This estimate only narrows the search: normal eligibility,
+turn boundaries and byte limits still apply. If the selected sessions do not
+cover all pending work and cannot supply enough eligible rows or an actionable
+segment, PostgreSQL returns no payloads and Koed retries over the full queue.
+Koed also uses the full selection for sessionless historical rows.
+
+The tool name lookup indexes a fixed-size digest of the tool call ID so that
+long imported IDs fit in the index. Projection verifies the full ID before
+using a linked tool name.
+
+Personal Selection reads owner and session IDs directly from source rows
+instead of converting complete transcript payloads to JSON. An edit still
+records the previous session before the new one, even when both are the same.
+Unchanged rows do not generate changes.
+
 PostgreSQL ranks the pending segments using their ordering fields and byte
 counts, then reads the admitted payloads in the same database statement.
 A batch admits segments in chronological order while their cumulative rows and
@@ -1028,11 +1182,27 @@ and uses it to estimate each source's position. Source readiness still checks
 the current Projection, Embedding, and LCM state.
 
 Projection writes durable processing-outbox rows before marking raw rows
-projected. Policy-eligible embedding and compaction jobs use deterministic ids
-and acknowledge that outbox only after every required job is admitted. Worker startup and each catch-up
-pass replay unacknowledged rows, so a queue failure or process restart cannot
-strand a projected Memory Event. Graceful Worker shutdown stops new catch-up
-passes and waits for the active pass before closing queues or Postgres. A stopped
+projected. For untargeted historical batches without logical chunks, Koed
+marks successful rows together only in the transaction that writes their
+events and outbox. If a source row rejects that update, Koed rolls back the
+page and retries with immediate per-item status writes so other rows can
+progress. A database interruption leaves the page pending for retry. Chunked
+sources still update immediately so lower-priority copies are superseded
+before processing continues.
+
+Policy-eligible embedding and compaction jobs use deterministic ids. For
+historical work on the local PostgreSQL queue, job admission and outbox
+acknowledgement commit in one statement. Queue IDs preserve admission order;
+conflict locks use queue name and job key order. A failed statement leaves the batch
+available for retry. Other dispatch paths acknowledge the outbox only after
+every required job is admitted. The Worker replays unacknowledged rows at startup
+and on catch-up passes after the previous dispatch has settled. While Historical
+Import dispatch overlaps Projection, the Worker defers replay to avoid racing
+the active dispatch. Periodic recovery joins that dispatch before replay.
+Graceful Worker shutdown stops new catch-up
+passes and waits for all started queue writes to settle, even if one fails.
+A failed dispatch is logged and remains recoverable. Shutdown still closes
+the queues and then the database connections. A stopped
 worker leaves unprojected historical rows pending; its next pass reevaluates
 pressure and resumes safely. Historical Projection propagates its work class to
 embedding and LCM queue jobs. Compaction selection is also class-scoped: a live
@@ -1155,6 +1325,19 @@ import state requires semantic and LCM completion; reaching the historical
 frontier alone reports raw ingestion only. Historical ingestion and Projection
 remain chronological. The processing outbox persists source event time and
 recovers eligible historical Memory Event embedding work newest-first.
+The API reads owner-scoped source details and the historical parser cursor
+before a transition or batch write. This preflight does not calculate queue
+position or live progress. The write still validates the locked source and
+returns the usual status, including the queue estimate, by default.
+For item batches, importers that already know the next parser state request
+`?response=receipt`. The receipt omits the queue estimate. When the cursor
+advances, `replayed` is false and `itemCount` counts the canonical Conversation
+Item records the full response would return. Duplicate observations can count
+the same item more than once. Observation-only records do not count. Replaying
+an already committed batch returns `replayed: true` and `itemCount: 0`.
+Journal ranges always return the committed cursor because Koed parses those
+records.
+
 KOE-354 owns throughput calibration and semantic-readiness ETA; KOE-355 owns the
 full cost-aware dynamic scheduler and aging/fairness policy.
 
@@ -1191,6 +1374,31 @@ record. See `docs/token-usage-attribution.md` for the current attribution
 boundary.
 
 ## Token Bounds
+
+Within one historical Projection transaction, Koed can reuse exact counts
+for the same text and resolved model. An omitted model and the explicit
+default share an entry. The lookup holds at most 4,096 entries and one
+million UTF-16 code units of text and model names. It is discarded with the
+pass. Explicit encoding overrides bypass it, and heuristic results are not
+cached. Chunk boundaries still use the same tokenizer and limits.
+
+For repetitive historical text, Projection also reuses counts for individual
+pieces identified by the tokenizer's encoding pattern. Before a full tokenizer
+is loaded, the counter can restrict its vocabulary to the byte substrings of
+a short piece. Only these substrings can participate in a merge. It uses the
+original ranks and tokenizer, with a limit of 32 bytes per piece and 12,000
+substring checks per pass. Longer pieces, high diversity or budget exhaustion
+return to ordinary tokenization. Only the bundled vocabulary index can be
+reused between passes, never source text. A rejected cold probe does not
+contribute to the subsequent sample of 2,048 eligible pieces per encoding
+with a full tokenizer. If fewer than a third are distinct, the pass
+checks the next pieces in windows of 256. If at least a third miss the
+cache, it counts the entire current text and remaining texts for that
+encoding normally. Otherwise it can retain up to 20,000 short pieces per
+encoding. At capacity, it counts new pieces without storing them. A separate
+limit of one million input code units applies across both encodings. Special tokens or
+ambiguous piece boundaries use normal whole-text counting. No text or
+counts are shared between passes.
 
 Koed's operational Qwen cap is 32768 tokens. Runtime configuration defaults
 semantic Memory Event bundle rollover to 2048 tokens and embedding requests to

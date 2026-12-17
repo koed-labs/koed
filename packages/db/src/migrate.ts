@@ -2,8 +2,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { readMigrationFiles } from "drizzle-orm/migrator";
+import { migrate } from "./drizzle-runtime.js";
+import { readMigrationFiles } from "./drizzle-runtime.js";
 import { createDb, waitForDbMigrations } from "./connection.js";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));

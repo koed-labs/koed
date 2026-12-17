@@ -1,6 +1,7 @@
 import type {
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
+  HistoricalImportSourceContext,
   HistoricalImportSourceRecord,
   MemorySourceRepository
 } from "@koed-labs/db";
@@ -112,8 +113,11 @@ const requireSource = async (
   repo: MemorySourceRepository,
   userId: string,
   sourceId: string
-): Promise<HistoricalImportSourceRecord> => {
-  const source = await repo.getHistoricalImportSource({ userId }, sourceId);
+): Promise<HistoricalImportSourceContext> => {
+  const source = await repo.getHistoricalImportSourceContext(
+    { userId },
+    sourceId
+  );
   if (!source) {
     throw Object.assign(new Error("Historical import source not found"), {
       statusCode: 404
@@ -148,7 +152,7 @@ const transitionConflict = (
 };
 
 const policyProjectId = (
-  source: HistoricalImportSourceRecord
+  source: HistoricalImportSourceContext
 ): string | undefined => {
   for (const key of ["projectId", "path", "cwd"] as const) {
     const value = source.detectedProject[key];
@@ -163,7 +167,7 @@ const requireImportPolicy = async (
   context: ApiRouteContext,
   repo: MemorySourceRepository,
   userId: string,
-  source: HistoricalImportSourceRecord
+  source: HistoricalImportSourceContext
 ) => {
   const primary = {
     projectId: policyProjectId(source),
@@ -252,7 +256,7 @@ const journalRangeTooManyItems = (): Error =>
 type JournalRangeBuildInput = {
   bytes: Buffer;
   absoluteStartOffset: number;
-  source: HistoricalImportSourceRecord;
+  source: HistoricalImportSourceContext;
   sourceComponentId: string;
   request: HistoricalJournalRangeInput;
 };
@@ -418,7 +422,7 @@ const journalRangeBatch = async (
   journalStorage: () => ConversationSourceStorage,
   repo: MemorySourceRepository,
   userId: string,
-  source: HistoricalImportSourceRecord,
+  source: HistoricalImportSourceContext,
   input: HistoricalJournalRangeInput
 ): Promise<HistoricalBatchInput> => {
   const adapter = Object.hasOwn(
@@ -905,7 +909,8 @@ const ingestHistoricalBatch = async (
   journalStorage: () => ConversationSourceStorage,
   userId: string,
   sourceId: string,
-  request: HistoricalBatchInput | HistoricalJournalRangeInput
+  request: HistoricalBatchInput | HistoricalJournalRangeInput,
+  receipt: boolean
 ) => {
   const repo = context.requireRepository();
   const source = await requireSource(repo, userId, sourceId);
@@ -932,19 +937,19 @@ const ingestHistoricalBatch = async (
         )
       : request;
   checkConsent();
-  return repo.ingestHistoricalImportBatch(
-    { userId },
-    {
-      sourceId,
-      ...input,
-      items: input.items.map((item) => ({
-        ...item,
-        sourceKind: source.sourceKind,
-        sourceAdapterVersion: source.sourceAdapterVersion,
-        sourceTransport: "historical_import"
-      }))
-    }
-  );
+  const batch = {
+    sourceId,
+    ...input,
+    items: input.items.map((item) => ({
+      ...item,
+      sourceKind: source.sourceKind,
+      sourceAdapterVersion: source.sourceAdapterVersion,
+      sourceTransport: "historical_import" as const
+    }))
+  };
+  return receipt && !("kind" in request)
+    ? repo.ingestHistoricalImportBatchReceipt({ userId }, batch)
+    : repo.ingestHistoricalImportBatch({ userId }, batch);
 };
 
 const registerBatchRoute = (
@@ -974,13 +979,16 @@ const registerBatchRoute = (
         typeof body === "object" && body !== null && "kind" in body
           ? historicalImportJournalRangeSchema.parse(body)
           : historicalImportBatchSchema.parse(body);
-      const { items, source, policy, replayed } = await ingestHistoricalBatch(
+      const result = await ingestHistoricalBatch(
         context,
         storageForJournalRange,
         user.id,
         sourceId,
-        input
+        input,
+        (request.query as { response?: unknown }).response === "receipt"
       );
+      if (!("source" in result)) return result;
+      const { items, source, policy, replayed } = result;
       if ("kind" in input) {
         // The client holds no parser state for a record it did not parse, so
         // it continues from the committed cursor. The items stay out of the

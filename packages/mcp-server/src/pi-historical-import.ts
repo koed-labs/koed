@@ -22,6 +22,8 @@ import {
 import {
   discoverPiTranscriptSignals,
   piSessionIdentity,
+  piSourceFingerprint,
+  PI_HISTORY_IDENTITY_CHANGED,
   readPiTranscriptBaselines,
   readPiWatcherActivation,
   verifiedPiSessionPath,
@@ -152,7 +154,8 @@ class PiHistoricalRegistrationBoundaryError extends Error {
   constructor(
     readonly diagnosticCode:
       | typeof PI_HISTORICAL_FRONTIER_CONFLICT
-      | typeof PI_HISTORICAL_FRONTIER_UNTERMINATED,
+      | typeof PI_HISTORICAL_FRONTIER_UNTERMINATED
+      | typeof PI_HISTORY_IDENTITY_CHANGED,
     readonly artifactId: string,
     readonly missingHistoricalPrefix = false
   ) {
@@ -190,6 +193,7 @@ export const registerPiHistoricalTranscriptSource = async (
     frontierOffset?: number;
     frontierLine?: number;
     maxBytesPerPass?: number;
+    expectedSourceFingerprint?: string;
   } = {}
 ): Promise<
   Artifact & {
@@ -212,11 +216,13 @@ export const registerPiHistoricalTranscriptSource = async (
     throw new Error("pi_historical_frontier_unavailable");
   }
   const boundary = newlineTerminatedTranscriptBoundary(target, savedBoundary);
-  const fingerprint = hash({
-    adapter: "pi-session-v1",
-    sessionId: identity.id,
-    path: target
-  });
+  const fingerprint = piSourceFingerprint(identity.id, target);
+  if (
+    options.expectedSourceFingerprint &&
+    (fingerprint !== options.expectedSourceFingerprint ||
+      identity.cwd !== signal.cwd)
+  )
+    throw new Error("pi_historical_session_identity_mismatch");
 
   const liveStartLine =
     boundary === savedBoundary &&
@@ -260,6 +266,15 @@ export const registerPiHistoricalTranscriptSource = async (
   let artifact =
     (await lookupPiArtifact(client, identity.id)) ??
     artifactFrom(await client.ensureConversationSourceArtifact(registration));
+  if (
+    options.expectedSourceFingerprint &&
+    artifact.sourceFingerprint !== options.expectedSourceFingerprint
+  )
+    throw new PiHistoricalRegistrationBoundaryError(
+      PI_HISTORY_IDENTITY_CHANGED,
+      artifact.id,
+      true
+    );
   let prefixComponentId: string | undefined;
   try {
     const prefix =
@@ -480,15 +495,19 @@ export const importPiHistoricalSource = async (
         sourceTransport: "historical_import"
       });
       const items = parsed.items.map(historicalItem);
-      await client.ingestHistoricalImportBatch(source.id, {
-        expectedSourceOffset: offset,
-        sourceOffset: end,
-        sourceLine: parsed.checkpoint.lineCount,
-        segmentIndex: segment.segmentIndex,
-        lastVerifiedDigest: segment.plaintextDigest,
-        parserState: parsed.parserState,
-        items
-      });
+      await client.ingestHistoricalImportBatch(
+        source.id,
+        {
+          expectedSourceOffset: offset,
+          sourceOffset: end,
+          sourceLine: parsed.checkpoint.lineCount,
+          segmentIndex: segment.segmentIndex,
+          lastVerifiedDigest: segment.plaintextDigest,
+          parserState: parsed.parserState,
+          items
+        },
+        "receipt"
+      );
       offset = end;
       line = parsed.checkpoint.lineCount;
       parserState = parsed.parserState;
@@ -513,6 +532,29 @@ const lookupHistoricalSource = async (
     if (error instanceof MemoryApiError && error.status === 404) return null;
     throw error;
   }
+};
+
+// A source can commit before its artifact ID reaches the local checkpoint.
+// The prefix and the primary journal may both exist for the same Session.
+const findRegisteredPiSource = async (
+  client: MemoryApiClient,
+  selection: HistoricalCandidateSelection
+): Promise<HistoricalSource | null> => {
+  for (const component of [historicalPrefixComponentId(), undefined]) {
+    const artifact = await lookupPiArtifact(
+      client,
+      selection.candidateId,
+      component
+    );
+    if (
+      !artifact ||
+      artifact.sourceFingerprint !== selection.adapterState?.sourceFingerprint
+    )
+      continue;
+    const source = await lookupHistoricalSource(client, artifact.id);
+    if (source) return source;
+  }
+  return null;
 };
 
 export const importNextPiHistoricalBatch = async (
@@ -688,13 +730,17 @@ export const importNextPiHistoricalBatch = async (
     ];
     skippedRecordCount = 1;
   }
-  await client.ingestHistoricalImportBatch(source.id, {
-    ...range,
-    sourceLine: parsed.checkpoint.lineCount,
-    parserState: parsed.parserState,
-    ...(skippedRecordCount > 0 ? { skippedRecordCount } : {}),
-    items
-  });
+  await client.ingestHistoricalImportBatch(
+    source.id,
+    {
+      ...range,
+      sourceLine: parsed.checkpoint.lineCount,
+      parserState: parsed.parserState,
+      ...(skippedRecordCount > 0 ? { skippedRecordCount } : {}),
+      items
+    },
+    "receipt"
+  );
   return true;
 };
 
@@ -772,6 +818,15 @@ export const discoverPiHistoricalCandidates = async (
   return candidates;
 };
 
+const matchesFrozenPiSource = (
+  candidate: PiHistoricalCandidate,
+  selection: HistoricalCandidateSelection
+) =>
+  selection.candidateId === candidate.sourceSessionId &&
+  selection.adapterState?.projectId === candidate.cwd &&
+  selection.adapterState.sourceFingerprint ===
+    piSourceFingerprint(candidate.sourceSessionId, candidate.transcriptPath);
+
 export const createPiHistoricalProviderAdapter = (input: {
   client: MemoryApiClient;
   env?: NodeJS.ProcessEnv;
@@ -830,19 +885,49 @@ export const createPiHistoricalProviderAdapter = (input: {
         anchorAt ? { anchorAt, client: input.client } : undefined
       ),
     candidateId: (candidate) => candidate.sourceSessionId,
+    matchesFrozenSource: matchesFrozenPiSource,
     selectCandidates: (candidates, now) =>
       selectHistoricalCandidates({
         aiClient: "pi",
         candidates,
         now,
-        adapterState: (candidate) => ({ projectId: candidate.cwd })
+        adapterState: (candidate) => ({
+          projectId: candidate.cwd,
+          sourceFingerprint: piSourceFingerprint(
+            candidate.sourceSessionId,
+            candidate.transcriptPath
+          )
+        })
       }),
     async processNextBatch({ candidate, selection, runId }) {
-      if (!candidate) {
-        return { state: "waiting", selection, ...(runId ? { runId } : {}) };
+      const fingerprint = selection.adapterState?.sourceFingerprint;
+      let currentSelection = selection;
+      let source = selection.artifactId
+        ? await lookupHistoricalSource(input.client, selection.artifactId)
+        : null;
+      if (
+        !source &&
+        fingerprint !== undefined &&
+        (!candidate || !matchesFrozenPiSource(candidate, selection))
+      ) {
+        if (!selection.artifactId) {
+          source = await findRegisteredPiSource(input.client, selection);
+          if (source)
+            currentSelection = { ...selection, artifactId: source.artifactId };
+        }
+        if (!source && candidate)
+          return {
+            state: "skipped",
+            selection,
+            ...(runId ? { runId } : {}),
+            diagnosticCode: PI_HISTORY_IDENTITY_CHANGED
+          };
       }
-      let currentSelection: HistoricalCandidateSelection = selection;
-      if (currentSelection.frontierLine < 0) {
+      if (!source && !candidate)
+        return { state: "waiting", selection, ...(runId ? { runId } : {}) };
+      // A registered source has the entire prefix. Never reopen a replacement
+      // transcript to count lines or resume already journaled work.
+      if (!source && candidate && currentSelection.frontierLine < 0) {
         currentSelection = {
           ...currentSelection,
           frontierLine: await countTranscriptLines(
@@ -851,12 +936,6 @@ export const createPiHistoricalProviderAdapter = (input: {
           )
         };
       }
-      let source = currentSelection.artifactId
-        ? await lookupHistoricalSource(
-            input.client,
-            currentSelection.artifactId
-          )
-        : null;
       const settled =
         source && !historicalSourceExcludedByRange(source)
           ? terminalSourceResult(source, currentSelection)
@@ -901,6 +980,7 @@ export const createPiHistoricalProviderAdapter = (input: {
       }
       if (gate) return gate;
       if (!source) {
+        if (!candidate) return { state: "waiting", selection, runId };
         let artifact: Awaited<
           ReturnType<typeof registerPiHistoricalTranscriptSource>
         >;
@@ -912,6 +992,9 @@ export const createPiHistoricalProviderAdapter = (input: {
             {
               frontierOffset: currentSelection.frontierOffset,
               frontierLine: currentSelection.frontierLine,
+              ...(typeof fingerprint === "string"
+                ? { expectedSourceFingerprint: fingerprint }
+                : {}),
               maxBytesPerPass: maxJournalBytesPerPass
             }
           );
@@ -968,27 +1051,27 @@ export const createPiHistoricalProviderAdapter = (input: {
             ...(runId ? { runId } : {})
           };
         }
-      }
-      const artifactId = currentSelection.artifactId!;
-      source ??= await lookupHistoricalSource(input.client, artifactId);
-      if (!source) {
-        const created = await createHistoricalSourceInOpenRun(
-          input.client,
-          runId,
-          {
-            artifactId,
-            aiClient: "pi",
-            detectedProject: {
-              path: candidate.cwd,
-              cwd: candidate.cwd
+        const artifactId = artifact.id;
+        source = await lookupHistoricalSource(input.client, artifactId);
+        if (!source) {
+          const created = await createHistoricalSourceInOpenRun(
+            input.client,
+            runId,
+            {
+              artifactId,
+              aiClient: "pi",
+              detectedProject: {
+                path: candidate.cwd,
+                cwd: candidate.cwd
+              }
             }
-          }
-        );
-        return {
-          state: "progress",
-          selection: currentSelection,
-          runId: created.runId
-        };
+          );
+          return {
+            state: "progress",
+            selection: currentSelection,
+            runId: created.runId
+          };
+        }
       }
       const activeRunId = source.runId;
       if (historicalSourceExcludedByRange(source)) {
