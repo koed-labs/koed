@@ -245,8 +245,11 @@ const loadState = (
       string,
       unknown
     >;
-    if (value.selectionScope !== selectionScope)
+    if (value.selectionScope !== selectionScope) {
+      // Only ordinary startup can treat a new consent grant as a fresh import.
+      if (restoring) throw new Error("historical_ingestion_scope_mismatch");
       return emptyState(selectionScope);
+    }
     if (
       (value.version !== 1 && value.version !== STATE_VERSION) ||
       typeof value.selectionFrozen !== "boolean" ||
@@ -383,21 +386,26 @@ export const startHistoricalIngestionCoordinator = <Candidate>(
   let stopped = false;
   const retry = setInterval(
     () => {
+      let opened: Handle;
       try {
-        resumed = openCoordinator(input, true);
+        opened = openCoordinator(input, true);
       } catch {
         return;
       }
-      clearInterval(retry);
-      const offer = pending;
-      pending = undefined;
-      if (offer) {
+      if (pending) {
         try {
-          resumed.offerCandidates(...offer);
+          opened.offerCandidates(...pending);
         } catch (error) {
+          // The checkpoint may be readable before a plan can be saved.
+          // Release this attempt's discovery wait and keep the latest offer.
+          void opened.stop();
           input.onError?.(historicalPassErrorCode(error));
+          return;
         }
       }
+      resumed = opened;
+      pending = undefined;
+      clearInterval(retry);
     },
     Math.max(30_000, input.retryMs)
   );
