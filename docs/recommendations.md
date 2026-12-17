@@ -726,3 +726,39 @@ Implementation checks require a directed comparison with one reference type.
 A request to review a mockup before starting work cannot establish a preference
 for checking the finished implementation against it. Each reference type
 qualifies independently. A reversal holds this activity for the Project.
+
+## Standalone internal study
+
+The [participant guide](../scripts/recommendations-study/README.md) covers
+the Apple silicon archive, consent prompts, storage and private ratings.
+Build it on a trusted Mac from a matching checkout. Use a relocatable
+official Node 24 distribution and the reviewed standalone Koed PostgreSQL
+17 runtime with pgvector. Provide the matching licence files. Keep generated
+archives and reports outside version control.
+
+```sh
+pnpm exec tsc -b packages/db/tsconfig.json packages/mcp-server/tsconfig.json
+node --test scripts/recommendations-study/comparison.test.mjs
+node scripts/recommendations-study/build.mjs \
+  --node "$NODE_DIST/bin/node" --postgres "$POSTGRES_DIST" \
+  --pg-license "$PG_COPYRIGHT" --vector-license "$VECTOR_LICENSE" \
+  --out scratch/release/Koed-Study
+```
+
+Review the archive and checksum together. The executable starts a private
+Unix-socket database, checks its identity before migrating and uses the
+production pilot repository inside that copy. The in-process study adapter
+can pin the evidence window and collect filtered examples during discovery.
+The live clock still governs access, policy, confirmation and reservations.
+The public API and worker CLI do not accept study settings. A separate
+self-contained run has a separate usage ledger seeded from the snapshot.
+Study usage is never written back to the participant's installation.
+
+The hybrid arm invokes the one-time Local AI Runtime review function with
+an in-process repository transport. Independent discovery uses the same
+isolated Codex session checks and a separate structured response. Treat
+proposals as untrusted candidates. Four supporting Conversations, three
+dates and three wordings are necessary. An opposing response disqualifies
+a proposed group. Each call requires separate consent. No model is asked
+to read a database, use a tool or apply a suggestion. The optional rating
+step shares nothing until the participant chooses to send the aggregate file.
