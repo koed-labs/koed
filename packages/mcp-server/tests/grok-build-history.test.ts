@@ -28,10 +28,70 @@ import {
   session,
   deviceInstanceId,
   exampleTurn,
+  localTurn,
   first,
   second,
   folder
 } from "./grok-build-fixtures.js";
+
+it.each([
+  ["10:00 AM (UTC+1)", "2026-01-05T09:00:00.000Z"],
+  ["12:10 AM (UTC+5:30)", "2026-01-04T18:40:00.000Z"],
+  ["11:45 PM (UTC-3:30)", "2026-01-06T03:15:00.000Z"],
+  ["12:00 PM (UTC-8)", "2026-01-05T20:00:00.000Z"],
+  ["9:00 AM (UTC+05:45)", "2026-01-05T03:15:00.000Z"],
+  ["9:00 AM (UTC+5.5)", "2026-01-05T03:30:00.000Z"],
+  ["9:00 AM (UTC-3.5)", "2026-01-05T12:30:00.000Z"],
+  ["9:00 AM (UTC+5.75)", "2026-01-05T03:15:00.000Z"],
+  ["9:00 AM (UTC)", "2026-01-05T09:00:00.000Z"]
+])("uses the recorded offset for %s", (local, expected) => {
+  const bytes = localTurn("Monday, Jan 5, 2026, " + local);
+  const { items } = buildGrokBuildHistory("cli", bytes, {
+    sessionId: first,
+    sourceSessionId: session,
+    sourceFingerprint: "abc"
+  });
+  expect(items.map((item) => item.eventTime)).toEqual([expected, expected]);
+});
+
+it("compares absolute instants across offset changes", () => {
+  const before = localTurn("Sunday, Oct 25, 2026, 2:55 AM (UTC+2)");
+  const after = localTurn("Sunday, Oct 25, 2026, 2:05 AM (UTC+1)");
+  expect(
+    parseGrokBuildHistory("cli", Buffer.concat([before, after]))?.turns.map(
+      (t) => t.time
+    )
+  ).toEqual([Date.parse("2026-10-25T00:55Z"), Date.parse("2026-10-25T01:05Z")]);
+  expect(
+    parseGrokBuildHistory("cli", Buffer.concat([after, before]))
+  ).toBeNull();
+});
+
+it.each([
+  "UTC+",
+  "UTC+14:01",
+  "UTC-15",
+  "UTC+1:60",
+  "UTC+1:5",
+  "UTC+1.99",
+  "UTC+01:30:00",
+  "UTC+1x",
+  "CET"
+])("rejects the entire snapshot for %s", (zone) => {
+  const bad = localTurn("Monday, Jan 5, 2026, 10:00 AM (" + zone + ")");
+  expect(
+    parseGrokBuildHistory("cli", Buffer.concat([exampleTurn(false), bad]))
+  ).toBeNull();
+});
+
+it.each([
+  "Monday, Feb 30, 2026, 9:00 AM (UTC+1)",
+  "Monday, Jan 5, 2026, 0:00 AM (UTC+1)",
+  "Monday, Jan 5, 2026, 13:00 PM (UTC+1)",
+  "Monday, Jan 5, 2026, 9:60 AM (UTC+1)"
+])("rejects an invalid local date or time in %s", (timestamp) => {
+  expect(parseGrokBuildHistory("cli", localTurn(timestamp))).toBeNull();
+});
 
 function temporary() {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "grok-history-")));
@@ -80,7 +140,8 @@ it.each(["cli", "desktop"] as const)(
       folder,
       sessionId: session
     })!;
-    const bytes = Buffer.concat([exampleTurn(desktop), exampleTurn(desktop)]);
+    const local = localTurn("Monday, Jan 5, 2026, 10:00 AM (UTC+1)", desktop);
+    const bytes = Buffer.concat([exampleTurn(desktop), local]);
     mkdirSync(path.dirname(transcript), { recursive: true });
     writeFileSync(transcript, bytes);
     utimesSync(transcript, updated / 1000, updated / 1000);
@@ -134,9 +195,9 @@ it.each(["cli", "desktop"] as const)(
     const candidates = await discoverGrokBuildHistory(grant, check);
     expect(candidates).toHaveLength(1);
     const item = candidates[0]!;
-    expect((await readGrokBuildHistory(grant, item, check))?.bytes).toEqual(
+    expect(await readGrokBuildHistory(grant, item, check)).toMatchObject({
       bytes
-    );
+    });
     const range = buildGrokBuildHistory(installation, bytes, {
       sessionId: first,
       sourceSessionId: item.sourceSessionId,
@@ -154,6 +215,20 @@ it.each(["cli", "desktop"] as const)(
         throw new Error("withdrawn");
       })
     ).rejects.toThrow("withdrawn");
+    // Each replacement keeps valid metadata and a fresh snapshot. The
+    // recorded offsets put the given times outside the session window.
+    for (const zone of ["UTC+1", "UTC-1", "UTC+1:99"]) {
+      writeFileSync(
+        transcript,
+        localTurn("Monday, Jan 5, 2026, 9:00 AM (" + zone + ")", desktop)
+      );
+      utimesSync(transcript, updated / 1000, updated / 1000);
+      const [changed] = await discoverGrokBuildHistory(grant, check);
+      expect(await readGrokBuildHistory(grant, changed!, check)).toEqual({
+        status: "skipped",
+        diagnosticCode: "grok_history_invalid_timestamp"
+      });
+    }
     rmSync(transcript);
     expect(await readGrokBuildHistory(grant, item, check)).toBeNull();
     writeFileSync(transcript, bytes);

@@ -10,13 +10,17 @@ export const reply = "Saved 🐝.";
 export const jsonl = (...items: unknown[]) =>
   Buffer.from(items.map((item) => JSON.stringify(item) + "\n").join(""));
 
-export const userRecord = (desktop: boolean, text = prompt) => ({
+export const userRecord = (
+  desktop: boolean,
+  text = prompt,
+  timestamp = "Monday, Jan 5, 2026, 9:00 AM (UTC)"
+) => ({
   role: "user",
   message: {
     content: [
       {
         type: "text",
-        text: `<timestamp>Monday, Jan 5, 2026, 9:00 AM (UTC)</timestamp>\n${desktop ? "<message_address>t0u</message_address>\n" : ""}<user_query>\n${text}\n</user_query>`
+        text: `<timestamp>${timestamp}</timestamp>\n${desktop ? "<message_address>t0u</message_address>\n" : ""}<user_query>\n${text}\n</user_query>`
       }
     ]
   }
@@ -36,13 +40,22 @@ export const toolRecord = {
 };
 export const ended = { type: "turn_ended", status: "success" };
 
-export function exampleTurn(desktop: boolean, text = prompt, answer = reply) {
+export function exampleTurn(
+  desktop: boolean,
+  text = prompt,
+  answer = reply,
+  timestamp?: string
+) {
   return jsonl(
-    userRecord(desktop, text),
+    userRecord(desktop, text, timestamp),
     toolRecord,
     assistantRecord(answer),
     ...(desktop ? [ended] : [])
   );
+}
+
+export function localTurn(timestamp: string, desktop = false) {
+  return exampleTurn(desktop, prompt, reply, timestamp);
 }
 
 export function cliEvents(root: string, resumed = false) {

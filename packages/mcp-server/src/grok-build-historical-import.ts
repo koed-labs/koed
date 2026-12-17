@@ -24,7 +24,10 @@ import { MemoryApiError, type MemoryApiClient } from "./index.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const prepared = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("skipped") }),
+  z.object({
+    status: z.literal("skipped"),
+    diagnosticCode: z.literal("grok_history_invalid_timestamp").optional()
+  }),
   z.object({ status: z.literal("ready"), artifactId: z.uuid(), digest })
 ]);
 const source = z.object({
@@ -151,7 +154,7 @@ export function createGrokBuildHistoricalProvider(
           })
         );
         if (result.status === "skipped")
-          return skip("grok_history_unavailable");
+          return skip(result.diagnosticCode ?? "grok_history_unavailable");
         return {
           ...progress,
           selection: {

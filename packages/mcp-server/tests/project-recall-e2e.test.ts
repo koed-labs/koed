@@ -18,7 +18,7 @@ import {
 import { grokBuildExternalSessionId } from "../src/grok-build-events.js";
 import { grokBuildTranscriptPath } from "../src/grok-build-transcript.js";
 import { drainGrokBuildInbox } from "../src/grok-build-watcher.js";
-import { exampleTurn } from "./grok-build-fixtures.js";
+import { exampleTurn, localTurn } from "./grok-build-fixtures.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -649,7 +649,10 @@ describe.skipIf(!databaseUrl)(
           // Native transcript times are rounded down to the minute.
           const created = Date.parse("2026-01-05T09:00:25Z");
           mkdirSync(join(path, ".."), { recursive: true });
-          writeFileSync(path, exampleTurn(!cli));
+          const original = cli
+            ? localTurn("Monday, Jan 5, 2026, 10:00 AM (UTC+1)")
+            : exampleTurn(true);
+          writeFileSync(path, original);
           utimesSync(path, created / 1000, created / 1000);
           if (cli) {
             const dir = join(profile, "agent-host", "sessions", sessionId);
@@ -703,6 +706,25 @@ describe.skipIf(!databaseUrl)(
               historyId,
               new AbortController().signal
             );
+          if (cli) {
+            writeFileSync(
+              path,
+              localTurn("Monday, Jan 5, 2026, 9:00 AM (UTC+99)")
+            );
+            utimesSync(path, created / 1000, created / 1000);
+            const [invalid] = provider().selectCandidates(
+              await provider().discoverCandidates!(),
+              new Date()
+            );
+            expect(
+              await provider().processNextBatch({ selection: invalid! })
+            ).toMatchObject({
+              state: "skipped",
+              diagnosticCode: "grok_history_invalid_timestamp"
+            });
+            writeFileSync(path, original);
+            utimesSync(path, created / 1000, created / 1000);
+          }
           const inventory = await provider().discoverCandidates!();
           const [selection] = provider().selectCandidates(
             inventory,
@@ -729,8 +751,12 @@ describe.skipIf(!databaseUrl)(
           expect(["source_exhausted", "completed"]).toContain(batch.state);
           const items = async () =>
             (
-              await pool.query<{ id: string; session_id: string }>(
-                "select id, session_id from conversation_items where owner_user_id=$1 and source_transport='historical_import'",
+              await pool.query<{
+                id: string;
+                session_id: string;
+                event_time: Date;
+              }>(
+                "select id, session_id, event_time from conversation_items where owner_user_id=$1 and source_transport='historical_import'",
                 [actor.userId]
               )
             ).rows;
@@ -744,6 +770,10 @@ describe.skipIf(!databaseUrl)(
             "grok_history_consent_changed"
           );
           const raw = await items();
+          expect(raw.map((item) => item.event_time.toISOString())).toEqual([
+            "2026-01-05T09:00:00.000Z",
+            "2026-01-05T09:00:00.000Z"
+          ]);
           const projected = await repo.projectPendingConversationItems(actor, {
             visibility: "personal",
             workClass: "historical_import_backfill",
@@ -764,10 +794,7 @@ describe.skipIf(!databaseUrl)(
           const { common } = captured.start(folder, "Continue", sessionId);
           const next = exampleTurn(!cli, "Continue", "Done");
           if (cli) {
-            writeFileSync(
-              path + ".next",
-              Buffer.concat([exampleTurn(false), next])
-            );
+            writeFileSync(path + ".next", Buffer.concat([original, next]));
             renameSync(path + ".next", path);
           } else appendFileSync(path, next);
           captured.hook({

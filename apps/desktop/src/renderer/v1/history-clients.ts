@@ -217,6 +217,8 @@ const descriptions: Record<string, string> = {
   source_discovery: historyCopy.finding,
   codex_historical_frontier_conflict:
     "Earlier records fall outside the saved capture boundary.",
+  grok_history_invalid_timestamp:
+    "A Grok Build timestamp was missing, unsupported or inconsistent with the Conversation.",
   historical_capture_policy_excluded:
     "Your capture rules excluded these conversations.",
   historical_ingestion_pass_failed: historyCopy.failed,

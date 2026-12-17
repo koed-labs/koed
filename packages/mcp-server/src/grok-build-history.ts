@@ -286,23 +286,75 @@ export async function readGrokBuildHistory(
       candidate.sourceSessionId
     ]);
     if (after?.snapshot !== candidate.snapshot) return null;
-    const parsed = parseGrokBuildHistory(candidate.installation, bytes);
+    const parsed = parseHistorySnapshot(candidate.installation, bytes);
+    if (!parsed || "status" in parsed) return parsed;
     if (
-      !parsed ||
       parsed.turns.some(
         (turn) =>
           turn.time + 60000 <= candidate.created ||
           turn.time > Date.parse(candidate.latestActivityAt)
       )
     )
-      return null;
+      return invalidTimestamp;
     return { bytes, lines: parsed.lines };
   } finally {
     await handle.close();
   }
 }
 
+const invalidTimestamp = {
+  status: "skipped",
+  diagnosticCode: "grok_history_invalid_timestamp"
+} as const;
+
+const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const timestamp =
+  /^<timestamp>[A-Za-z]+, ([A-Za-z]{3}) (\d{1,2}), (\d{4}), (\d{1,2}):([0-5]\d) ([AP]M) \(UTC([^()]*)\)<\/timestamp>/;
+
+function offsetMinutes(zone: string) {
+  if (!zone) return 0;
+  const match = /^([+-])(\d{1,2})(?::([0-5]\d)|\.(25|5|75))?$/.exec(zone);
+  if (!match) return null;
+  const [, sign, hours, minutes, fraction] = match;
+  const total =
+    Number(hours) * 60 +
+    (fraction ? Number("0." + fraction) * 60 : Number(minutes ?? 0));
+  if (total > 14 * 60) return null;
+  return sign === "-" ? -total : total;
+}
+
+// The offset belongs to this turn, even if the machine importing it is
+// in another zone or the clocks changed during the Conversation.
+function timestampMillis(text: unknown) {
+  const match = typeof text === "string" && timestamp.exec(text);
+  if (!match) return null;
+  const [, monthName, day, year, hour, minute, period, zone] = match;
+  const month = months.indexOf(monthName!);
+  const offset = offsetMinutes(zone!);
+  if (offset === null || month === -1 || Number(hour) < 1 || Number(hour) > 12)
+    return null;
+  const hour24 = (Number(hour) % 12) + (period === "PM" ? 12 : 0);
+  const local = Date.UTC(
+    Number(year),
+    month,
+    Number(day),
+    hour24,
+    Number(minute)
+  );
+  // Date.UTC normalizes impossible calendar dates such as February 30.
+  if (new Date(local).getUTCDate() !== Number(day)) return null;
+  return local - offset * 60_000;
+}
+
 export function parseGrokBuildHistory(
+  installation: GrokBuildInstallation,
+  bytes: Buffer
+) {
+  const parsed = parseHistorySnapshot(installation, bytes);
+  return parsed && "turns" in parsed ? parsed : null;
+}
+
+function parseHistorySnapshot(
   installation: GrokBuildInstallation,
   bytes: Buffer
 ) {
@@ -338,15 +390,8 @@ export function parseGrokBuildHistory(
     }
     if (record?.role === "user") {
       if (offset && !finish(offset)) return null;
-      const text = record.message?.content?.[0]?.text;
-      const match =
-        typeof text === "string" &&
-        /^<timestamp>([A-Za-z]+, [A-Za-z]{3} \d{1,2}, \d{4}, \d{1,2}:\d\d [AP]M) \(UTC\)<\/timestamp>/.exec(
-          text
-        );
-      if (!match) return null;
-      const next = Date.parse(match[1] + " UTC");
-      if (!Number.isFinite(next) || next < time) return null;
+      const next = timestampMillis(record.message?.content?.[0]?.text);
+      if (next === null || next < time) return invalidTimestamp;
       time = next;
     }
     offset = end + 1;

@@ -730,6 +730,7 @@ export async function prepareGrokBuildHistory(
   await guard();
   const range = await readGrokBuildHistory(grant, candidate, check);
   if (!range) return skipped;
+  if ("status" in range) return range;
   const { bytes, lines } = range;
   if (!artifact) {
     const sourceGenerationId = randomUUID();
