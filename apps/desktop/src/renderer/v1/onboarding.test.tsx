@@ -163,55 +163,71 @@ describe("desktop onboarding", () => {
         };
       })
     };
-    const invoke = vi.fn(async (command: string): Promise<unknown> => {
-      if (command === "status") return currentStatus;
-      if (command === "enable_antigravity_memory_profile")
-        return {
-          ok: true,
-          loginCommand: options.antigravityProfileLoginCommand
-        };
-      if (command === "check_antigravity")
-        options.onAntigravityProfileCheck?.();
-      const id = command.split("_")[1]!;
-      if (
-        id === "antigravity" &&
-        currentStatus.antigravityApp?.detected &&
-        !currentStatus.antigravity?.detected
-      ) {
+    const invoke = vi.fn(
+      async (
+        command: string,
+        args?: { installation?: string }
+      ): Promise<unknown> => {
+        if (command === "setup_grok_build" && currentStatus.grokBuild) {
+          for (const entry of currentStatus.grokBuild.installations)
+            if (
+              args?.installation === "both" ||
+              entry.installation === args?.installation
+            ) {
+              entry.configured = true;
+              entry.connected = true;
+            }
+          return { ok: true };
+        }
+        if (command === "status") return currentStatus;
+        if (command === "enable_antigravity_memory_profile")
+          return {
+            ok: true,
+            loginCommand: options.antigravityProfileLoginCommand
+          };
+        if (command === "check_antigravity")
+          options.onAntigravityProfileCheck?.();
+        const id = command.split("_")[1]!;
+        if (
+          id === "antigravity" &&
+          currentStatus.antigravityApp?.detected &&
+          !currentStatus.antigravity?.detected
+        ) {
+          currentStatus = {
+            ...currentStatus,
+            antigravityApp: {
+              detected: true,
+              configured: true,
+              state: "healthy",
+              details: { captureConnected: true }
+            }
+          };
+          return { ok: true };
+        }
+        if (id === "antigravity")
+          currentStatus = {
+            ...currentStatus,
+            antigravity: {
+              configured: true,
+              detected: true,
+              state: "healthy",
+              details: { captureConnected: true }
+            }
+          };
         currentStatus = {
           ...currentStatus,
-          antigravityApp: {
-            detected: true,
-            configured: true,
-            state: "healthy",
-            details: { captureConnected: true }
+          aiClients: {
+            ...currentStatus.aiClients,
+            [id]: {
+              ...currentStatus.aiClients![id]!,
+              profile: { state: "healthy" },
+              authentication: "authenticated"
+            }
           }
         };
         return { ok: true };
       }
-      if (id === "antigravity")
-        currentStatus = {
-          ...currentStatus,
-          antigravity: {
-            configured: true,
-            detected: true,
-            state: "healthy",
-            details: { captureConnected: true }
-          }
-        };
-      currentStatus = {
-        ...currentStatus,
-        aiClients: {
-          ...currentStatus.aiClients,
-          [id]: {
-            ...currentStatus.aiClients![id]!,
-            profile: { state: "healthy" },
-            authentication: "authenticated"
-          }
-        }
-      };
-      return { ok: true };
-    });
+    );
     const themeSet = vi.fn(async (preference: string) => ({
       resolvedDark: preference === "dark"
     }));
@@ -630,6 +646,181 @@ describe("desktop onboarding", () => {
       expect(text()).not.toContain("Local setup needs another check");
     }
   );
+  function grokStatus(installed: string[]) {
+    const status = serverStatus([]);
+    status.grokBuild = {
+      client: "grok-build",
+      ok: false,
+      permissions: "",
+      installations: (["cli", "desktop"] as const).map((installation) => ({
+        installation,
+        version: "2.0.21",
+        connected: false,
+        configured: false,
+        installed: installed.includes(installation),
+        historyEnabled: false,
+        historyAllowed: true,
+        historyLookbackDays: "all",
+        historyBefore: undefined,
+        historyProgress: undefined,
+        historyPending: false,
+        profileKind: "default"
+      }))
+    };
+    return status;
+  }
+  async function connectWithGrokConflict(failed: string) {
+    const status = grokStatus(["cli", "desktop"]);
+    const { click, invoke } = await render({ status });
+    await click("Next");
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "setup_grok_build" && args?.installation === "both") {
+        await original(command, {
+          installation: failed === "cli" ? "desktop" : "cli"
+        });
+        return { ok: false, error: "Conflicting entry." };
+      }
+      return original(command, args);
+    });
+    await click("Connect");
+    expect(text()).toContain(
+      failed === "cli"
+        ? "Desktop connected. CLI needs attention."
+        : "CLI connected. Desktop needs attention."
+    );
+    return { click, invoke };
+  }
+  it.each(["cli", "desktop"])(
+    "continues to history without retrying the failed Grok Build %s",
+    async (failed) => {
+      const { click, invoke } = await connectWithGrokConflict(failed);
+      await click("Continue");
+      expect(text()).toContain("Where shall we start?");
+      expect(setupCalls(invoke)).toHaveLength(1);
+    }
+  );
+  it.each(["cli", "desktop"])(
+    "retries only the failed Grok Build %s",
+    async (failed) => {
+      const { click, invoke } = await connectWithGrokConflict(failed);
+      await click("Retry failed");
+      expect(setupCalls(invoke).map(([, args]) => args)).toEqual(
+        ["both", failed].map((installation) => ({
+          installation,
+          operatorConsented: true,
+          deferHistory: true
+        }))
+      );
+      expect(text()).toContain("Everyone’s connected.");
+    }
+  );
+  it.each([
+    { installed: ["cli", "desktop"] },
+    { installed: ["cli"] },
+    { installed: ["desktop"] }
+  ])("uses one Grok Build checkbox for $installed", async ({ installed }) => {
+    const status = grokStatus(installed);
+    const { click, invoke } = await render({ status });
+    await click("Next");
+    const cards = container.querySelectorAll('[data-provider="grok-build"]');
+    expect(cards).toHaveLength(1);
+    expect(container.textContent).not.toContain("Cursor");
+    if (installed.length === 2)
+      expect(cards[0]?.textContent).toContain("CLI 2.0.21 · Desktop 2.0.21");
+    const boxes = cards[0]!.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"]'
+    );
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]!.checked).toBe(true);
+    await act(async () => boxes[0]!.click());
+    expect(container.textContent).not.toContain("Cursor");
+    expect(setupCalls(invoke)).toEqual([]);
+    await act(async () => boxes[0]!.click());
+    expect(container.textContent).not.toContain("Cursor");
+    await click("Connect");
+    expect(setupCalls(invoke)).toEqual([
+      [
+        "setup_grok_build",
+        {
+          installation: installed.length === 2 ? "both" : installed[0],
+          operatorConsented: true,
+          deferHistory: true
+        }
+      ]
+    ]);
+    expect(text()).toContain("Everyone’s connected.");
+  });
+
+  it.each([
+    {
+      levels: ["medium"],
+      initial: "Medium (fixed)",
+      picked: null,
+      saved: "none"
+    },
+    {
+      levels: ["low", "medium", "high", "xhigh"],
+      initial: "Default",
+      picked: "Extra high",
+      saved: "xhigh"
+    }
+  ])(
+    "uses the Grok account levels $levels in the Memory Model selector",
+    async ({ levels, initial, picked, saved }) => {
+      const memoryApi = memoryModelFixture(
+        () => ["grok-build"],
+        undefined,
+        levels
+      );
+      const save = vi.spyOn(memoryApi, "setMemoryModel");
+      const { click, select } = await render({
+        draft: { version: 2, step: "memory-model", selected: ["grok-build"] },
+        memoryApi
+      });
+      const reasoning = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reasoning"]'
+      )!;
+      expect(reasoning.textContent).toBe(initial);
+      expect(reasoning.disabled).toBe(!picked);
+      if (picked) await select("Reasoning", picked);
+      await click("Save and continue");
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "grok-build",
+          model: "grok-4.7",
+          reasoning_effort: saved
+        })
+      );
+    }
+  );
+
+  it("offers the connected Grok Build CLI and saves its native Memory Model", async () => {
+    const memoryApi = memoryModelFixture(() => ["codex", "grok-build"]);
+    const save = vi.spyOn(memoryApi, "setMemoryModel");
+    const { click, select } = await render({
+      draft: {
+        version: 2,
+        step: "memory-model",
+        selected: ["codex", "grok-build"]
+      },
+      memoryApi
+    });
+    await select("AI Client", "Grok Build");
+    expect(text()).toContain("grok-4.7");
+    expect(
+      container.querySelector('[aria-label="Reasoning"]')?.textContent
+    ).toBe("Default");
+    await click("Save and continue");
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "grok-build",
+        model: "grok-4.7",
+        reasoning_effort: "none"
+      })
+    );
+  });
+
   it("connects an installed Antigravity App without requiring the CLI", async () => {
     const { click, invoke } = await render({
       status: serverStatus(["antigravity-app"])
@@ -1039,6 +1230,16 @@ describe("desktop onboarding", () => {
       expect(text().split(replacementNotice)).toHaveLength(2);
     }
   );
+  it("shows one replacement notice for both Grok Build installations", async () => {
+    const status = grokStatus(["cli", "desktop"]);
+    for (const entry of status.grokBuild!.installations) {
+      entry.connected = true;
+      entry.configured = true;
+    }
+    const { click } = await render({ status });
+    await click("Next");
+    expect(text().split(replacementNotice)).toHaveLength(2);
+  });
   it("does not warn for installed clients without Koed or after first-time setup", async () => {
     const { click } = await render();
     await click("Next");

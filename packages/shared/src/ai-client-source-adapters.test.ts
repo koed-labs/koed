@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   aiClientSourceAdapterRegistry,
+  grokBuildSourceAdapters,
   assertSupportedAiClientSourceAdapter,
   isPrivacyMaterializationSourceAdapter,
   isSupportedAiClientSourceAdapter,
@@ -8,6 +9,16 @@ import {
 } from "./ai-client-source-adapters.js";
 
 describe("AI-client source adapter registry", () => {
+  it("keeps local Grok Build readers out of replication and Team admission", () => {
+    expect(grokBuildSourceAdapters.cli.sourceKind).not.toBe(
+      grokBuildSourceAdapters.desktop.sourceKind
+    );
+    for (const source of Object.values(grokBuildSourceAdapters)) {
+      expect(resolveAiClientSourceAdapter(source)).toBeNull();
+      expect(isPrivacyMaterializationSourceAdapter(source)).toBe(false);
+    }
+  });
+
   it("contains supported Codex, Claude Code, Pi, and Antigravity tuples", () => {
     expect(aiClientSourceAdapterRegistry).toEqual([
       {

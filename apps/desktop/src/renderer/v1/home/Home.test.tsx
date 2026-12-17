@@ -2927,6 +2927,25 @@ describe("Home", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it("renders a single Grok Build keycap with the standard connected label", async () => {
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      clients: [
+        {
+          id: "grok-build",
+          name: "Grok Build",
+          label: "Connected",
+          state: "connected",
+          version: null
+        }
+      ]
+    });
+    expect(
+      container.querySelectorAll('button[aria-label="Select Grok Build"]')
+    ).toHaveLength(1);
+    expect(container.textContent).not.toContain("Preview");
+  });
+
   it("offers to connect detected AI Clients on an empty stage", async () => {
     await render({
       entries: [],

@@ -94,7 +94,12 @@ the owner Approval Activity timeline and byte-exact Conversation Source
 Artifacts, access grants, exports, and Fork Snapshots.
 
 > [!IMPORTANT]  
-> Codex, Claude Code, Pi, and Antigravity are AI Client integrations. Antigravity has one connection for the CLI and standalone App. See their client-specific guides for platform support, setup, and limitations.
+> Codex, Claude Code, Pi, Antigravity, and Grok Build are AI Client integrations. Antigravity has one connection for the CLI and standalone App. See their client-specific guides for platform support, setup, and limitations.
+
+Open [Grok Build](grok-build-integration.md) on Home or in Settings → AI models.
+Koed connects the CLI on Linux and WSL. On Apple silicon Macs, it can connect
+the CLI and Desktop editor together. One Grok Build menu controls Historical
+Import and Disconnect. In WSL, [install both Koed and the CLI in the same distribution](grok-build-integration.md#linux-and-wsl).
 
 Koed's server deployment unit is `koed-server` plus dependencies. Internally,
 `koed-server` supervises API, Worker, and the local Transcript Watcher, and connects
@@ -1597,8 +1602,7 @@ Reopening checks persisted assets, configuration, and live service state; it
 does not resume an installation from a draft or replay an old consent. Review the
 current processing choice before an explicit retry.
 
-After core setup, detected Codex, Claude Code, Pi, and Antigravity installations are initially
-selected for connection. Selection and discovery do not configure them. **Connect**
+After core setup, Koed initially selects the AI Clients it detects. Selection and discovery do not configure them. **Connect**
 authorizes changes to the selected AI Clients only. Failed connections and sign-in
 requirements remain visible and can be retried independently. At least one ready,
 authenticated AI Client is required before **Let’s go** saves completion.

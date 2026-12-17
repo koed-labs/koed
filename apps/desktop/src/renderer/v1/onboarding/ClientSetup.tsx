@@ -7,6 +7,9 @@ import {
   integrationConsentArgs
 } from "../../views/preferences/integration-consent.js";
 import {
+  grokEntries,
+  grokConnectionAction,
+  grokVersion,
   antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
@@ -25,7 +28,7 @@ import piIcon from "./icons/pi-coding-agent.svg";
 
 const icons = { codex: openaiIcon, claude: claudeIcon, pi: piIcon };
 type Result = {
-  state: "queued" | "connecting" | "success" | "error";
+  state: "queued" | "connecting" | "success" | "partial" | "error";
   message?: string;
   detail?: string;
 };
@@ -102,19 +105,23 @@ export function ClientSetup({
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
   const claudeConflict = conflictingMcpEntryName(status?.claudeCode?.details);
+  const grok = grokEntries(status).filter((e) => e.installed);
   const antigravityVersion = antigravityInstalledVersion(status);
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
     selected.includes(id) ? results[id] : undefined;
   const successful = clients.filter(
-    (c) => resultFor(c.id)?.state === "success" && clientReady(c.id, status)
+    (c) =>
+      (resultFor(c.id)?.state === "success" ||
+        resultFor(c.id)?.state === "partial") &&
+      clientReady(c.id, status)
   );
   const unresolved = clients.filter(
     (c) =>
       resultFor(c.id) &&
       resultFor(c.id)?.state !== "queued" &&
       resultFor(c.id)?.state !== "connecting" &&
-      !successful.includes(c)
+      (!successful.includes(c) || resultFor(c.id)?.state === "partial")
   );
   const hasFailure = unresolved.length > 0;
   const showReplacementNotice =
@@ -193,6 +200,54 @@ export function ClientSetup({
         [id]: { state: "connecting" }
       }));
       try {
+        if (id === "grok-build") {
+          if (!grok.length) throw new Error("Scan again to find Grok Build.");
+          const action = grokConnectionAction(grok);
+          let next = status;
+          let error: string | null = null;
+          if (action) {
+            const { result, status: fresh } =
+              await statusStore.runWithStatus<unknown>(
+                `${action.operation}_grok_build`,
+                {
+                  installation: action.installation,
+                  operatorConsented: true,
+                  deferHistory: true
+                }
+              );
+            error = operationError(result);
+            next = fresh;
+          }
+          const ready = grok.filter((e) =>
+            grokEntries(next).some(
+              (row) =>
+                row.installation === e.installation &&
+                row.connected &&
+                row.configured
+            )
+          );
+          if (!ready.length || (error && ready.length === grok.length))
+            throw new Error(
+              error ??
+                "Check the detected Grok Build installations and try again."
+            );
+          const partial = ready.length < grok.length;
+          if (mounted.current && request === sequence.current)
+            setResults((previous) => ({
+              ...previous,
+              [id]: partial
+                ? {
+                    state: "partial",
+                    message:
+                      ready[0]?.installation === "cli"
+                        ? "CLI connected. Desktop needs attention."
+                        : "Desktop connected. CLI needs attention.",
+                    detail: error ?? undefined
+                  }
+                : { state: "success" }
+            }));
+          continue;
+        }
         // Keep the name detected at Connect, even if another client refreshes status.
         const command =
           id === "claude" && claudeConflict
@@ -253,7 +308,7 @@ export function ClientSetup({
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length
               ? clients.every((c) =>
-                  c.id === "antigravity"
+                  c.id === "antigravity" || c.id === "grok-build"
                     ? !clientDetected(c.id, status)
                     : status?.aiClients?.[c.id]?.installed.state ===
                       "not_configured"
@@ -279,6 +334,7 @@ export function ClientSetup({
       )}
       <div className="lp-client-list" aria-label="Available AI Clients">
         {clients.map((client) => {
+          if (client.id === "grok-build" && !status?.grokBuild) return null;
           const label =
             client.id === "codex" && navigator.platform.startsWith("Mac")
               ? "Codex (available in ChatGPT)"
@@ -292,6 +348,7 @@ export function ClientSetup({
           const failed =
             !!result &&
             (result.state === "error" ||
+              result.state === "partial" ||
               (result.state === "success" && !success));
           const resultState = failed ? "error" : result?.state;
           const message = failed
@@ -304,25 +361,27 @@ export function ClientSetup({
             failed && result?.detail !== message ? result?.detail : null;
           const availability = scanning
             ? "Checking this device…"
-            : client.id === "antigravity" && scanned && status
-              ? found
-                ? antigravityVersion
-                  ? `v${antigravityVersion}`
-                  : "Installed"
-                : "Not found on this device"
-              : !scanned ||
-                  !observed ||
-                  observed.snapshotState === "stale" ||
-                  (observed.snapshotState === "unknown" &&
-                    observed.installed.state !== "healthy")
-                ? "Availability unknown"
-                : observed.installed.state === "not_configured"
-                  ? "Not found on this device"
-                  : observed.installed.state !== "healthy"
-                    ? (observed.installed.message ?? "Check availability")
-                    : observed.version
-                      ? `v${observed.version}`
-                      : "Installed";
+            : client.id === "grok-build"
+              ? grokVersion(grok) || "Not found on this device"
+              : client.id === "antigravity" && scanned && status
+                ? found
+                  ? antigravityVersion
+                    ? `v${antigravityVersion}`
+                    : "Installed"
+                  : "Not found on this device"
+                : !scanned ||
+                    !observed ||
+                    observed.snapshotState === "stale" ||
+                    (observed.snapshotState === "unknown" &&
+                      observed.installed.state !== "healthy")
+                  ? "Availability unknown"
+                  : observed.installed.state === "not_configured"
+                    ? "Not found on this device"
+                    : observed.installed.state !== "healthy"
+                      ? (observed.installed.message ?? "Check availability")
+                      : observed.version
+                        ? `v${observed.version}`
+                        : "Installed";
           return (
             <div
               key={client.id}
@@ -331,10 +390,10 @@ export function ClientSetup({
               data-connection={resultState ?? "idle"}
             >
               <label className="lp-client-card-top">
-                {client.id === "antigravity" ? (
+                {client.id === "antigravity" || client.id === "grok-build" ? (
                   <AiClientLogo
                     id={client.id}
-                    className="lp-client-icon lp-client-icon-antigravity"
+                    className="lp-client-icon lp-client-mark"
                   />
                 ) : (
                   <span
@@ -353,13 +412,13 @@ export function ClientSetup({
                     aria-label={`Enable ${label}`}
                     checked={selected.includes(client.id)}
                     disabled={busy || !found}
-                    onChange={() =>
+                    onChange={() => {
                       onSelection(
                         selected.includes(client.id)
                           ? selected.filter((id) => id !== client.id)
                           : [...selected, client.id]
-                      )
-                    }
+                      );
+                    }}
                   />
                 ) : (
                   <span

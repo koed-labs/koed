@@ -5,6 +5,7 @@ import {
 } from "./ai-client-authorization.js";
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
+import { manageGrokBuild } from "./grok-build-product.js";
 import { setupAntigravityProduct } from "./antigravity-integration.js";
 import {
   changeAntigravityPreference,
@@ -35,6 +36,19 @@ export const createDesktopStatusRpcHandler = (options: {
 }): ((message: unknown) => boolean) => {
   const dependencies = { desktopRuntimeCapability: options.capability };
   const setupOptions = { ...dependencies, environment: options.environment };
+  const grokBuild = (
+    operation: "setup" | "repair",
+    installation: "cli" | "desktop" | "both",
+    deferHistory: boolean
+  ) =>
+    manageGrokBuild(
+      operation,
+      installation === "both" ? ["cli", "desktop"] : [installation],
+      deferHistory
+        ? { ...options.environment, KOED_ONBOARDING_DEFER_HISTORY: "1" }
+        : options.environment,
+      options.capability
+    );
   const antigravityPreference = (action: AntigravityPreferenceAction) =>
     Promise.resolve().then(() =>
       changeAntigravityPreference(
@@ -94,6 +108,18 @@ export const createDesktopStatusRpcHandler = (options: {
       });
     },
     "setup-core": () => setupCore(setupOptions),
+    "setup-grok-build-both": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "both", defer),
+    "repair-grok-build-both": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "both", defer),
+    "setup-grok-build-cli": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "cli", defer),
+    "repair-grok-build-cli": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "cli", defer),
+    "setup-grok-build-desktop": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "desktop", defer),
+    "repair-grok-build-desktop": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "desktop", defer),
     "setup-codex": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "codex", () => setupCodex(setupOptions)),
     "repair-codex": (_startup: boolean, deferHistory: boolean) =>
@@ -159,7 +185,7 @@ export const createDesktopStatusRpcHandler = (options: {
       typeof item.startup !== "boolean" ||
       (item.deferHistory !== undefined &&
         (item.deferHistory !== true ||
-          !/^(setup|repair)-(codex|claude|pi|antigravity)$/.test(
+          !/^(setup|repair)-(codex|claude|pi|antigravity|grok-build-(cli|desktop|both))$/.test(
             item.action
           ))) ||
       (item.replaceMcpEntryNamed !== undefined &&

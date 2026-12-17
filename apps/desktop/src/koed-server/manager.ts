@@ -5428,6 +5428,7 @@ export const createKoedServerManager = ({
       | "repair-pi"
       | "setup-antigravity"
       | "repair-antigravity"
+      | `${"setup" | "repair"}-grok-build-${"cli" | "desktop" | "both"}`
       | AntigravityPreferenceAction,
     startup = false,
     mutation: { deferHistory?: true; replaceMcpEntryNamed?: string } = {}
@@ -6914,6 +6915,48 @@ export const createKoedServerManager = ({
           }
         });
 
+  // Keep profile paths, hook commands and CLI arguments out of the renderer.
+  const runGrokBuild = (
+    operation: "enable" | "disable" | "check" | "setup" | "repair" | "remove",
+    args?: Record<string, unknown>
+  ) => {
+    if (operation === "check") return runJson(["check", "grok-build"], 90_000);
+    const installation = args?.installation;
+    if (
+      args?.operatorConsented !== true ||
+      (installation !== "cli" &&
+        installation !== "desktop" &&
+        installation !== "both")
+    )
+      throw new Error("Choose a Grok Build installation and confirm access.");
+    if (
+      createSupervisorInvocation &&
+      (operation === "setup" || operation === "repair")
+    )
+      return runPrivateAiClientAction(
+        `${operation}-grok-build-${installation}`,
+        args.deferHistory === true ? { deferHistory: true } : {}
+      );
+    const flags =
+      installation === "both" ? ["--cli", "--desktop"] : ["--" + installation];
+    if (operation === "enable" || operation === "disable")
+      return runJson(
+        [
+          "setup",
+          "grok-build",
+          ...flags,
+          operation === "enable" ? "--import-history" : "--without-history"
+        ],
+        120_000
+      );
+    return runJson(
+      [operation, "grok-build", ...flags],
+      120_000,
+      undefined,
+      args.deferHistory === true
+    );
+  };
+
   const runAntigravityPreference = async (
     action: AntigravityPreferenceAction
   ) => {
@@ -7890,7 +7933,10 @@ export const createKoedServerManager = ({
           throw new Error(
             "The running service could not verify these History settings. Restart local services and try again."
           );
-        confirmPendingHistory(resolveKoedHome(environment));
+        confirmPendingHistory(
+          resolveKoedHome(environment),
+          snapshot.lookbackDays !== "none"
+        );
       }
     },
     hardwareAcceleration: {
@@ -8080,6 +8126,12 @@ export const createKoedServerManager = ({
           args?.deferHistory === true
         ),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
+      enable_grok_build_history: (args) => runGrokBuild("enable", args),
+      disable_grok_build_history: (args) => runGrokBuild("disable", args),
+      check_grok_build: () => runGrokBuild("check"),
+      setup_grok_build: (args) => runGrokBuild("setup", args),
+      repair_grok_build: (args) => runGrokBuild("repair", args),
+      remove_grok_build: (args) => runGrokBuild("remove", args),
       setup_antigravity: (args) =>
         runMutatingAiClient(
           "Antigravity",

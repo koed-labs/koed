@@ -7,6 +7,7 @@ import {
   snapshotFor
 } from "../views/preferences/local-ai-client-settings-helpers.js";
 import {
+  grokIntegrationStatus,
   antigravityInstalledVersion,
   antigravityIntegrationStatus,
   clients,
@@ -51,13 +52,15 @@ export const clientIntegrationStatus = (
   id: ClientId,
   status: KoedServerStatus | null
 ) =>
-  id === "codex"
-    ? status?.codex
-    : id === "claude"
-      ? status?.claudeCode
-      : id === "antigravity"
-        ? antigravityIntegrationStatus(status)
-        : status?.[id];
+  id === "grok-build"
+    ? grokIntegrationStatus(status)
+    : id === "codex"
+      ? status?.codex
+      : id === "claude"
+        ? status?.claudeCode
+        : id === "antigravity"
+          ? antigravityIntegrationStatus(status)
+          : status?.[id];
 
 export function antigravityProfileReady(status: KoedServerStatus | null) {
   return (
@@ -97,7 +100,8 @@ export function aiClientHealth(
     hook?.state === "needs_attention" &&
     Array.isArray(hook.details?.missingEvents);
   const missingConsent = configured && details?.captureConnected === false;
-  const capture = captureCapability(id, status);
+  const capture =
+    id === "grok-build" ? undefined : captureCapability(id, status);
   const captureFault =
     configured &&
     capture?.support !== "unsupported" &&
@@ -188,10 +192,14 @@ export function aiClientHealth(
     state = installed ? "not_connected" : "not_installed";
   }
   const version =
-    id === "antigravity"
-      ? antigravityInstalledVersion(status)
-      : (readiness?.version ??
-        (typeof details?.version === "string" ? details.version : null));
+    id === "grok-build"
+      ? typeof details?.version === "string"
+        ? details.version
+        : null
+      : id === "antigravity"
+        ? antigravityInstalledVersion(status)
+        : (readiness?.version ??
+          (typeof details?.version === "string" ? details.version : null));
   return {
     state,
     installed,

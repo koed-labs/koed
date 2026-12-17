@@ -40,6 +40,30 @@ describe("Antigravity transcript item ingestion", () => {
   });
 });
 
+it("accepts Grok Build CLI usage without admitting transcript uploads", () => {
+  const usage = {
+    workflowType: "mcp_memory_answer",
+    connectorClient: "grok-build",
+    sourceRuntime: "grok-build-cli",
+    sourceKind: "grok-build-cli",
+    sourceAdapterVersion: "grok-build-cli-transcript-v1",
+    usageSource: "connector_native",
+    totalTokens: 15
+  };
+  expect(tokenUsageSchema.parse(usage)).toMatchObject(usage);
+  expect(
+    createConversationItemsSchema.safeParse({
+      items: [
+        {
+          ...piItem,
+          sourceKind: usage.sourceKind,
+          sourceAdapterVersion: usage.sourceAdapterVersion
+        }
+      ]
+    }).success
+  ).toBe(false);
+});
+
 describe("Antigravity Memory workflow token usage", () => {
   it("accepts provider-reported LCM call usage with its native identity", () => {
     const usage = {

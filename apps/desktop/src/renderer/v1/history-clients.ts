@@ -1,7 +1,7 @@
 import type { HistorySnapshot } from "@koed-labs/server";
 import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
 import type { ComponentStatus, KoedServerStatus } from "../../types.js";
-import { historyCounts } from "./history-counts.js";
+import { historyCounts, type HistoryProgress } from "./history-counts.js";
 import { clients, type ClientId } from "./onboarding/model.js";
 import { clientIntegrationStatus } from "./client-health.js";
 
@@ -10,7 +10,8 @@ export type Client = {
   logo: ClientId;
   name: string;
   connected: boolean;
-  progress?: Progress;
+  progress?: HistoryProgress;
+  importStopped?: boolean;
 };
 export function historyClients(
   status: KoedServerStatus | null,
@@ -26,7 +27,7 @@ export function historyClients(
         : status?.historicalIngestion;
   const items: Client[] = [];
   function add(
-    id: ClientId | "antigravity-app",
+    id: Exclude<ClientId, "grok-build"> | "antigravity-app",
     logo: ClientId,
     name: string,
     integration: (ComponentStatus & { configured: boolean }) | undefined
@@ -45,6 +46,29 @@ export function historyClients(
       items.push({ id, logo, name, connected, progress });
   }
   for (const { id, label } of clients) {
+    if (id === "grok-build") {
+      const connected =
+        status?.grokBuild?.installations.filter(
+          (e) => e.connected && e.configured
+        ) ?? [];
+      const progress = grokProgress(
+        history?.["grok-build-cli"],
+        history?.["grok-build-desktop"],
+        connected.filter((e) => e.historyEnabled).length
+      );
+      if (connected.length || progress)
+        items.push({
+          id,
+          logo: id,
+          name: label,
+          connected: connected.length > 0,
+          importStopped:
+            !progress &&
+            connected.every((e) => !e.historyEnabled && !e.historyPending),
+          progress
+        });
+      continue;
+    }
     if (id === "antigravity") {
       add(id, id, "Antigravity CLI", status?.antigravity);
       add("antigravity-app", id, "Antigravity App", status?.antigravityApp);
@@ -53,6 +77,90 @@ export function historyClients(
     }
   }
   return items;
+}
+
+// Preserve source-specific selections on disk. Only the Desktop presentation
+// combines them, and only after both totals are known.
+function grokProgress(
+  cli: Progress | undefined,
+  desktop: Progress | undefined,
+  expected: number
+): HistoryProgress | undefined {
+  if (!cli && !desktop) return;
+  if (!cli || !desktop) {
+    const only = (cli ?? desktop)!;
+    if (expected < 2 || only.lifecycle === "failed") return only;
+    return {
+      ...only,
+      lifecycle: "running",
+      phase: "discovering",
+      selected: null,
+      window: undefined,
+      activity: undefined,
+      outcomes: undefined
+    };
+  }
+  const sources = [cli, desktop];
+  const priority = (p: Progress) => {
+    if (p.lifecycle === "failed") return 0;
+    if (p.waitReason === "lcm_summary_sign_in_required") return 1;
+    if (p.phase === "discovering") return 2;
+    return (
+      [
+        "running",
+        "waiting",
+        "idle",
+        "cancelled",
+        "unknown",
+        "completed"
+      ].indexOf(p.lifecycle) + 3
+    );
+  };
+  const lead = priority(cli) <= priority(desktop) ? cli : desktop;
+  const { progress, partial, skipped } = historyCounts(sources);
+  const skipReasons: Record<string, number> = {};
+  for (const p of sources)
+    for (const [reason, n] of Object.entries(p.outcomes?.skipReasons ?? {}))
+      skipReasons[reason] = (skipReasons[reason] ?? 0) + n;
+  return {
+    ...lead,
+    sources,
+    selected:
+      cli.selected === null || desktop.selected === null
+        ? null
+        : cli.selected + desktop.selected,
+    completed: cli.completed + desktop.completed,
+    skipped,
+    unresolved: (cli.unresolved ?? 0) + (desktop.unresolved ?? 0),
+    updatedAt:
+      [cli.updatedAt, desktop.updatedAt].filter(Boolean).sort().pop() ?? null,
+    window: undefined,
+    activity:
+      cli.activity && desktop.activity
+        ? {
+            recordsRead:
+              cli.activity.recordsRead + desktop.activity.recordsRead,
+            embedded: cli.activity.embedded + desktop.activity.embedded,
+            eligible: cli.activity.eligible + desktop.activity.eligible,
+            indexing: progress
+              ? {
+                  indexed: progress.searchable,
+                  pendingSummaries: progress.pending
+                }
+              : undefined
+          }
+        : undefined,
+    outcomes:
+      cli.outcomes && desktop.outcomes
+        ? {
+            fullyProcessed:
+              cli.outcomes.fullyProcessed + desktop.outcomes.fullyProcessed,
+            partiallyImported: partial,
+            skipped,
+            skipReasons
+          }
+        : undefined
+  };
 }
 
 const date = new Intl.DateTimeFormat(undefined, {
@@ -110,6 +218,8 @@ const descriptions: Record<string, string> = {
   source_discovery: historyCopy.finding,
   codex_historical_frontier_conflict:
     "Earlier records fall outside the saved capture boundary.",
+  grok_history_invalid_timestamp:
+    "A Grok Build timestamp was missing, unsupported or inconsistent with the Conversation.",
   historical_capture_policy_excluded:
     "Your capture rules excluded these conversations.",
   historical_ingestion_pass_failed: historyCopy.failed,
@@ -153,6 +263,12 @@ export function historyState(client: Client, runtime: Runtime): State {
       "idle",
       "New only",
       "Koed saves new conversations and skips earlier ones."
+    ];
+  if (client.importStopped)
+    return [
+      "quiet",
+      "Import off",
+      "Choose Import history in AI models to resume importing earlier conversations."
     ];
   if (!s || s.lifecycle === "unknown")
     return [

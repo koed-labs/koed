@@ -1,3 +1,7 @@
+import {
+  buildGrokBuildHistory,
+  grokBuildHistoryGrant
+} from "@koed-labs/mcp-server/grok-build-journal";
 import type {
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
@@ -5,6 +9,8 @@ import type {
   MemorySourceRepository
 } from "@koed-labs/db";
 import {
+  grokBuildSourceAdapters,
+  findGrokBuildSourceAdapter,
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   findAntigravitySourceAdapter,
@@ -172,18 +178,25 @@ const requireImportPolicy = async (
   let mountedFolders: readonly string[] = [];
   let sessionId: string | undefined;
   const antigravity = findAntigravitySourceAdapter(source.sourceKind);
-  if (antigravity) {
+  const grok = findGrokBuildSourceAdapter(source.sourceKind);
+  if (antigravity || grok) {
     const session = await repo.getCapturedSession({ userId }, source.sessionId);
     if (!session)
       throw Object.assign(new Error("Captured Session is unavailable"), {
         statusCode: 404
       });
-    mountedFolders = requireAntigravityWorkspaceIdentity(
-      antigravity,
-      source.sourceSessionId,
-      source.sourceFingerprint,
-      session
-    );
+    if (
+      grok &&
+      (!session.cwd || session.sourceFingerprint !== source.sourceFingerprint)
+    )
+      throw journalRangeInvalid("Grok Build Folder is unavailable");
+    if (antigravity)
+      mountedFolders = requireAntigravityWorkspaceIdentity(
+        antigravity,
+        source.sourceSessionId,
+        source.sourceFingerprint,
+        session
+      );
     sessionId = source.sessionId;
     primary.projectId = session.cwd ?? undefined;
   }
@@ -192,20 +205,21 @@ const requireImportPolicy = async (
     ...mountedFolders.map((projectId) => ({ ...primary, projectId }))
   ];
   for (const scope of scopes) {
-    const policy = antigravity
-      ? await repo.getEffectiveCapturePolicy(
-          { userId },
-          {
-            ...scope,
-            sessionId,
-            requireUniformProjectCapture: true
-          }
-        )
-      : await context.capture.resolveCapturePolicyForRequest(
-          repo,
-          { userId },
-          scope
-        );
+    const policy =
+      antigravity || grok
+        ? await repo.getEffectiveCapturePolicy(
+            { userId },
+            {
+              ...scope,
+              sessionId,
+              requireUniformProjectCapture: true
+            }
+          )
+        : await context.capture.resolveCapturePolicyForRequest(
+            repo,
+            { userId },
+            scope
+          );
     if (
       policy.visibility !== "personal" ||
       policy.captureState !== "enabled" ||
@@ -355,7 +369,38 @@ const antigravityJournalRangeAdapter = (
     error.message.startsWith("antigravity_transcript_")
 });
 
+function requireGrokHistory(home: string, kind: string, id?: string) {
+  const source = findGrokBuildSourceAdapter(kind);
+  if (!source) return;
+  const installation =
+    source === grokBuildSourceAdapters.cli ? "cli" : "desktop";
+  if (!id || !grokBuildHistoryGrant(home, installation, id))
+    throw journalRangeError(
+      409,
+      "grok_history_consent_changed",
+      "Grok Build history permission is unavailable"
+    );
+}
+
+const grokRange = (installation: "cli" | "desktop"): JournalRangeAdapter => ({
+  severalRecords: true,
+  checkRequest: refuseCodexContext,
+  build({ bytes, absoluteStartOffset, source }) {
+    if (
+      absoluteStartOffset !== 0 ||
+      bytes.length !== source.registrationFrontierOffset
+    )
+      throw journalRangeInvalid(
+        "Grok Build requires the entire verified snapshot"
+      );
+    return buildGrokBuildHistory(installation, bytes, source);
+  },
+  rejectsRecord: (error) => error.message === "grok_history_invalid"
+});
+
 const journalRangeAdapters: Record<string, JournalRangeAdapter> = {
+  [grokBuildSourceAdapters.cli.sourceAdapterVersion]: grokRange("cli"),
+  [grokBuildSourceAdapters.desktop.sourceAdapterVersion]: grokRange("desktop"),
   [antigravityCliSourceAdapter.sourceAdapterVersion]:
     antigravityJournalRangeAdapter(antigravityCliSourceAdapter),
   [antigravityAppSourceAdapter.sourceAdapterVersion]:
@@ -717,8 +762,13 @@ const registerCreateSourceRoute = (
     async (request) => {
       requireLocalImportSurface(context);
       const user = await context.auth.authenticate(request);
-      const { antigravityHistoryConsentId, ...input } =
+      const { grokHistoryId, antigravityHistoryConsentId, ...input } =
         createHistoricalImportSourceSchema.parse(request.body);
+      requireGrokHistory(
+        context.config.koedHome,
+        input.aiClient,
+        grokHistoryId
+      );
       requireAntigravityHistoricalImportConsent(
         context.config.koedHome,
         input.aiClient,
@@ -909,28 +959,39 @@ const ingestHistoricalBatch = async (
 ) => {
   const repo = context.requireRepository();
   const source = await requireSource(repo, userId, sourceId);
-  const checkConsent = () =>
+  const checkConsent = () => {
+    requireGrokHistory(
+      context.config.koedHome,
+      source.sourceKind,
+      request.grokHistoryId
+    );
     requireAntigravityHistoricalImportConsent(
       context.config.koedHome,
       source.sourceKind,
       request.antigravityHistoryConsentId
     );
+  };
   checkConsent();
+  if (findGrokBuildSourceAdapter(source.sourceKind) && !("kind" in request))
+    throw journalRangeInvalid("Grok Build requires a verified journal range");
   if (findAntigravitySourceAdapter(source.sourceKind) && !("kind" in request))
     throw journalRangeInvalid(
       "Antigravity Historical Import requires a verified journal range"
     );
-  const { antigravityHistoryConsentId: _historyConsent, ...input } =
-    "kind" in request
-      ? await journalRangeBatch(
-          context,
-          journalStorage,
-          repo,
-          userId,
-          source,
-          request
-        )
-      : request;
+  const {
+    grokHistoryId: _grok,
+    antigravityHistoryConsentId: _historyConsent,
+    ...input
+  } = "kind" in request
+    ? await journalRangeBatch(
+        context,
+        journalStorage,
+        repo,
+        userId,
+        source,
+        request
+      )
+    : request;
   checkConsent();
   return repo.ingestHistoricalImportBatch(
     { userId },

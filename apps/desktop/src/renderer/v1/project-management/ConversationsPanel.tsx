@@ -23,7 +23,7 @@ import {
   Plus,
   Trash2
 } from "lucide-react";
-import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { ClientMarkId } from "../../views/personal/AiClientLogo.js";
 import { personalFolderScopeId } from "@koed-labs/shared/personal-desktop";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
@@ -54,7 +54,7 @@ import type { SuggestionRow } from "./use-folder-suggestions.js";
 
 export type ConversationFacts = ReadonlyMap<
   string,
-  { client?: SupportedMemoryModelDriverId; latestAt?: string }
+  { client?: ClientMarkId; latestAt?: string }
 >;
 
 const inProject = (draft: ProjectSettingsDraft, c: SettingsConversation) =>
@@ -270,7 +270,7 @@ export function suggestionGroups(
   return [...groups.values()].sort((a, b) => b.rows.length - a.rows.length);
 }
 
-function ClientMark({ client }: { client?: SupportedMemoryModelDriverId }) {
+function ClientMark({ client }: { client?: ClientMarkId }) {
   return (
     <span className={`v1-nav-client-mark ${client ?? ""}`} aria-hidden="true">
       {client ? <AiClientLogo id={client} /> : <MessageCircle />}
@@ -306,7 +306,7 @@ export function Row({
   className?: string | undefined;
   /** Keep room for a menu so actions line up with rows that have one. */
   menuSlot?: boolean;
-  client?: SupportedMemoryModelDriverId | undefined;
+  client?: ClientMarkId | undefined;
   latestAt?: string | undefined;
   now?: number;
   detail: string;

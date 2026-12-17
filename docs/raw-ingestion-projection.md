@@ -115,6 +115,227 @@ lower-level MCP or patch lifecycle telemetry, are eligible for semantic policy.
 Turn creation and Projection resolve the recorded AI Client through the same
 mapping. App and CLI records keep their distinct Antigravity source runtimes.
 
+## Grok Build observations
+
+These are native tests on Apple silicon with macOS 26.6.2. They used a local
+test tool and disposable Folders. They do not establish Koed support.
+
+| Observation                    | Unified CLI 2.0.21                                         | Desktop 3.34.23                                                                              |
+| ------------------------------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Registration tested            | User hooks and MCP in an isolated `GROK_HOME`              | User and Project hooks and MCP in `.cursor`                                                  |
+| Transcript root                | `$GROK_HOME/agent-host/projects`                           | `~/.cursor/projects`                                                                         |
+| Request                        | `UserPromptSubmit` with `sessionId` and `promptId`         | `beforeSubmitPrompt` with `conversation_id` and `generation_id`                              |
+| Completed turn                 | Matching `Stop` with `reason=end_turn`. Ignore `shutdown`. | Matching `stop` with `status=completed` and a successful `turn_ended` record                 |
+| Two servers with the same tool | `PreToolUse` qualified the tool with the server name.      | Only `beforeMCPExecution` named the server. The earlier `preToolUse` could change arguments. |
+
+Desktop 3.34.23 sends `transcript_path: null` on the first prompt. Koed
+treats this like an omitted path. It rejects the request if the expected
+transcript already contains data. The matching `stop` must supply the
+verified path.
+
+In Grok Build 3.35.4, the editor chat and the separate Agents Window
+produced different results for the same local Folder. The editor wrote
+a transcript. The Agents Window reported `cursor_version: "headless"`
+and `transcript_path: null` at both submission and completion. The
+[hook reference](https://docs.grok.com/build/agents-window/hooks) permits
+a null path. Koed closes the request without Capture when `stop` lacks a
+verified transcript. It never uses the hook prompt as a substitute.
+
+With default compatibility settings the CLI also ran the User's Claude
+hooks. The TypeScript Capture Hook ignores recognizable Grok events on the
+Claude and Codex paths before it records a Folder, signals a watcher or
+changes a Recall request. Leave the User's Claude configuration in place.
+
+Koed can match a captured Session by User and external ID alone. The
+Grok Build adapter qualifies the native Conversation UUID with the source
+kind and a digest of the device instance ID and canonical profile path.
+Capture and Recall use the same key. Repair changes neither the key nor the
+native UUID. The key contains no local path.
+
+In a CLI test with `--add-dir`, both `cwd` and `workspaceRoot` pointed to
+the primary Folder. The transcript path was the same as for a single Folder.
+Only `$GROK_HOME/agent-host/sessions/<id>/meta.json` listed both Folders.
+The [event decoder](../packages/mcp-server/src/grok-build-events.ts) checks
+the session ID and `workspacePaths` on submission and completion. It accepts
+only one matching Folder. Desktop supplies `workspace_roots` directly.
+A change to the Folder, profile, installation, consent revision or turn ID
+invalidates the pair. Interrupting a CLI request produced only shutdown
+events, which cannot complete a turn.
+
+The [Capture Hook](../packages/mcp-server/src/capture-hook.ts) routes the
+two explicit Grok Build sources before it checks for other clients. It
+records Folder and Git evidence at submission. A private file under
+`KOED_HOME/state/grok-build` holds at most 128 pending turns per installation.
+It contains identifiers, paths, timestamps, offsets and hashes. Prompt text,
+replies, credentials and tool arguments stay out of the file. An unfinished
+request expires after one day. A completed pair expires after seven days.
+A new grant cannot recover events from an earlier grant.
+
+With the same MCP server name in three configurations, the CLI chose its
+own entry first, then Claude's, then Cursor's. Reversing installation order
+gave the same result. The [registration checks](../packages/koed-server/src/grok-build-registration.ts)
+compare `grok inspect --json` with `grok mcp list --json`. The first command
+reports the source file. The second reports the arguments, environment and
+enabled state. An inherited entry cannot verify a CLI installation.
+
+In a disposable profile, `grok mcp add` removed a comment from the TOML file.
+The registration code prepares a separate block for Koed. Removal requires
+an exact match. Desktop uses the User's `.cursor/hooks.json` and
+`.cursor/mcp.json`. The [internal setup operation](../packages/koed-server/src/grok-build-integration.ts)
+checks all selected files before writing any of them. It inspects the effective CLI registration and the Desktop files.
+Grok Build Desktop can still require approval. If verification fails, it
+restores files that still match its edits and leaves concurrent edits alone.
+The [Grok Build integration](grok-build-integration.md) uses this operation for the CLI and Desktop editor.
+For Connect and Repair, the packaged app sends the selected installation
+to the [private Desktop supervisor](../packages/koed-server/src/desktop-status-rpc.ts).
+The supervisor verifies the Desktop runtime before Koed registers its commands.
+
+Grok Build Desktop 3.35.4 omitted empty Git configuration values from
+the hook environment. Git then rejected even a local checkout lookup.
+The Desktop Capture Hook restores the empty reset before a replacement
+credential helper for the same scope. This affects only the hook process.
+It leaves existing values and Git configuration files unchanged.
+
+The [connection record](../packages/shared/src/ai-client-connections.ts)
+stores separate CLI and Desktop grants under `grok-build`. Koed saves only its
+own registration for each profile and checks the hook and MCP entries
+against that record and the current grant before handling an event. A grant matches
+the selected profile, command, arguments, environment and hook. Both grants
+can change in a single write after verification. During onboarding, Koed
+verifies them independently so a conflict in one profile leaves the other
+available. Disconnect advances the
+product revision before removal. Setup and Repair remember the revision
+before preparing the runtime. They check it before editing files and again
+when granting access. The other installation keeps its original live boundary. Remote Capture
+remains unavailable.
+
+The first request can lack a transcript path. The CLI sometimes creates
+an empty file first and replaces it on write. Require zero bytes when
+the path is absent. A resumed CLI turn replaced the file again.
+The request pointed to the previous end of the file. When the file identity
+changes, verify any signed prefix before reading the new turn. If Capture
+was paused from the start, there may be no signed prefix. The local API
+can authorize a first live range at the exact request offset. The watcher
+checks the file from Stop and matches both the prompt and final reply
+without reading earlier bytes. A later completion cannot authorize an
+unobserved range.
+
+When several CLI turns finish before the watcher reads them, each new
+request must start at the previous Stop’s exact file identity and offset.
+The watcher follows these linked signals to the latest Stop. Linux can
+reuse a file identity after a replacement, so matching an earlier Stop
+alone cannot verify the current file. The watcher checks the latest file
+identity and size while reading only the authorized range for each turn.
+It checks each turn’s own Capture Policy, byte range, prompt and final reply
+before upload. If a replacement is in progress, the watcher waits for its
+Stop. It rejects an unverified replacement and reports a Capture warning.
+An interrupted upload can also verify its previously recorded range digest.
+
+An interruption can leave a new journal generation empty. For a CLI
+replacement, Koed follows the signed closures back to the last retained
+range or a signed history snapshot. An empty history component supplies
+no proof. If Koed has no signed prefix, it uses the authorized request
+offset and leaves earlier bytes unread.
+
+If a Capture Pause excludes a retry after append, Koed matches the turn’s
+offsets and digest to the last signed segment. It advances the live
+consumer cursor without reading or projecting the excluded content.
+The next eligible turn can start at that exact offset. A gap in the
+transcript still starts a new generation.
+
+Desktop shares its storage with Cursor. The pathname alone
+cannot establish who wrote older records or which Folder they belong to.
+
+In two concurrent Desktop Conversations, both hooks shared a tool call ID.
+The MCP progress token differed from that ID and repeated across servers.
+Desktop ignored an argument change from `beforeMCPExecution`. Never put a
+Conversation ID in a call based only on a tool name. A skipped call still
+reached the execution hook, so that hook alone cannot prove approval.
+
+Desktop loaded a temporary User registration without a restart and kept it
+after a window reload. A random value added to a test tool at `preToolUse`
+reached both `beforeMCPExecution` and the local MCP server after approval.
+The `command` field contained the server name, so it cannot verify which
+executable ran. A second test required a placeholder in the intended tool's
+schema. Two concurrent calls reached different servers. Only the one with
+the placeholder changed. See [Personal Project Recall](personal-project-recall.md#grok-build-call-binding).
+
+The [Grok Build reader](../packages/mcp-server/src/grok-build-transcript.ts)
+keeps `grok-build-cli` and `grok-build-desktop` separate. It accepts one
+complete turn of up to 4 MiB and 4,096 records. It checks file identity,
+the request digest and, for CLI, the final reply digest. The journal keeps the verified bytes.
+Only the User text and final assistant reply enter Projection. A malformed record, another User
+message or a missing completion marker invalidates the whole range. The
+[adapter](../packages/mcp-server/src/grok-build-items.ts) gives each message
+a stable ID based on the native turn and role. The final reply seals the turn.
+
+The database accepts only local artifacts for these sources.
+Each source has explicit rules for the two messages. Both appear expanded
+and contribute to Memory Events, embeddings and LCM. Replaying the same
+turn creates no extra Memory Events. The local artifact cannot enter
+Personal Device Sync or execution transfer. The shared adapter registry
+still excludes Grok Build from Team publication. The [local watcher](service-sequence-overview.md#grok-build-capture)
+handles verified live turns.
+
+#### Grok Build Historical Import
+
+New connections use the saved history range by default. During onboarding,
+Koed defers import until the User confirms a range for the running service.
+Choosing **New conversations only** records the preference without granting
+history access. When the runtime starts with a history range, it grants
+access only for installations waiting for that range. Each installation has
+a separate history ID. **Stop import** clears the ID or waiting preference
+and hides progress from that selection. Repair preserves a previous opt-out.
+Older connections without an ID or recorded preference stay off until the
+User chooses **Import history**.
+
+An active history ID lets the [history provider](../packages/mcp-server/src/grok-build-historical-import.ts)
+select complete local Conversations last active before Connect. CLI metadata must
+identify one local Folder and a native host session. On macOS, the Desktop
+reader matches each Conversation ID to the local Folder in Cursor’s
+`composerHeaders` table. It reads the header fields from the SQLite database
+in read-only mode. Compatible Cursor history counts as Grok Build Desktop.
+Koed never reconstructs a Folder from a directory name.
+
+The coordinator records the file identity, size and change time in a digest.
+The local API verifies the grant, Capture Policy, recorded Folder and file
+again before saving the transcript. Each transcript must fit in one 4 MiB
+segment with at most 500 complete turns. The parser requires the same
+message structure as live Capture. It converts each recorded time to UTC
+using the turn’s own offset, including fractional hours. It checks the
+order and session bounds at the transcript’s one-minute precision.
+It rejects the entire snapshot on a malformed or incomplete turn.
+A missing, unsupported or inconsistent timestamp gives the skip reason
+`grok_history_invalid_timestamp`. Koed leaves historical Git
+identity unresolved when the native record supplies only a Folder.
+
+An explicit `disabled` or `ask` rule for one Conversation skips that
+selection. If Koed already registered the source, it records the skip
+before moving on. A Capture Pause, non-personal visibility or a restriction
+from the check across all Projects keeps the import waiting. The effective
+Capture State alone cannot distinguish these cases.
+
+The primary component starts at the end of the snapshot. The local
+`history` component stores the signed bytes under the same source generation.
+Only a full journal range can advance the historical cursor. Stable message
+IDs use the turn’s starting byte and role. A later live append uses the
+same Conversation and an independent cursor. Withdrawal stops import and
+preserves the original live boundary and saved Memory.
+
+For [Git Anchor inference](adr/0070-inferred-git-anchors-for-unresolved-history.md),
+Koed checks the local `history` component for both installations. The
+adapter version, external Conversation ID and recorded directory must
+reproduce the journal fingerprint. The first imported user message must
+start at byte and line zero and fall within the committed historical range.
+The prompt timestamp has minute precision. Koed uses the earlier of that
+time and the native creation time when it checks the age of the checkout.
+Desktop can then match an existing Project Git Anchor without inferring
+an exact Folder or changing the original source facts.
+
+The [synthetic examples](../packages/mcp-server/tests/grok-build-fixtures.ts)
+include hypothetical failures for rejection tests. They contain no account
+data or copied transcripts.
+
 ## Pi Session Adapter
 
 Pi persistent sessions use `sourceKind=pi`, `sourceRuntime=pi`,
@@ -1319,25 +1540,19 @@ page or automatically repair historical Sessions.
 ### Historical repository provenance
 
 Historical producers pass recorded source context through the same Session
-registration boundary as live capture. A fresh import prefers a reliable
-source-time Git anchor, then current Git discovery in the recorded absolute
-working folder, then a local folder Project. Missing
-or conflicting context produces an unresolved observation. Codex uses native
-Session metadata. Claude Code reads the main transcript's recorded cwd, including
-for auxiliary components. Pi uses the verified Session header's cwd.
+registration boundary as live Capture. Follow [source-time attribution](source-time-attribution.md).
+Koed preserves original observations and reliable native Git metadata.
+A recorded working directory alone leaves the original Git Anchor and
+exact Folder unresolved. Koed never substitutes the importer’s directory.
 
-Historical assignment never substitutes the importing process's cwd. A recorded
-Git anchor remains authoritative when the folder disappears or changes repositories.
-Without a recorded anchor, discovery uses the same current repository selection
-as live capture, including subdirectory resolution and explicit anchor choices.
-The current branch is not recorded as a historical branch. Git selection conflicts
-remain unresolved. Missing folders and folders without usable Git metadata retain
-the recorded path fallback. Folder groups use normalized recorded paths and the
-local profile's Project salt. They claim no current checkout incarnation and
-remain separate from live checkout identities at the same path.
+Desktop can later [infer an effective Git Anchor](adr/0070-inferred-git-anchors-for-unresolved-history.md)
+for eligible imports. This requires evidence about the original Conversation,
+the local checkout and a matching Project rule. It preserves the original
+assignment. See [Grok Build Historical Import](#grok-build-historical-import)
+for the checks on CLI and Desktop history.
 
-Only initial Session creation records this automatic assignment. Re-import and
-Projection reuse existing assignments and User overrides. Migration 0046's
+Koed records the original assignment when it creates the Session. Re-import
+and Projection reuse existing assignments and User overrides. Migration 0046's
 `historical_unresolved` state remains authoritative through continued capture,
 invalidation recovery, and re-import. Resetting a User override restores the
 recorded automatic assignment or the migration's unresolved state.

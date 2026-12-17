@@ -142,7 +142,13 @@ describe("Claude AI Client runner boundary", () => {
   });
 
   it("registers discovery-capable drivers for every supported AI Client", () => {
-    const supported = ["codex", "claude", "pi", "antigravity"] as const;
+    const supported = [
+      "codex",
+      "claude",
+      "pi",
+      "antigravity",
+      "grok-build"
+    ] as const;
     expect([...aiClientDriverRegistry.keys()]).toEqual(supported);
     for (const driverId of supported) {
       const driver = aiClientDriverFor(driverId);

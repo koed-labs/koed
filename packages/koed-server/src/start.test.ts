@@ -414,6 +414,7 @@ const closeServer = (server: Server): Promise<void> =>
   new Promise((resolveClose) => server.close(() => resolveClose()));
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const path of temps.splice(0)) {
     rmSync(path, { recursive: true, force: true });
@@ -1387,6 +1388,9 @@ describe("start supervisor", () => {
   ])(
     "starts bundled-local native Postgres and Embedding Service without Docker (resource profile $profile)",
     async ({ threadOverride, profile, saved, threads, nice, poll }) => {
+      // The fixture controls the saved and file ranges. The workspace .env
+      // loaded by pnpm verify can also set an empty process override.
+      vi.stubEnv("MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS", undefined);
       const root = tempDir();
       const resources = createNativeResources(root);
       if (saved) {

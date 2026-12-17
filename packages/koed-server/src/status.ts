@@ -1,3 +1,5 @@
+import { manageGrokBuild } from "./grok-build-product.js";
+import { supportsGrokBuild } from "./grok-build-platform.js";
 import type { KoedAppRuntime } from "./app-runtime.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -2037,8 +2039,32 @@ const historicalIngestionClients = [
   "claude",
   "pi",
   "antigravity",
-  "antigravity-app"
+  "antigravity-app",
+  "grok-build-cli",
+  "grok-build-desktop"
 ] as const;
+
+const matchesHistoryGrant = (
+  home: string,
+  client: (typeof historicalIngestionClients)[number],
+  state: unknown
+) => {
+  if (client === "antigravity" || client === "antigravity-app")
+    return matchesAntigravityHistoryGrant(home, client, state);
+  if (client !== "grok-build-cli" && client !== "grok-build-desktop")
+    return true;
+  const id =
+    readAiClientConnections(home)?.clients["grok-build"]?.[
+      client === "grok-build-cli" ? "cli" : "desktop"
+    ]?.historyId;
+  return Boolean(
+    id &&
+    state &&
+    typeof state === "object" &&
+    "selectionScope" in state &&
+    state.selectionScope === id
+  );
+};
 
 const matchesAntigravityHistoryGrant = (
   koedHome: string,
@@ -2078,11 +2104,7 @@ export const inspectHistoricalIngestion = (
       } catch {
         value = undefined;
       }
-      if (
-        (client === "antigravity" || client === "antigravity-app") &&
-        !matchesAntigravityHistoryGrant(paths.koedHome, client, value)
-      )
-        return [];
+      if (!matchesHistoryGrant(paths.koedHome, client, value)) return [];
       return [[client, summarizeHistoricalIngestionState(value, now)]];
     })
   ) as KoedServerStatus["historicalIngestion"];
@@ -2131,11 +2153,7 @@ async function lookupHistoricalActivity(
             )
           )
         ) as { selectionFrozen?: unknown; selections?: unknown };
-        if (
-          (client === "antigravity" || client === "antigravity-app") &&
-          !matchesAntigravityHistoryGrant(input.koedHome, client, state)
-        )
-          continue;
+        if (!matchesHistoryGrant(input.koedHome, client, state)) continue;
         if (state.selectionFrozen === true && Array.isArray(state.selections))
           selected.set(
             client,
@@ -2292,6 +2310,7 @@ export const inspectAiClientReadiness = (input: {
   claudeCode: KoedServerStatus["claudeCode"];
   pi: KoedServerStatus["pi"];
   antigravity?: KoedServerStatus["antigravity"];
+  grokBuildCli?: KoedServerComponentStatus;
   captureHook?: KoedServerComponentStatus;
   codexTranscriptWatcher: KoedServerComponentStatus;
   claudeTranscriptWatcher: KoedServerComponentStatus;
@@ -2329,6 +2348,16 @@ export const inspectAiClientReadiness = (input: {
       profile: input.pi,
       capture: input.piTranscriptWatcher ?? input.pi
     },
+    ...(input.grokBuildCli
+      ? [
+          {
+            driverId: "grok-build" as const,
+            displayName: "Grok Build",
+            profile: input.grokBuildCli,
+            capture: input.grokBuildCli
+          }
+        ]
+      : []),
     ...(input.antigravity
       ? [
           {
@@ -2446,8 +2475,12 @@ export const inspectAiClientReadiness = (input: {
       );
       const instanceId =
         snapshot?.instanceId ?? input.instanceId ?? `${driverId}.default`;
-      // The verified Antigravity integration itself is its local registration.
-      if (profileConfigured && driverId !== "antigravity") {
+      // These CLI integrations supply their own verified registrations.
+      if (
+        profileConfigured &&
+        driverId !== "antigravity" &&
+        driverId !== "grok-build"
+      ) {
         applyLocalRegistrationReadiness(
           synthesisDescriptor,
           { driverId, instanceId, displayName },
@@ -2467,7 +2500,9 @@ export const inspectAiClientReadiness = (input: {
       ] as const;
       const managedDescriptors = managedCapabilityIds.map((id) => {
         const descriptor =
-          driverId === "pi" || driverId === "antigravity"
+          driverId === "pi" ||
+          driverId === "antigravity" ||
+          driverId === "grok-build"
             ? unknownCapabilityDescriptor(
                 id,
                 "unsupported",
@@ -2482,6 +2517,7 @@ export const inspectAiClientReadiness = (input: {
         return staleDescriptor(
           driverId !== "pi" &&
             driverId !== "antigravity" &&
+            driverId !== "grok-build" &&
             profileAuthentication !== "authenticated" &&
             snapshot?.stale !== true
             ? { ...descriptor, readiness: profileAuthentication }
@@ -3373,6 +3409,14 @@ export const collectKoedServerStatus = async (
       }),
     { state: "needs_attention", configured: false, detected: false }
   );
+  const grokBuild = supportsGrokBuild("cli")
+    ? await manageGrokBuild(
+        "check",
+        [],
+        runtimeEnvironment,
+        deps.desktopRuntimeCapability ?? undefined
+      ).catch(() => undefined)
+    : undefined;
   const antigravity = await inspectSafely<
     NonNullable<KoedServerStatus["antigravity"]>
   >(
@@ -3689,7 +3733,17 @@ export const collectKoedServerStatus = async (
     localAiClientRegistryError =
       error instanceof Error ? error.message : String(error);
   }
+  const grokCli = grokBuild?.installations.find(
+    (entry) => entry.installation === "cli"
+  );
   const readinessInput = {
+    ...(grokCli?.configured
+      ? {
+          grokBuildCli: healthy("Grok Build CLI is connected.", {
+            version: grokCli.version
+          })
+        }
+      : {}),
     localAiClientInstances,
     localAiClientRegistryError,
     codex: codexStatus,
@@ -3769,6 +3823,7 @@ export const collectKoedServerStatus = async (
     pi: piStatus,
     antigravity: antigravityStatus,
     antigravityApp: antigravityAppStatus,
+    ...(grokBuild ? { grokBuild } : {}),
     aiClients,
     aiClientInstances,
     aiClientFlowReadiness,

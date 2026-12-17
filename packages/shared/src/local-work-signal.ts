@@ -12,6 +12,8 @@ import path from "node:path";
 
 export type KoedLocalWorkSignal =
   | "lcm-summary"
+  | "grok-build-cli-transcript"
+  | "grok-build-desktop-transcript"
   | "antigravity-transcript"
   | "antigravity-app-transcript";
 

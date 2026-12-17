@@ -5,6 +5,8 @@ export const conversationSourceRuntime = (
   sourceKind: string,
   metadata?: Record<string, unknown> | null
 ): SourceRuntime => {
+  if (sourceKind === "grok-build-cli" || sourceKind === "grok-build-desktop")
+    return sourceKind;
   const antigravity = findAntigravitySourceAdapter(sourceKind);
   if (antigravity) return antigravity.sourceRuntime;
   const explicit = metadata?.sourceRuntime;

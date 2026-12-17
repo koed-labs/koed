@@ -1,3 +1,4 @@
+import { resolveGrokBuildMemoryConnection } from "./grok-build-memory-runner.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -286,9 +287,23 @@ export const localAiClientInstancesFor = (
 ): LocalAiClientInstanceConfiguration[] => {
   const instances = loadLocalAiClientInstanceRegistry(env).instances.filter(
     (instance) =>
+      instance.driverId !== "grok-build" &&
+      instance.instanceId !== "grok-build.default" &&
       instance.driverId !== "antigravity" &&
       instance.instanceId !== "antigravity.default"
   );
+  try {
+    const { executablePath, profile } = resolveGrokBuildMemoryConnection(env);
+    instances.push({
+      instanceId: "grok-build.default",
+      driverId: "grok-build",
+      displayName: "Grok Build",
+      executablePath,
+      configHome: profile
+    });
+  } catch {
+    // Missing or damaged CLI registrations must not block other AI Clients.
+  }
   let registration;
   try {
     const { koedHome } = resolveKoedServerPaths(env);

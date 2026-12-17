@@ -1,11 +1,15 @@
 import fs from "node:fs";
+import { Readable } from "node:stream";
+import { cliEvents, desktopEvents } from "./grok-build-fixtures.js";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   captureHookEnvironment,
+  readRoutingMetadata,
   recallHookOutput,
+  restoreGrokDesktopGitConfig,
   signalCaptureHook
 } from "../src/capture-hook.js";
 import {
@@ -16,6 +20,39 @@ import {
 import { claudeWatcherSignalDirectory } from "../src/claude-transcript-watcher-signal.js";
 
 const temporaryDirectories: string[] = [];
+
+describe("Grok Build Desktop Git configuration", () => {
+  const key = "credential.https://example.invalid.helper";
+  it("restores only the dropped empty reset before a matching helper", () => {
+    const input = {
+      GIT_CONFIG_COUNT: "6",
+      GIT_CONFIG_KEY_0: key,
+      GIT_CONFIG_KEY_1: key,
+      GIT_CONFIG_VALUE_1: "example",
+      GIT_CONFIG_KEY_2: "core.ignorecase",
+      GIT_CONFIG_KEY_3: key,
+      GIT_CONFIG_VALUE_3: "existing",
+      GIT_CONFIG_KEY_4: key,
+      GIT_CONFIG_VALUE_4: "another",
+      GIT_CONFIG_KEY_5: key
+    };
+    const env = { ...input };
+    restoreGrokDesktopGitConfig(env);
+    expect(env).toEqual({ ...input, GIT_CONFIG_VALUE_0: "" });
+  });
+
+  it("leaves missing values for different credential scopes unresolved", () => {
+    const input = {
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: key,
+      GIT_CONFIG_KEY_1: "credential.https://other.invalid.helper",
+      GIT_CONFIG_VALUE_1: "example"
+    };
+    const env = { ...input };
+    restoreGrokDesktopGitConfig(env);
+    expect(env).toEqual(input);
+  });
+});
 
 describe("Conversation recall context hook", () => {
   it.each(["codex", "claude"] as const)(
@@ -316,6 +353,52 @@ describe("Codex Capture Hook signal", () => {
     expect(signal).toMatchObject({
       hookEventName: "PostToolUse",
       turnBoundary: true
+    });
+  });
+});
+
+describe("inherited Claude hooks", () => {
+  const cli = cliEvents("/projects");
+  const desktop = desktopEvents("/projects");
+  const read = (payload: unknown) =>
+    readRoutingMetadata(Readable.from([Buffer.from(JSON.stringify(payload))]));
+  it("ignores Grok requests before a transcript exists and on completion", async () => {
+    for (const event of [
+      cli.request,
+      cli.complete,
+      cli.tool("koed"),
+      cli.shutdown,
+      desktop.request,
+      desktop.complete,
+      desktop.tool
+    ]) {
+      expect(await read(event)).toBeNull();
+    }
+  });
+  it("ignores a compatibility event that retained only the transcript path", async () => {
+    expect(
+      await read({
+        hook_event_name: "Stop",
+        session_id: cli.complete.session_id,
+        transcript_path: cli.complete.transcript_path,
+        cwd: cli.complete.cwd
+      })
+    ).toBeNull();
+  });
+  it("keeps the native Claude routing fields", async () => {
+    const path = "/home/demo/.claude/projects/work/abc.jsonl";
+    expect(
+      await read({
+        hook_event_name: "Stop",
+        session_id: "abc",
+        transcript_path: path,
+        cwd: "/work"
+      })
+    ).toEqual({
+      hookEventName: "Stop",
+      sourceSessionId: "abc",
+      transcriptPath: path,
+      cwd: "/work"
     });
   });
 });

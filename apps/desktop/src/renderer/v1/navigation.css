@@ -538,7 +538,7 @@
   stroke: none;
 }
 /* Monochrome, like the row badges; colour is kept for the Home keycaps. */
-.v1-nav-client-mark:is(.codex, .claude, .pi, .antigravity) {
+.v1-nav-client-mark:is(.codex, .claude, .pi, .antigravity, .grok-build) {
   color: var(--v1-fg2);
 }
 .v1-nav-pin {

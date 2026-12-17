@@ -49,6 +49,20 @@ shows that restriction rather than claiming installation succeeded.
 
 ## AI models
 
+[Grok Build](grok-build-integration.md) has one row for the CLI on Linux and
+WSL. On Apple silicon Macs the same row also covers the Desktop editor.
+Connect adds all detected installations. The row shows their versions
+together. Disconnect removes access for all connected installations.
+The signed-in CLI provides the Memory Model list. Connecting Desktop alone supports Capture and Recall.
+
+New connections use the history range you confirm. Desktop shares settings
+with Cursor and imports compatible Cursor Conversations. **Import status**
+combines the counts for connected installations. Choose **Stop import** to
+stop importing earlier Conversations and keep live Capture on.
+Use **Import history** to resume. Repair keeps your choice.
+If you chose **New conversations only** when you connected, changing the
+range in History starts imports unless you explicitly stopped them.
+
 Select an AI Client square on Home to open **Settings → AI models** with
 that client’s row focused. A row shows **Connected** when its Capture and MCP
 setup is intact. Memory Model limitations are noted separately. For example,
@@ -73,6 +87,10 @@ Back returns to the section you opened the page from.
 The selector lists clients that report available models and support Local
 Synthesis. If Antigravity needs a private profile, Koed prompts you to sign in
 when you save an Antigravity model.
+
+For Grok Build, the CLI reports the reasoning levels available to the signed-in
+account for each model. A fixed level appears as a read-only value. **Default**
+lets the CLI choose. Reopen **Memory Model** after a plan or account change.
 
 When earlier assignments differ, Settings asks you to choose a shared model.
 Opening Settings preserves the existing assignments, even when a saved choice

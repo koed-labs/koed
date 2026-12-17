@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
+import { z } from "zod";
 
 // Koed reads an AI Client's conversations only while the User has connected
 // it. Only an explicit, verified setup or repair connects a client; removal
@@ -54,10 +55,38 @@ export const isAntigravityConnectionId = (
 ): id is AntigravityConnectionId =>
   id === "antigravity" || id === "antigravity-app";
 
+// One local product revision serializes setup and removal. The installations
+// keep independent live boundaries. Do not put these in the remote harness list.
+const grokBuildGrant = z.strictObject({
+  historyPending: z.literal(true).optional(),
+  // The User confirmed New conversations only. No grant is active until
+  // the runtime starts with a range that includes earlier Conversations.
+  historyAwaitingRange: z.literal(true).optional(),
+  historyId: z.uuid().optional(),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  revision: z.number().int().positive(),
+  updatedAt: z.iso.datetime()
+});
+const grokBuildConnection = z
+  .strictObject({
+    revision: z.number().int().positive(),
+    cli: grokBuildGrant.optional(),
+    desktop: grokBuildGrant.optional()
+  })
+  .refine((entry) =>
+    [entry.cli, entry.desktop].every(
+      (grant) => !grant || grant.revision <= entry.revision
+    )
+  );
+export type GrokBuildInstallation = "cli" | "desktop";
+type GrokBuildConnection = z.infer<typeof grokBuildConnection>;
+
 export interface AiClientConnectionsRecord {
   version: 2;
   updatedAt: string;
-  clients: Partial<Record<AiClientConnectionId, AiClientConnectionEntry>>;
+  clients: Partial<Record<AiClientConnectionId, AiClientConnectionEntry>> & {
+    "grok-build"?: GrokBuildConnection;
+  };
 }
 
 export const aiClientConnectionsPath = (koedHome: string): string =>
@@ -152,6 +181,9 @@ const parse = (koedHome: string): Parsed => {
       if (!entry) return { kind: "invalid" };
       clients[id] = entry;
     }
+    const grok = (value.clients as Record<string, unknown>)["grok-build"];
+    if (grok !== undefined)
+      clients["grok-build"] = grokBuildConnection.parse(grok);
     return {
       kind: "valid",
       record: { version: 2, updatedAt: value.updatedAt, clients }
@@ -381,7 +413,10 @@ export const grantAiClientConnection = (
 
 /** The confirmed range applies to all connected clients in this profile.
  * Preserve independent permissions and the original live capture boundary. */
-export const confirmPendingHistory = (koedHome: string): void =>
+export const confirmPendingHistory = (
+  koedHome: string,
+  allowGrokHistory = true
+): void =>
   withConnectionsLock(koedHome, () => {
     const parsed = parse(koedHome);
     if (parsed.kind === "invalid")
@@ -391,6 +426,18 @@ export const confirmPendingHistory = (koedHome: string): void =>
     if (parsed.kind !== "valid") return;
     const { record } = parsed;
     let changed = false;
+    const grok = record.clients["grok-build"];
+    if (grok) {
+      for (const installation of installations) {
+        const grant = grok[installation];
+        if (!grant?.historyPending) continue;
+        delete grant.historyPending;
+        if (allowGrokHistory) grant.historyId = randomUUID();
+        else grant.historyAwaitingRange = true;
+        grok.revision++;
+        changed = true;
+      }
+    }
     for (const id of AI_CLIENT_CONNECTION_IDS) {
       const entry = record.clients[id];
       if (!entry?.connected || !entry.historyPending) continue;
@@ -476,3 +523,145 @@ export const revokeAiClientConnection = (
     },
     options.now ?? new Date()
   );
+
+export const grokBuildRevision = (koedHome: string): number => {
+  const state = parse(koedHome);
+  if (state.kind === "invalid")
+    throw new Error("Cannot verify Grok Build consent.");
+  return state.kind === "valid"
+    ? (state.record.clients["grok-build"]?.revision ?? 0)
+    : 0;
+};
+
+export function readGrokBuildConsent(
+  koedHome: string,
+  installation: GrokBuildInstallation,
+  fingerprint: string
+) {
+  const grant =
+    readAiClientConnections(koedHome)?.clients["grok-build"]?.[installation];
+  return grant?.fingerprint === fingerprint ? grant : null;
+}
+
+const installations = ["cli", "desktop"] as const;
+// Changing history must not invalidate pending live turns or move the cutoff.
+export function setGrokBuildHistory(
+  koedHome: string,
+  selection: GrokBuildInstallation | readonly GrokBuildInstallation[],
+  expectedRevision: number,
+  enabled: boolean
+) {
+  return withConnectionsLock(koedHome, () => {
+    const state = parse(koedHome);
+    if (state.kind !== "valid") return false;
+    const product = state.record.clients["grok-build"];
+    if (!product || product.revision !== expectedRevision) return false;
+    const targets = typeof selection === "string" ? [selection] : selection;
+    if (!targets.length || targets.some((id) => !product[id])) return false;
+    let changed = false;
+    for (const id of targets) {
+      const grant = product[id]!;
+      if (
+        !grant.historyPending &&
+        !grant.historyAwaitingRange &&
+        Boolean(grant.historyId) === enabled
+      )
+        continue;
+      delete grant.historyPending;
+      delete grant.historyAwaitingRange;
+      if (enabled) grant.historyId = randomUUID();
+      else delete grant.historyId;
+      changed = true;
+    }
+    if (!changed) return true;
+    product.revision++;
+    write(koedHome, { ...state.record, updatedAt: new Date().toISOString() });
+    return true;
+  });
+}
+
+export type GrokBuildHistoryChoice =
+  | "enabled"
+  | "pending"
+  | "awaitRange"
+  | "off";
+
+function grokHistoryChoice(initial: GrokBuildHistoryChoice) {
+  if (initial === "pending") return { historyPending: true as const };
+  if (initial === "awaitRange") return { historyAwaitingRange: true as const };
+  if (initial === "enabled") return { historyId: randomUUID() };
+  return {};
+}
+
+type GrokBuildChange = Partial<Record<GrokBuildInstallation, string | null>>;
+
+function updateGrokBuild(
+  koedHome: string,
+  changes: GrokBuildChange,
+  expectedRevision?: number,
+  history: GrokBuildHistoryChoice = "off"
+) {
+  return withConnectionsLock(koedHome, () => {
+    const state = parse(koedHome);
+    if (state.kind === "invalid" && expectedRevision !== undefined)
+      throw new Error("Cannot verify Grok Build consent.");
+    const clients = state.kind === "valid" ? state.record.clients : {};
+    const prior = clients["grok-build"];
+    const revision = prior?.revision ?? 0;
+    if (expectedRevision !== undefined && revision !== expectedRevision)
+      return false;
+    const updatedAt = new Date().toISOString();
+    const next: GrokBuildConnection = { ...prior, revision: revision + 1 };
+    let changed = false;
+    for (const installation of installations) {
+      const fingerprint = changes[installation];
+      if (fingerprint === undefined) continue;
+      const existing = prior?.[installation];
+      // Even removal of an absent entry must invalidate setup in flight.
+      if (fingerprint === null) delete next[installation];
+      else if (existing?.fingerprint === fingerprint) continue;
+      // The installer verifies the previous grant and profile before a
+      // runtime upgrade. Keep queued turns and the original history cutoff.
+      else if (existing) next[installation] = { ...existing, fingerprint };
+      else
+        next[installation] = {
+          fingerprint,
+          updatedAt,
+          revision: next.revision,
+          ...grokHistoryChoice(history)
+        };
+      changed = true;
+    }
+    if (changed) {
+      clients["grok-build"] = grokBuildConnection.parse(next);
+      write(koedHome, { version: 2, updatedAt, clients });
+    }
+    return true;
+  });
+}
+
+/** Publish the verified registrations in one write, after checking every selection. */
+export function grantGrokBuildConsent(
+  koedHome: string,
+  expectedRevision: number,
+  verified: Partial<Record<GrokBuildInstallation, string>>,
+  history?: GrokBuildHistoryChoice
+) {
+  if (!installations.some((installation) => verified[installation]))
+    return false;
+  return updateGrokBuild(koedHome, verified, expectedRevision, history);
+}
+
+export function revokeGrokBuildConsent(
+  koedHome: string,
+  selected: readonly GrokBuildInstallation[]
+) {
+  if (
+    !selected.length ||
+    selected.some((installation) => !installations.includes(installation))
+  )
+    throw new Error("Select a Grok Build installation to disconnect.");
+  const changes: GrokBuildChange = {};
+  for (const installation of selected) changes[installation] = null;
+  return updateGrokBuild(koedHome, changes);
+}

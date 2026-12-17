@@ -181,7 +181,9 @@ export const environmentDefaultFor = (
   }
   const model =
     value("MODEL") ??
-    (provider === "pi" || provider === "antigravity"
+    (provider === "pi" ||
+    provider === "grok-build" ||
+    provider === "antigravity"
       ? null
       : provider === "claude"
         ? "haiku"
@@ -201,6 +203,7 @@ export const environmentDefaultFor = (
     reasoning_effort:
       value("REASONING_EFFORT") ??
       (provider === "antigravity" ||
+      provider === "grok-build" ||
       (provider === "claude" && model === "haiku")
         ? "none"
         : base.reasoning_effort),

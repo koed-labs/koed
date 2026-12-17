@@ -31,6 +31,7 @@ import {
   type AiClientProvider
 } from "./ai-client-runner.js";
 import { resolveAntigravityMemoryConnection } from "./antigravity-memory-runner.js";
+import { resolveGrokBuildMemoryConnection } from "./grok-build-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -281,19 +282,24 @@ export const resolveLcmSummaryWorkerConfig = (
     provider !== "codex" &&
     provider !== "claude" &&
     provider !== "pi" &&
-    provider !== "antigravity"
+    provider !== "antigravity" &&
+    provider !== "grok-build"
   ) {
     throw new Error(`Unsupported LCM summary provider: ${provider}`);
   }
   if (
-    (provider === "pi" || provider === "antigravity") &&
+    (provider === "pi" ||
+      provider === "grok-build" ||
+      provider === "antigravity") &&
     !overrides.model &&
     !resolveEnvValue(env, "MEMORY_LCM_SUMMARY_MODEL")
   ) {
     throw new Error(
       provider === "pi"
         ? "Pi LCM summary provider requires a full provider/model ID"
-        : "Antigravity LCM summary provider requires an exact native model ID"
+        : provider === "grok-build"
+          ? "Grok Build requires an exact native model ID"
+          : "Antigravity LCM summary provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -320,7 +326,9 @@ export const resolveLcmSummaryWorkerConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       resolveEnvValue(env, "MEMORY_LCM_SUMMARY_REASONING_EFFORT") ??
-      (provider === "antigravity" ? "none" : "low"),
+      (provider === "antigravity" || provider === "grok-build"
+        ? "none"
+        : "low"),
     timeoutMs:
       overrides.timeoutMs ??
       integerEnv(
@@ -353,18 +361,21 @@ export const resolveLcmSummaryWorkerConfig = (
         )
     ),
     executablePath:
-      provider === "antigravity"
-        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+      provider === "grok-build"
+        ? resolveGrokBuildMemoryConnection(instanceEnv, aiClientInstanceId)
             .executablePath
-        : (overrides.executablePath ??
-          instance?.executablePath ??
-          (provider === "claude"
-            ? resolveClaudeCodeExecutable(instanceEnv)
-            : provider === "pi"
-              ? resolvePiExecutable(instanceEnv)
-              : resolveCodexAppServerBinary(instanceEnv, [
-                  "MEMORY_LCM_CODEX_BINARY"
-                ]))),
+        : provider === "antigravity"
+          ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+              .executablePath
+          : (overrides.executablePath ??
+            instance?.executablePath ??
+            (provider === "claude"
+              ? resolveClaudeCodeExecutable(instanceEnv)
+              : provider === "pi"
+                ? resolvePiExecutable(instanceEnv)
+                : resolveCodexAppServerBinary(instanceEnv, [
+                    "MEMORY_LCM_CODEX_BINARY"
+                  ]))),
     cwd: overrides.cwd ?? process.cwd(),
     env: instanceEnv
   };
@@ -835,7 +846,7 @@ export const runLcmSummary: LcmSummaryRunner = (
       systemPrompt: loadPrompt("ai-client-lcm-summary-base", {
         env: config.env
       }).body,
-      ...(config.provider === "antigravity"
+      ...(config.provider === "antigravity" || config.provider === "grok-build"
         ? {
             outputSchema:
               task === "lexical_anchor_repair"

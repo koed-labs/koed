@@ -45,8 +45,13 @@ export interface RetrievalWorkerTokenUsage {
 export interface RetrievalWorkerAttemptDiagnostic {
   attemptIndex?: number;
   status?: "succeeded" | "failed";
-  provider?: "codex" | "claude" | "pi";
-  transport?: "app_server" | "agent_sdk" | "pi_rpc" | "antigravity_cli";
+  provider?: "codex" | "claude" | "pi" | "grok-build";
+  transport?:
+    | "app_server"
+    | "agent_sdk"
+    | "pi_rpc"
+    | "antigravity_cli"
+    | "grok_build_cli";
   model?: string;
   modelSha256?: string;
   tokenUsage?: RetrievalWorkerTokenUsage;
@@ -301,15 +306,21 @@ export const collectRetrievalWorkerDiagnostics = (
       ...(["succeeded", "failed"].includes(execution.status ?? "")
         ? { status: execution.status }
         : {}),
-      ...(["codex", "claude", "pi"].includes(execution.provider ?? "")
+      ...(["codex", "claude", "pi", "grok-build"].includes(
+        execution.provider ?? ""
+      )
         ? {
             provider:
               execution.provider as RetrievalWorkerAttemptDiagnostic["provider"]
           }
         : {}),
-      ...(["app_server", "agent_sdk", "pi_rpc", "antigravity_cli"].includes(
-        execution.transport ?? ""
-      )
+      ...([
+        "app_server",
+        "agent_sdk",
+        "pi_rpc",
+        "antigravity_cli",
+        "grok_build_cli"
+      ].includes(execution.transport ?? "")
         ? { transport: execution.transport }
         : {}),
       ...modelMetadata(execution.model),

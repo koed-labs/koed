@@ -18,6 +18,7 @@ import {
   conversationSourceRewriteGenerationId,
   captureResumeRewriteSourceKind,
   findAntigravitySourceAdapter,
+  findGrokBuildSourceAdapter,
   historicalPrefixComponentId,
   isLocalHistoricalPrefixComponent,
   isAntigravityLiveSource,
@@ -443,6 +444,7 @@ const assertSignedSegmentMetadata = (input: {
 
 const schedulesPersonalReplication = (row: ArtifactRow): boolean =>
   row.replica_role === "origin_local" &&
+  !findGrokBuildSourceAdapter(row.source_kind) &&
   !isLocalHistoricalPrefixComponent(row.source_kind, row.source_component_id) &&
   (!findAntigravitySourceAdapter(row.source_kind) ||
     isAntigravityLiveSource({
@@ -901,7 +903,29 @@ const ensureConversationSourceArtifactWithClient = async (
       input.currentSourceLength !== input.liveStartOffset)
   )
     throw statusError("Local historical prefix identity is invalid", 409);
-  if ((input.contentFraming ?? "jsonl") === "jsonl") {
+  const grok = findGrokBuildSourceAdapter(input.sourceKind);
+  if (grok || findGrokBuildSourceAdapter(input.sourceRuntime)) {
+    if (
+      !grok ||
+      input.replicaRole !== "origin_local" ||
+      contentFraming !== "jsonl" ||
+      (localHistory
+        ? parentSourceComponentId !== "main"
+        : sourceComponentId !== "main" ||
+          sourceComponentRole !== "primary" ||
+          input.journalStartOffset !== input.liveStartOffset ||
+          input.journalStartLine !== input.liveStartLine) ||
+      input.sourceRuntime !== grok.sourceRuntime ||
+      input.sourceAdapterVersion !== grok.sourceAdapterVersion ||
+      input.artifactFormat !== grok.artifactFormat ||
+      input.artifactFormatVersion !== grok.artifactFormatVersion ||
+      !input.externalSessionId.startsWith(grok.sourceKind + ":") ||
+      !/^[a-f0-9]{64}:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(
+        input.externalSessionId.slice(grok.sourceKind.length + 1)
+      )
+    )
+      throw statusError("Grok Build requires a verified local source", 409);
+  } else if (contentFraming === "jsonl") {
     assertSupportedAiClientSourceAdapter({
       sourceKind: input.sourceKind,
       sourceRuntime: input.sourceRuntime,
@@ -940,9 +964,15 @@ const ensureConversationSourceArtifactWithClient = async (
           and invalidated_at is null
           and personal_deleted_at is null
           and $3 in (external_session_id, external_thread_id)
+          and ($4::text is null or (source_runtime::text=$4 and source_kind=$4 and external_session_id=$3))
       ) as exists
     `,
-    [actor.userId, input.sessionId, input.externalSessionId]
+    [
+      actor.userId,
+      input.sessionId,
+      input.externalSessionId,
+      grok?.sourceKind ?? null
+    ]
   );
   if (session.rows[0]?.exists !== true) {
     throw statusError("Captured Session not found for source artifact", 404);
@@ -1737,6 +1767,8 @@ export const createConversationSourceJournalRepository = (
           ![
             "codex_legacy_to_paginated",
             "codex_paginated_continuation",
+            "grok_build_cli_capture_resume",
+            "grok_build_desktop_capture_resume",
             "pi_capture_resume",
             "antigravity_capture_resume",
             "antigravity_app_capture_resume"
@@ -3198,6 +3230,7 @@ export const createConversationSourceJournalRepository = (
         throw statusError("Conversation source artifact not found", 404);
       }
       if (
+        findGrokBuildSourceAdapter(row.source_kind) ||
         !["origin_local", "peer_personal"].includes(row.replica_role) ||
         isLocalHistoricalPrefixComponent(
           row.source_kind,
@@ -3351,6 +3384,7 @@ export const createConversationSourceJournalRepository = (
           and artifact.id = $2
           and artifact.replica_role in ('origin_local', 'peer_personal')
           and artifact.lifecycle = 'active'
+          and artifact.source_kind not in ('grok-build-cli', 'grok-build-desktop')
           and not (
             artifact.source_kind in ('codex', 'claude-code', 'pi')
             and (artifact.source_component_id = 'history'

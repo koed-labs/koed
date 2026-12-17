@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { readMacAppVersion } from "./mac-app-version.js";
 import {
   closeSync,
   constants,
@@ -71,13 +71,7 @@ export const readAntigravityAppVersion = (
     const executable = realpathSync(executablePath);
     let version: unknown;
     if (platform === "darwin") {
-      const plist = path.resolve(path.dirname(executable), "..", "Info.plist");
-      const result = spawnSync(
-        "/usr/libexec/PlistBuddy",
-        ["-c", "Print :CFBundleShortVersionString", plist],
-        { timeout: 1000, maxBuffer: 4096, encoding: "utf8" }
-      );
-      version = result.status === 0 ? result.stdout.trim() : null;
+      return readMacAppVersion(executable);
     } else if (platform === "linux") {
       version = readLinuxAppVersion(executable);
     }

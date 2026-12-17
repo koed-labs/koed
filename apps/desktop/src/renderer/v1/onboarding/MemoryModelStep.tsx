@@ -63,7 +63,10 @@ export function MemoryModelStep({
                   items={field.options}
                   value={field.value}
                   disabled={
-                    picker.saving || profileOpen || !field.options.length
+                    picker.saving ||
+                    profileOpen ||
+                    (field.label === "Reasoning" && picker.reasoningFixed) ||
+                    !field.options.length
                   }
                   onValueChange={(value) => {
                     if (value !== null) {

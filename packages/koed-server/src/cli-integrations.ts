@@ -4,7 +4,9 @@ import { withCliService } from "./cli-service-loader.js";
 
 export type IntegrationOperation = "setup" | "check" | "repair" | "remove";
 export interface IntegrationOptions {
-  client: "core" | "codex" | "claude" | "pi" | "antigravity";
+  client: "core" | "codex" | "claude" | "pi" | "antigravity" | "grok-build";
+  cli?: boolean;
+  desktop?: boolean;
   json?: boolean;
   withMemoryGuidance?: boolean;
   withoutMemoryGuidance?: boolean;
@@ -37,8 +39,8 @@ export const registerIntegrationCommands = (
     group.action(() => group.outputHelp());
     const clients: IntegrationOptions["client"][] =
       operation === "setup"
-        ? ["core", "codex", "claude", "pi", "antigravity"]
-        : ["codex", "claude", "pi", "antigravity"];
+        ? ["core", "codex", "claude", "pi", "antigravity", "grok-build"]
+        : ["codex", "claude", "pi", "antigravity", "grok-build"];
     for (const client of clients) {
       const command = group
         .command(client)
@@ -48,6 +50,27 @@ export const registerIntegrationCommands = (
             : `${descriptions[operation]} for ${client}`
         )
         .option("--json", "Emit JSON output");
+      if (client === "grok-build") {
+        command
+          .option("--cli", "Select Grok Build CLI")
+          .option(
+            "--desktop",
+            "Select Grok Build Desktop and its shared .cursor profile"
+          );
+        if (operation === "setup")
+          command
+            .option(
+              "--import-history",
+              "Import eligible pre-connection Conversations for the selected installations, including Cursor history for Desktop"
+            )
+            .option(
+              "--without-history",
+              "Withdraw history permission and keep live Capture"
+            )
+            .description(
+              "Connect Grok Build and import history within your Koed range. Desktop includes compatible Cursor history."
+            );
+      }
       if (operation === "setup" && client === "codex")
         command
           .option(
@@ -81,7 +104,7 @@ export const registerIntegrationCommands = (
             "--without-history",
             "Keep Historical Import off or withdraw existing permission"
           );
-      if (operation === "check")
+      if (operation === "check" && client !== "grok-build")
         command
           .option(
             "--capabilities-refreshed-since <value>",

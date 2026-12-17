@@ -96,18 +96,21 @@ describe("local AI Client settings schemas", () => {
     expect(instanceId).toHaveLength(128);
   });
 
-  it("accepts a native Antigravity Memory Model ID", () => {
+  it.each([
+    ["antigravity", "gemini-4-hydrogen-low"],
+    ["grok-build", "grok-4.7"]
+  ])("accepts a native %s Memory Model ID", (provider, model) => {
     expect(
       localMemoryAgentSettingsSchema.parse({
-        provider: "antigravity",
-        model: "gemini-4-hydrogen-low",
+        provider,
+        model,
         reasoning_effort: "none",
         timeout_ms: 10_000,
         max_attempts: 1
       })
     ).toMatchObject({
-      ai_client_instance_id: "antigravity.default",
-      model: "gemini-4-hydrogen-low"
+      ai_client_instance_id: provider + ".default",
+      model
     });
   });
 

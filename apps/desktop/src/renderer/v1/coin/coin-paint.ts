@@ -4,7 +4,7 @@ import {
   type ConversationCoverageMask,
   type ConversationDescription
 } from "@koed-labs/kin-engine";
-import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { ClientMarkId } from "../../views/personal/AiClientLogo.js";
 import {
   AI_CLIENT_LOGO_PATHS,
   aiClientLogoViewBoxSize
@@ -45,7 +45,7 @@ const groupedCoins = coins.configure({
 
 const cache = new Map<string, HTMLCanvasElement>();
 const hitShapes = new WeakMap<HTMLCanvasElement, string>();
-const marks = new Map<SupportedMemoryModelDriverId, ConversationCoverageMask>();
+const marks = new Map<ClientMarkId, ConversationCoverageMask>();
 /** Each mark's client, so cache keys name the mark instead of its samples. */
 const markIds = new WeakMap<object, string>();
 
@@ -62,7 +62,7 @@ const MARK_SIZE = 32;
 
 /** An AI Client's logo as a filtered coverage mask for the coin face. The
  * same mask object is reused, so kin-engine uploads it once. */
-export function clientFaceMark(id: SupportedMemoryModelDriverId) {
+export function clientFaceMark(id: ClientMarkId) {
   const known = marks.get(id);
   if (known) return known;
   const canvas = document.createElement("canvas");

@@ -516,6 +516,45 @@ describe("V1Settings", () => {
     });
     expectModelDescription("Different models by task");
   });
+  it.each([
+    { levels: ["medium"], selected: null, expected: "none" },
+    { levels: ["low", "high"], selected: "High", expected: "high" }
+  ])(
+    "shows Grok reasoning choices for $levels in Settings",
+    async ({ levels, selected, expected }) => {
+      const fixture = memoryModelFixture(
+        () => ["grok-build"],
+        undefined,
+        levels
+      );
+      const save = vi.fn(fixture.setMemoryModel);
+      await render("ai", {
+        localAiClients: {
+          ...fixture,
+          set: vi.fn(),
+          reset: vi.fn(),
+          setMemoryModel: save
+        }
+      });
+      await openModel();
+      await chooseModelField("AI Client", "Grok Build");
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[role="combobox"][aria-label="Reasoning"]'
+      )!;
+      expect(trigger.textContent).toBe(selected ? "Default" : "Medium (fixed)");
+      expect(trigger.disabled).toBe(!selected);
+      if (selected) await chooseModelField("Reasoning", selected);
+      await clickButton("Save");
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: "grok-build",
+          model: "grok-4.7",
+          reasoning_effort: expected
+        })
+      );
+    }
+  );
+
   it("distinguishes Pi models with the same name by provider and saves the full model ID", async () => {
     const fixture = memoryModelFixture(() => ["pi"]);
     const { readModel } = await fixture.list();
