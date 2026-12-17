@@ -129,7 +129,11 @@ Check the shared icon on the onboarding card, Home square, AI Clients row
 and Import status. For a product with two installations, try each one alone
 and then both. For shared controls, check that one action covers both
 installations and still works when only one is present. Explain
-any shared profile and whose history Koed can read before Connect.
+any shared profile and whose history Koed can read before Connect. For
+example, [Grok Build Desktop](grok-build-integration.md)
+shares settings with Cursor. Check that the notice appears near **Connect**
+when Desktop is selected, disappears when deselected and stays hidden for
+a CLI-only installation. Include the notice in the button’s accessible description.
 
 Test a configuration conflict in each installation in turn. With a shared
 onboarding control, show which installation connected. Let the User continue
@@ -208,6 +212,14 @@ turn. If the client replaces its transcript, repeat with file replacement.
 An earlier signed range can help Koed recognize a replacement. The first
 eligible turn has no such proof. Never read excluded bytes to establish it.
 
+Stop the watcher and finish two turns in the same Conversation. Restart
+the watcher and check that both turns appear once, in order. Repeat with
+the second write still in progress. If the client replaces its file on
+each write, test a genuine replacement, a changed reply and a replacement
+with no matching signal. The [Grok Build tests](../packages/mcp-server/tests/grok-build-events.test.ts)
+check that each turn keeps its original byte range. A later signal cannot
+grant permission to read an earlier turn.
+
 Compare the timeline, text and source with the original Conversation.
 Make sure that Koed preserves the original Folder and Git Anchor.
 The current checkout alone cannot prove the original location.
@@ -274,6 +286,15 @@ has yet to report a total.
 Test an import that overlaps live Capture. Restart the import halfway through
 a page of results. Test malformed records, a page of skipped entries and an
 empty range. Koed must still import later eligible records.
+
+Give the newest Conversation a Capture Policy of `disabled` or `ask`.
+Keep an older Conversation eligible. Check that Koed skips the restricted
+Conversation without reading its transcript and continues to the older one.
+Repeat after registration, before the first import batch. Test a temporary
+Capture Pause separately. When the pause ends, the import should resume.
+If the client requires every Project to allow Capture, test an unrelated
+Project restriction too. The [Grok Build import tests](../packages/mcp-server/tests/grok-build-historical-import.test.ts)
+show when the whole import must wait.
 
 Withdraw permission during an import. Make sure that the import stops.
 Live Capture must continue without another read of excluded history.

@@ -218,7 +218,17 @@ was paused from the start, there may be no signed prefix. The local API
 can authorize a first live range at the exact request offset. The watcher
 checks the file from Stop and matches both the prompt and final reply
 without reading earlier bytes. A later completion cannot authorize an
-unobserved range. Desktop shares its storage with Cursor. The pathname alone
+unobserved range.
+
+When several CLI turns finish before the watcher reads them, each new
+request must start at the previous Stop’s exact file identity and offset.
+The watcher can follow these linked signals to the replacement file.
+It checks each turn’s own Capture Policy, byte range, prompt and final reply
+before upload. If a replacement is in progress, the watcher waits for its
+Stop. It rejects an unverified replacement and reports a Capture warning.
+An interrupted upload can also verify its previously recorded range digest.
+
+Desktop shares its storage with Cursor. The pathname alone
 cannot establish who wrote older records or which Folder they belong to.
 
 In two concurrent Desktop Conversations, both hooks shared a tool call ID.
@@ -279,6 +289,12 @@ segment with at most 500 complete turns. The parser requires UTC timestamps
 and the same message structure as live Capture. It rejects the entire
 snapshot on a malformed or incomplete turn. Koed leaves historical Git
 identity unresolved when the native record supplies only a Folder.
+
+An explicit `disabled` or `ask` rule for one Conversation skips that
+selection. If Koed already registered the source, it records the skip
+before moving on. A Capture Pause, non-personal visibility or a restriction
+from the check across all Projects keeps the import waiting. The effective
+Capture State alone cannot distinguish these cases.
 
 The primary component starts at the end of the snapshot. The local
 `history` component stores the signed bytes under the same source generation.

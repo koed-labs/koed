@@ -86,6 +86,8 @@ files after each turn.
 3. Sign in to Grok Build.
 4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
 5. During onboarding, select **Grok Build** to connect all detected installations.
+   When Desktop is selected, a notice above **Connect** explains that Cursor
+   shares its settings and that your import choice covers compatible Cursor history.
 6. Choose **Connect** and review the results. If one installation fails,
    choose **Retry failed** or **Continue** with the working installation.
    Confirm your history range.
@@ -139,6 +141,11 @@ History to a date range starts the import. **Stop import** keeps it off
 across range changes, restarts and Repair. Older connections with no recorded
 history choice also stay off. Choose **Import history** to start both imports.
 Koed uses each installation’s original connection date.
+
+If a Capture Policy disables one Conversation or requires approval, Koed skips
+that Conversation and continues with the next one. A Capture Pause or a
+restrictive Project policy can put the import on hold. Koed checks again
+before it continues.
 
 From the CLI, use both options to manage the two installations together.
 Omit one option to target a single installation.
@@ -332,6 +339,13 @@ and Conversation summaries with citations. Separate PostgreSQL tests verified
 that both Grok sources supplied local summary evidence and that another User
 could not read it. The tests also covered partial setup, a change from
 **New conversations only** to a date range, and Memory Answer usage reporting.
+
+In offline tests, we simulated the CLI replacing its transcript while two
+completed turns were waiting for Capture. The watcher recovered both in
+order. Separate tests confirmed that it rejected a changed reply and a
+replacement without a matching signal. For both
+installations, simulated Capture Policies confirmed that an excluded
+Conversation did not block the next eligible import.
 
 Continue testing the remaining [installed client cases](adding-an-ai-client.md#test-the-installed-client).
 Repeat Connect and Repair in the packaged app for both installations.
