@@ -111,6 +111,81 @@ export async function registerGrokBuildCaller(
   return { sessionId: session.id };
 }
 
+// A failed append can leave an empty generation. Follow verified closures
+// back to the last retained prefix, even across multiple excluded gaps.
+async function cliAnchor(
+  repo: ReturnType<ApiRouteContext["requireRepository"]>,
+  actor: { userId: string },
+  artifact: Artifact
+) {
+  let anchor = artifact;
+  while (anchor.currentJournalSequence < 0 && anchor.priorGenerationClosure) {
+    const prior = anchor.priorGenerationClosure;
+    if (typeof prior.sourceGenerationId !== "string") conflict();
+    const parent: Artifact | null =
+      await repo.getConversationSourceArtifactByGeneration(
+        actor,
+        prior.sourceGenerationId
+      );
+    if (
+      !parent ||
+      parent.logicalSourceId !== anchor.logicalSourceId ||
+      parent.sourceFingerprint !== artifact.sourceFingerprint ||
+      !parent.closureHash ||
+      parent.closureHash !== prior.contentDigest ||
+      parent.providerCursorOffset >= anchor.journalStartOffset
+    )
+      conflict();
+    anchor = parent;
+  }
+
+  return anchor;
+}
+
+// A signed snapshot must cover the entire pre-connection range. Only
+// an absent or empty historical component permits an unsigned boundary.
+async function historicalPrefix(
+  repo: ReturnType<ApiRouteContext["requireRepository"]>,
+  actor: { userId: string },
+  anchor: Artifact
+) {
+  if (anchor.journalStartOffset === 0) return;
+  const history = await repo.getConversationSourceArtifactByGeneration(
+    actor,
+    anchor.sourceGenerationId,
+    "history"
+  );
+  if (!history) return;
+  if (
+    history.logicalSourceId !== anchor.logicalSourceId ||
+    history.sourceFingerprint !== anchor.sourceFingerprint ||
+    history.liveStartOffset !== anchor.journalStartOffset
+  )
+    conflict();
+  if (history.currentJournalSequence < 0) {
+    if (history.providerCursorOffset !== 0) conflict();
+    return;
+  }
+  const [segment] = await repo.listConversationSourceSegmentsByIndex(actor, {
+    artifactId: history.id,
+    afterSegmentIndex: -1,
+    throughSegmentIndex: 0,
+    limit: 1
+  });
+  if (
+    !segment ||
+    segment.sourceStartOffset !== 0 ||
+    segment.sourceEndOffset !== anchor.journalStartOffset ||
+    history.providerCursorOffset !== segment.sourceEndOffset
+  )
+    conflict();
+  return {
+    startOffset: 0,
+    endOffset: segment.sourceEndOffset,
+    digest: segment.plaintextDigest
+  };
+}
+
 // Only a local watcher can claim the observed range for its authenticated User.
 // A retry after append consumes the signed bytes already on disk.
 export async function captureGrokBuildTurn(
@@ -169,7 +244,12 @@ export async function captureGrokBuildTurn(
     }
     return isDeepStrictEqual(evidence, read());
   };
-  if (!(await allowed())) return { status: "excluded" };
+  const replay =
+    artifact &&
+    artifact.providerCursorOffset === to &&
+    artifact.currentJournalSequence >= 0;
+  const eligible = await allowed();
+  if (!eligible && !replay) return { status: "excluded" };
   const guard = async () => {
     if (!(await allowed())) conflict();
   };
@@ -231,61 +311,25 @@ export async function captureGrokBuildTurn(
         : undefined
     };
   };
-  const replay =
-    artifact &&
-    artifact.providerCursorOffset === to &&
-    artifact.currentJournalSequence >= 0;
   if (artifact && from < artifact.providerCursorOffset && !replay)
     return { status: "excluded" };
   if (!bytesBase64 && !replay) {
-    // A paused or pre-connection prefix has no signed bytes. Only the
-    // request offset can start the first live generation in that case.
-    if (installation === "cli" && !artifact && turn.start)
-      return { status: "ready", initialOffset: from };
-    // The first CLI append replaces the file. The history component can
-    // prove the prior bytes without reopening them in the API.
     if (
       installation === "cli" &&
-      artifact?.currentJournalSequence === -1 &&
-      artifact.journalStartOffset > 0
+      turn.start &&
+      (!artifact || artifact.currentJournalSequence < 0)
     ) {
-      const history =
-        await repo.getConversationSourceArtifactByProviderIdentity(actor, {
-          sourceKind: source.sourceKind,
-          externalSessionId,
-          sourceComponentId: "history"
-        });
-      // An interrupted first upload can leave an empty live artifact.
-      if (!history && artifact.journalStartOffset === from)
-        return { status: "ready", initialOffset: from };
-      if (
-        history &&
-        history.sourceGenerationId === artifact.sourceGenerationId &&
-        history.providerCursorOffset === artifact.journalStartOffset
-      ) {
-        const [segment] = await repo.listConversationSourceSegmentsByIndex(
-          actor,
-          {
-            artifactId: history.id,
-            afterSegmentIndex: -1,
-            throughSegmentIndex: 0,
-            limit: 1
-          }
-        );
-        if (
-          segment &&
-          segment.sourceStartOffset === 0 &&
-          segment.sourceEndOffset === history.providerCursorOffset
-        )
-          return {
-            status: "ready",
-            prefix: {
-              startOffset: 0,
-              endOffset: segment.sourceEndOffset,
-              digest: segment.plaintextDigest
-            }
-          };
+      if (artifact) {
+        const anchor = await cliAnchor(repo, actor, artifact);
+        const prefix =
+          anchor.currentJournalSequence >= 0
+            ? (await previous(anchor)).prefix
+            : await historicalPrefix(repo, actor, anchor);
+        if (prefix) return { status: "ready", prefix };
       }
+      // No retained bytes exist. Admit only the observed, policy-checked
+      // request, never the earlier unsigned history or an excluded gap.
+      return { status: "ready", initialOffset: from };
     }
     const proof = artifact ? await previous(artifact) : undefined;
     return { status: "ready", prefix: proof?.prefix };
@@ -421,6 +465,13 @@ export async function captureGrokBuildTurn(
     }
     if (artifact.providerCursorOffset !== from || artifact.closureHash)
       conflict();
+    // Do not extend a journal while a previous turn still needs settling.
+    const frontier = await repo.getConversationSourceConsumerCursor(actor, {
+      artifactId: artifact.id,
+      consumerKind: "canonical_live"
+    });
+    if ((frontier?.sourceOffset ?? artifact.liveStartOffset) !== from)
+      conflict();
     const signer = signerFor(artifact);
     const [last] =
       artifact.currentJournalSequence < 0
@@ -458,8 +509,25 @@ export async function captureGrokBuildTurn(
     cursor?.sourceOffset === to &&
     cursor.lastVerifiedDigest === segment.plaintextDigest
   )
-    return { status: "done" };
+    return { status: eligible ? "done" : "excluded" };
   if ((cursor?.sourceOffset ?? artifact.liveStartOffset) !== from) conflict();
+  const advance = (excluded: boolean) =>
+    repo.advanceConversationSourceConsumerCursor(actor, {
+      ...cursorKey,
+      expectedSourceOffset: from,
+      sourceOffset: to,
+      sourceLine: segment.sourceEndLine,
+      segmentIndex: segment.segmentIndex,
+      lastVerifiedDigest: segment.plaintextDigest,
+      parserState: excluded ? { turnId, excluded: true } : { turnId }
+    });
+  if (!eligible) {
+    // A pause after append can exclude this exact signed replay. Settle
+    // only its cursor, without reading content or projecting the turn.
+    if (!isDeepStrictEqual(evidence, read())) conflict();
+    await advance(true);
+    return { status: "excluded" };
+  }
   const verified = parseGrokBuildTurn(installation, segmentBytes(segment));
   if (
     !verified ||
@@ -495,15 +563,7 @@ export async function captureGrokBuildTurn(
     projection.memoryEventScopes
   );
   await guard();
-  await repo.advanceConversationSourceConsumerCursor(actor, {
-    ...cursorKey,
-    expectedSourceOffset: from,
-    sourceOffset: to,
-    sourceLine: segment.sourceEndLine,
-    segmentIndex: segment.segmentIndex,
-    lastVerifiedDigest: verified.digest,
-    parserState: { turnId }
-  });
+  await advance(false);
   return { status: "done" };
 }
 
