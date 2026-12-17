@@ -726,6 +726,18 @@ describe("desktop onboarding", () => {
     const cards = container.querySelectorAll('[data-provider="grok-build"]');
     expect(cards).toHaveLength(1);
     expect(cards[0]?.textContent).not.toContain("Cursor");
+    const notice = () => container.querySelector("#grok-cursor-notice");
+    const connect = container.querySelector(".lp-connect-button")!;
+    if (installed.includes("desktop")) {
+      expect(notice()?.textContent).toContain("shares settings with Cursor");
+      expect(notice()?.textContent).toContain(
+        "compatible Cursor conversations"
+      );
+      expect(connect.getAttribute("aria-describedby")).toBe(notice()?.id);
+    } else {
+      expect(notice()).toBeNull();
+      expect(connect.hasAttribute("aria-describedby")).toBe(false);
+    }
     if (installed.length === 2)
       expect(cards[0]?.textContent).toContain("CLI 2.0.21 · Desktop 2.0.21");
     const boxes = cards[0]!.querySelectorAll<HTMLInputElement>(
@@ -735,9 +747,13 @@ describe("desktop onboarding", () => {
     expect(boxes[0]!.checked).toBe(true);
     await act(async () => boxes[0]!.click());
     expect(cards[0]?.textContent).not.toContain("Cursor");
+    expect(notice()).toBeNull();
+    expect(connect.hasAttribute("aria-describedby")).toBe(false);
     expect(setupCalls(invoke)).toEqual([]);
     await act(async () => boxes[0]!.click());
+    expect(Boolean(notice())).toBe(installed.includes("desktop"));
     await click("Connect");
+    expect(notice()).toBeNull();
     expect(setupCalls(invoke)).toEqual([
       [
         "setup_grok_build",

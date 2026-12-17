@@ -339,6 +339,10 @@
   margin: 0 0 23px;
   max-width: 380px;
 }
+.lp-grok-cursor-notice {
+  margin: 12px 0 0;
+}
+.lp-grok-cursor-notice,
 .lp-client-intro,
 .lp-profile-dialog [data-slot="dialog-description"] {
   color: var(--lp-secondary);
@@ -525,6 +529,7 @@
   .lp-client-intro {
     margin-bottom: 17px;
   }
+  .lp-grok-cursor-notice,
   .lp-client-intro,
   .lp-profile-dialog [data-slot="dialog-description"] {
     font-size: 11px;
