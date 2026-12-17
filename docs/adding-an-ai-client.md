@@ -492,16 +492,20 @@ Record the platform, version, expected results and actual results.
 Report tests with simulated data separately from tests with the installed client.
 List any cases you did not test.
 
-### Document the integration
+### Documentation and release checklist
 
-Write a guide for the client that covers installation, supported versions,
-permissions, limits, Repair and Disconnect. Link the guide from [Running Koed](running-koed.md).
-Update [configuration](configuration.md), the [source contract](raw-ingestion-projection.md)
-and any protocols that changed.
+Before you open the pull request, search for an existing client with similar
+features. For example, run `git grep -in 'Claude Code'` from the repository
+root. Check which lists describe all supported clients and which describe
+only clients that offer a particular feature.
 
-Use the [pull request template](../.github/pull_request_template.md).
-Describe the supported features and the effect of any database migration.
-Include the test results and the steps another contributor needs to repeat them.
+- [ ] Update the [README](../README.md) introduction, **Supported AI Clients** badge and [feature descriptions](../README.md#features). Add the setup command or Desktop steps and a guide link to [Connect an AI Client](../README.md#connect-an-ai-client).
+- [ ] Write a client guide and link it from [Running Koed](running-koed.md). Cover installation, permissions, troubleshooting, Repair and Disconnect. For each installation, list supported platforms, tested versions and any known minimum version.
+- [ ] Check [configuration](configuration.md), [Desktop settings](desktop-settings.md) and [Memory Model settings](local-memory-agent-settings.md). Document profile locations, shared settings, history defaults and available model options where they apply.
+- [ ] Update the [source contract](raw-ingestion-projection.md), [service sequence](service-sequence-overview.md), [Project Recall guide](personal-project-recall.md) and any affected protocols. Explain how Capture, Historical Import and Recall work and where their limits differ by installation.
+- [ ] Review [Current Product Boundaries](../AGENTS.md#current-product-boundaries). Check that the supported clients, platforms and preview limits agree with the user guides.
+- [ ] Follow the [changeset instructions](../.changeset/README.md) and [release policy](release-versioning.md). A new AI Client normally warrants a minor changeset for `@koed-labs/koed`. Write the release note in terms of what Users can do and where it works.
+- [ ] Use the [pull request template](../.github/pull_request_template.md). Describe the supported features, any database migration and its effects. Include reproducible test steps and separate installed client results from simulations and untested cases.
 
 ### Run the offline Project Recall test
 
