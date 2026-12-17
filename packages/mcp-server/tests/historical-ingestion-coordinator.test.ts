@@ -2259,10 +2259,11 @@ class FakeHistoricalSourceClient {
     );
   }
 
+  // HTTP responses cannot observe later mutations of the stored source.
   async lookupHistoricalImportSource(artifactId: string) {
     const source = this.sourcesByArtifact.get(artifactId);
     if (!source) throw new MemoryApiError("not found", { status: 404 });
-    return { source };
+    return { source: { ...source } };
   }
 
   async effectiveCapturePolicy() {
@@ -2286,7 +2287,7 @@ class FakeHistoricalSourceClient {
     }
     source.state = input.state;
     source.failureReason = input.failureReason ?? null;
-    return { source };
+    return { source: { ...source } };
   }
 
   async transitionHistoricalImportRun(runId: string, input: { state: string }) {
@@ -2358,6 +2359,57 @@ class FakeHistoricalSourceClient {
 }
 
 describe("restarting Codex historical import between journal pages", () => {
+  it("resumes interrupted setup from the API and checks admission again before raw work", async () => {
+    const client = new FakeHistoricalSourceClient();
+    const selection = {
+      aiClient: "codex",
+      candidateId: "session",
+      artifactId: "artifact",
+      frontierOffset: 10,
+      frontierLine: 1,
+      latestActivityAt: "2026-08-17T00:00:00.000Z"
+    };
+    client.seedSource(
+      "artifact",
+      {
+        id: "source",
+        artifactId: "artifact",
+        runId: "run",
+        state: "discovered",
+        registrationFrontierOffset: 10
+      },
+      Buffer.alloc(10)
+    );
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient
+    });
+    const step = () => adapter.processNextBatch({ selection, runId: "run" });
+    const throttled = new MemoryApiError("rate limited", { status: 429 });
+    const transition = client.transitionHistoricalImportSource.bind(client);
+    vi.spyOn(client, "transitionHistoricalImportSource")
+      .mockImplementationOnce(transition)
+      .mockRejectedValueOnce(throttled);
+    await expect(step()).rejects.toBe(throttled);
+    expect(client.transitionCalls.map((call) => call.state)).toEqual([
+      "eligible"
+    ]);
+    await expect(step()).resolves.toMatchObject({ state: "progress" });
+    expect(client.transitionCalls).toEqual([
+      { sourceId: "source", expectedState: "discovered", state: "eligible" },
+      { sourceId: "source", expectedState: "eligible", state: "queued" },
+      { sourceId: "source", expectedState: "queued", state: "importing" }
+    ]);
+    vi.spyOn(client, "historicalImportAdmission").mockResolvedValueOnce({
+      admitted: false,
+      reason: "live_projection_pressure"
+    } as { admitted: boolean });
+    await expect(step()).resolves.toMatchObject({
+      state: "waiting",
+      waitReason: "live_projection_pressure"
+    });
+    expect(client.ingestCalls).toEqual([]);
+  });
+
   it("lets Pi import while a newer Codex prefix cannot append a complete record", async () => {
     const koedHome = temporaryDirectory();
     const batchScheduler = createHistoricalBatchScheduler();

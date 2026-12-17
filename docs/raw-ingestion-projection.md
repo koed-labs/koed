@@ -1073,6 +1073,12 @@ Embedding Service or reconstructs Worker policy itself. A denied decision
 pauses only new historical production; it does not make `/ready` fail or stop
 live capture.
 
+For Codex, the Local AI Runtime groups the source setup transitions from
+discovered through importing into one admitted metadata pass. Each conditional
+request still uses the normal rate limiter and the preceding API response.
+An interruption resumes from the stored source state. Setup yields to the
+scheduler before any raw batch, which checks policy and admission again.
+
 The authenticated, local-only `GET /v1/embedding-state` contract reports the
 same signals as content-free Diagnostic Status. It returns Embedding Service
 health, pending embedding counts and estimated tokens, the 15-minute
