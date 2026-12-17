@@ -125,6 +125,37 @@ const type = async (value: string) => {
   });
 };
 describe("History settings", () => {
+  it("shows only connected clients in new-only mode even with saved import progress", async () => {
+    settings.lookbackDays = "none";
+    status.status!.codex = {
+      state: "needs_attention",
+      configured: true,
+      details: { captureConnected: false }
+    };
+    status.status!.claudeCode = {
+      state: "healthy",
+      configured: true,
+      details: { captureConnected: true }
+    };
+    await render();
+    expect(button("Codex")).toBeUndefined();
+    expect(button("Claude Code").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Claude Code").textContent).toContain("New only");
+    expect(mount.querySelector('[role="progressbar"]')).toBeNull();
+  });
+  it("keeps saved import details available when services are stopped", async () => {
+    settings.lookbackDays = "none";
+    settings.runtimeState = "stopped";
+    settings.stoppedProgress = {
+      codex: progress,
+      claude: progress,
+      pi: progress
+    };
+    status.status = null;
+    await render();
+    expect(button("Codex").textContent).toContain("Stopped");
+    expect(mount.textContent).toContain("7 searchable");
+  });
   it("shows coordinator outcomes, updates without losing the selection and explains skipped history", async () => {
     await render();
     expect(field().value).toBe("30");

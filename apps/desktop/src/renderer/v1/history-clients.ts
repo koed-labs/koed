@@ -1,5 +1,6 @@
+import type { HistorySnapshot } from "@koed-labs/server";
 import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
-import type { KoedServerStatus } from "../../types.js";
+import type { ComponentStatus, KoedServerStatus } from "../../types.js";
 import { historyCounts } from "./history-counts.js";
 import { clients, type ClientId } from "./onboarding/model.js";
 import { clientIntegrationStatus } from "./client-health.js";
@@ -8,49 +9,49 @@ export type Client = {
   id: string;
   logo: ClientId;
   name: string;
-  configured: boolean;
+  connected: boolean;
   progress?: Progress;
 };
 export function historyClients(
   status: KoedServerStatus | null,
-  history = status?.historicalIngestion,
-  live: readonly string[] = []
+  snapshot: HistorySnapshot | null | undefined
 ): Client[] {
+  // New-only capture has no current import. Old checkpoints are still
+  // inspectable when services are stopped.
+  const history =
+    snapshot?.runtimeState === "stopped"
+      ? (snapshot.stoppedProgress ?? status?.historicalIngestion)
+      : snapshot?.lookbackDays === "none"
+        ? undefined
+        : status?.historicalIngestion;
   const items: Client[] = [];
-  for (const { id, label } of clients) {
+  function add(
+    id: ClientId | "antigravity-app",
+    logo: ClientId,
+    name: string,
+    integration: (ComponentStatus & { configured: boolean }) | undefined
+  ) {
     const progress = history?.[id];
-    const configured =
-      id === "antigravity"
-        ? !!status?.antigravity?.configured
-        : !!clientIntegrationStatus(id, status)?.configured;
+    // A pre-existing integration can be configured without capture consent.
+    const connected =
+      !!integration?.configured &&
+      integration.details?.captureConnected !== false;
     if (
-      configured ||
-      live.includes(id) ||
+      connected ||
       progress?.updatedAt ||
       progress?.selected != null ||
       progress?.phase
     )
-      items.push({
-        id,
-        logo: id,
-        name: id === "antigravity" ? "Antigravity CLI" : label,
-        configured,
-        progress
-      });
+      items.push({ id, logo, name, connected, progress });
   }
-  const app = history?.["antigravity-app"];
-  if (
-    app ||
-    status?.antigravityApp?.configured ||
-    live.includes("antigravity-app")
-  )
-    items.push({
-      id: "antigravity-app",
-      logo: "antigravity",
-      name: "Antigravity App",
-      configured: !!status?.antigravityApp?.configured,
-      progress: app
-    });
+  for (const { id, label } of clients) {
+    if (id === "antigravity") {
+      add(id, id, "Antigravity CLI", status?.antigravity);
+      add("antigravity-app", id, "Antigravity App", status?.antigravityApp);
+    } else {
+      add(id, id, label, clientIntegrationStatus(id, status));
+    }
+  }
   return items;
 }
 
@@ -140,7 +141,7 @@ export function historyState(client: Client, runtime: Runtime): State {
       "Stopped",
       "Local services are stopped. Counts reflect the last saved import."
     ];
-  if (!client.configured)
+  if (!client.connected)
     return [
       "quiet",
       "Disconnected",

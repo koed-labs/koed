@@ -26,7 +26,8 @@ const number = (n: number) => n.toLocaleString();
 export function showHistoryClient(
   client: Client,
   status: KoedServerStatus | null,
-  liveIds: readonly string[]
+  liveIds: readonly string[],
+  runtime: Runtime
 ) {
   const integration =
     client.id === "antigravity-app"
@@ -35,12 +36,11 @@ export function showHistoryClient(
         ? status?.antigravity
         : clientIntegrationStatus(client.logo, status);
   if (
-    !client.configured ||
+    !client.connected ||
     status?.diagnostic ||
     status?.lifecycle?.state === "starting" ||
     status?.lifecycle?.state === "unavailable" ||
     integration?.state !== "healthy" ||
-    integration.details?.captureConnected === false ||
     integration.details?.needsRepair === true
   )
     return false;
@@ -48,6 +48,7 @@ export function showHistoryClient(
     const health = aiClientHealth(client.logo, status);
     if (health.state !== "connected") return false;
   }
+  if (runtime.newOnly && runtime.enabled && !runtime.stopped) return true;
   const progress = client.progress;
   return (
     progress?.lifecycle !== "failed" &&
@@ -57,9 +58,9 @@ export function showHistoryClient(
   );
 }
 
-export function isActive({ configured, progress }: Client) {
+export function isActive({ connected, progress }: Client) {
   return (
-    configured &&
+    connected &&
     (progress?.lifecycle === "running" || progress?.lifecycle === "waiting")
   );
 }
@@ -95,7 +96,7 @@ export function summarize(
   starting: boolean,
   range?: string
 ): SidebarSummary {
-  const connected = clients.filter((c) => c.configured && !runtime.newOnly);
+  const connected = clients.filter((c) => c.connected && !runtime.newOnly);
   const active = connected.filter(isActive);
   const imports = connected.flatMap((c) =>
     c.progress && (c.progress.lifecycle === "completed" || isActive(c))

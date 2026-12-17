@@ -18,7 +18,9 @@ The sidebar shows the current User's Project inventory, including Conversations
 captured from supported AI Clients, including previously managed Conversations.
 The bottom of the sidebar shows history import progress on Home, in Conversations,
 and in Recall activity. Select the progress ring to see a read-only summary.
-The **Idle** row groups finished and idle AI Clients. Imports with gaps or
+The **Idle** row groups finished and idle AI Clients. With **New conversations
+only**, connected AI Clients appear under **Idle** until they capture a new
+Conversation. Imports with gaps or
 errors remain visible individually. Select **Show more** to open
 **Settings → History** for per-client details. When the sidebar is closed,
 the same progress control appears above Recall activity in the navigation rail.
