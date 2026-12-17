@@ -1312,6 +1312,31 @@ boundary.
 
 ## Token Bounds
 
+Within one historical Projection transaction, Koed can reuse exact counts
+for the same text and resolved model. An omitted model and the explicit
+default share an entry. The lookup holds at most 4,096 entries and one
+million UTF-16 code units of text and model names. It is discarded with the
+pass. Explicit encoding overrides bypass it, and heuristic results are not
+cached. Chunk boundaries still use the same tokenizer and limits.
+
+For repetitive historical text, Projection also reuses counts for individual
+pieces identified by the tokenizer's encoding pattern. Before a full tokenizer
+is loaded, the counter can restrict its vocabulary to the byte substrings of
+a short piece. Only these substrings can participate in a merge. It uses the
+original ranks and tokenizer, with a limit of 32 bytes per piece and 12,000
+substring checks per pass. Longer pieces, high diversity or budget exhaustion
+return to ordinary tokenization. Only the bundled vocabulary index can be
+reused between passes, never source text. A rejected cold probe does not
+contribute to the subsequent sample of 2,048 eligible pieces per encoding
+with a full tokenizer. If fewer than a third are distinct, the pass
+checks the next pieces in windows of 256. If at least a third miss the
+cache, it counts the entire current text and remaining texts for that
+encoding normally. Otherwise it can retain up to 20,000 short pieces per
+encoding. At capacity, it counts new pieces without storing them. A separate
+limit of one million input code units applies across both encodings. Special tokens or
+ambiguous piece boundaries use normal whole-text counting. No text or
+counts are shared between passes.
+
 Koed's operational Qwen cap is 32768 tokens. Runtime configuration defaults
 semantic Memory Event bundle rollover to 2048 tokens and embedding requests to
 4096 tokens. Values above 32768 are clamped. Projection keeps source-item
