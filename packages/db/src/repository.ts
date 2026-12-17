@@ -6,6 +6,10 @@ import {
   type ConversationProjectionRawRow,
   type LogicalConversationProjectionItem
 } from "./conversation-item-content.js";
+import {
+  insertHistoricalToolPairs,
+  type ToolDisplayWrite
+} from "./historical-tool-projection.js";
 import { decryptAuthorizedEncryptedFieldPayload } from "./encrypted-payload-repository.js";
 import { createRecallActivityRepository } from "./recall-activity-repository.js";
 import { readConversationRecall } from "./conversation-recall-repository.js";
@@ -1611,47 +1615,48 @@ const conversationItemToolEventIdentity = (
   return logicalItem.sourceIdentity;
 };
 
-const conversationItemToolName = (
-  raw: Record<string, unknown>,
-  metadata: Record<string, unknown>,
-  toolCall: Record<string, unknown>,
-  linkedToolName?: string | null
-): string =>
-  stringField(metadata, "toolName") ??
-  stringField(toolCall, "name") ??
-  stringField(toolCall, "title") ??
-  linkedToolName ??
-  stringField(conversationItemToolPayload(raw), "name") ??
-  stringField(conversationItemToolPayload(raw), "title") ??
-  stringField(raw, "tool_name") ??
-  stringField(raw, "name") ??
-  stringField(raw, "method") ??
-  "tool";
+type LinkedToolName = {
+  write: ToolDisplayWrite;
+  owner: string | null;
+  callId: string;
+};
 
-const loadLinkedToolNameForCallId = async (
+// The same call ID may occur in multiple sessions. Resolve each request
+// independently, retaining the original order for conflicting names.
+const resolveLinkedToolNames = async (
   pool: pg.Pool,
-  row: ConversationProjectionRawRow,
-  callId: string | null
-): Promise<string | null> => {
-  if (!callId || !row.session_id) {
-    return null;
-  }
-  const result = await pool.query<{ tool_name: string | null }>(
+  requests: LinkedToolName[]
+) => {
+  if (!requests.length) return;
+  const result = await pool.query<{
+    position: number;
+    tool_name: string | null;
+  }>(
     `
-      select metadata ->> 'toolName' as tool_name
-      from conversation_items
-      where session_id = $1
-        and owner_user_id = $2
-        -- The bounded index key narrows candidates. Always match the full ID.
-        and md5(metadata #>> '{toolCall,id}') = md5($3::text)
-        and metadata #>> '{toolCall,id}' = $3
-        and metadata ->> 'toolName' is not null
-      order by observed_at asc, source_sequence asc nulls last, id asc
-      limit 1
+      select (request.n - 1)::int as position, (
+        select metadata ->> 'toolName'
+        from conversation_items
+        where session_id = request.session_id
+          and owner_user_id = request.owner_id
+          -- The bounded index key narrows candidates. Always match the full ID.
+          and md5(metadata #>> '{toolCall,id}') = md5(request.call_id)
+          and metadata #>> '{toolCall,id}' = request.call_id
+          and metadata ->> 'toolName' is not null
+        order by observed_at asc, source_sequence asc nulls last, id asc
+        limit 1
+      ) as tool_name
+      from unnest($1::uuid[], $2::uuid[], $3::text[]) with ordinality
+        as request(session_id, owner_id, call_id, n)
     `,
-    [row.session_id, row.owner_user_id, callId]
+    [
+      requests.map((r) => r.write.session_id),
+      requests.map((r) => r.owner),
+      requests.map((r) => r.callId)
+    ]
   );
-  return result.rows[0]?.tool_name ?? null;
+  for (const { position, tool_name } of result.rows) {
+    if (tool_name !== null) requests[position]!.write.tool_name = tool_name;
+  }
 };
 
 const conversationItemToolInput = (
@@ -2887,6 +2892,107 @@ const rawConversationItemIdsFromMetadata = (
   return [...ids];
 };
 
+// Both paths bind the same authority checks. Historical inserts use the
+// event statement's owner/session parameters and its RETURNING rows.
+const writableEventSessionSql = (historical: boolean) => `
+  select s.id from sessions s
+  where s.id = ${historical ? "e.session_id" : "$2"}
+    and s.invalidated_at is null and s.personal_deleted_at is null
+    and s.visibility = 'personal'
+    and s.owner_user_id = ${historical ? "e.owner_user_id" : "$1"}
+    and coalesce((s.metadata->>'syncReplica')::boolean, false) = false
+`;
+
+const eventSourceInsertSql = (historical: boolean) => `
+  insert into memory_event_sources (
+    memory_event_id, conversation_item_id, source_order, source_role
+  )
+  select me.id, ci.id, ${historical ? "0" : "$3::integer"} + requested.position::integer - 1,
+    ${historical ? "$1" : "$4"}
+  from ${historical ? "inserted me join requested_events e using (idempotency_key)" : "memory_events me"}
+  cross join unnest(${historical ? "e.source_ids" : "$2"}::uuid[]) with ordinality as requested(id, position)
+  join conversation_items ci on ci.id = requested.id
+  where ${historical ? "" : "me.id = $1 and"} ci.visibility = me.visibility
+    and ci.owner_user_id = me.owner_user_id
+  on conflict do nothing
+`;
+
+type EventWriteInput = Parameters<
+  MemorySourceRepository["createMemoryEvent"]
+>[1];
+
+// Keep the column order aligned with the ordinary insert parameters. A page
+// may finish in several groups, but all groups share one transaction.
+const eventFields = [
+  ["actor_user_id", "uuid"],
+  ["owner_user_id", "uuid"],
+  ["visibility", "visibility_scope"],
+  ["event_type", "memory_event_type"],
+  ["source_runtime", "source_runtime"],
+  ["capture_method", "capture_method"],
+  ["session_id", "uuid"],
+  ["turn_id", "uuid"],
+  ["idempotency_key", "text"],
+  ["source_hash", "text"],
+  ["payload", "jsonb"],
+  ["token_count", "integer"],
+  ["seal_reason", "text"],
+  ["captured_at", "timestamptz"],
+  ["source_event_time", "timestamptz"],
+  ["source_sequence", "bigint"],
+  ["include_in_embedding", "boolean"],
+  ["include_in_lcm", "boolean"],
+  ["projection_policy_key", "text"],
+  ["projection_policy_revision", "bigint"],
+  ["projection_algorithm_version", "text"],
+  ["token_counter", "text"]
+] as const;
+const eventColumns = eventFields.map(([name]) => name).join(", ");
+const requestFields = [...eventFields, ["source_ids", "uuid[]"]] as const;
+
+const historicalEventSql = (size: number) => {
+  // Parameter one is the shared evidence role.
+  const rows = Array.from({ length: size }, (_, i) => {
+    const fields = requestFields.map(([name, type], j) => {
+      const value = `$${i * requestFields.length + j + 2}::${type}`;
+      return name === "captured_at" ? `coalesce(${value}, now())` : value;
+    });
+    return `(${fields.join(", ")})`;
+  });
+  return `with requested_events(${eventColumns}, source_ids) as materialized (values ${rows.join(",")}),
+    inserted as (
+      insert into memory_events (${eventColumns})
+      select ${eventColumns} from requested_events e
+      where e.session_id is null or exists (${writableEventSessionSql(true)})
+      on conflict do nothing
+      returning id,owner_user_id,visibility,event_type,session_id,turn_id,
+        token_count,seal_reason,created_at,idempotency_key
+    ), linked as (${eventSourceInsertSql(true)})
+    select * from inserted`;
+};
+
+const writeProjectionOutbox = async (
+  pool: pg.Pool,
+  ownerUserId: string,
+  scopes: ConversationProjectionResult["memoryEventScopes"]
+) => {
+  await pool.query(
+    `insert into conversation_projection_processing_outbox (
+      event_id, owner_user_id, visibility, work_class,
+      include_in_embedding, include_in_lcm, source_event_time
+    )
+    select "eventId", $1, visibility, "workClass", "includeInEmbedding",
+      "includeInLcm", "sourceEventTime"
+    from jsonb_to_recordset($2::jsonb) as work(
+      "eventId" uuid, visibility visibility_scope, "workClass" text,
+      "includeInEmbedding" boolean, "includeInLcm" boolean,
+      "sourceEventTime" timestamptz
+    )
+    on conflict (event_id) do nothing`,
+    [ownerUserId, JSON.stringify(scopes)]
+  );
+};
+
 const linkMemoryEventSources = async (
   pool: pg.Pool,
   memoryEventId: string,
@@ -2894,31 +3000,13 @@ const linkMemoryEventSources = async (
   sourceRole = DERIVED_SOURCE_ROLE,
   sourceOrderOffset = 0
 ): Promise<void> => {
-  for (let index = 0; index < conversationItemIds.length; index += 1) {
-    await pool.query(
-      `
-        insert into memory_event_sources (
-          memory_event_id,
-          conversation_item_id,
-          source_order,
-          source_role
-        )
-        select $1, ci.id, $3, $4
-        from conversation_items ci
-        join memory_events me on me.id = $1
-        where ci.id = $2
-          and ci.visibility = me.visibility
-          and ci.owner_user_id = me.owner_user_id
-        on conflict do nothing
-      `,
-      [
-        memoryEventId,
-        conversationItemIds[index],
-        sourceOrderOffset + index,
-        sourceRole
-      ]
-    );
-  }
+  if (conversationItemIds.length === 0) return;
+  await pool.query(eventSourceInsertSql(false), [
+    memoryEventId,
+    conversationItemIds,
+    sourceOrderOffset,
+    sourceRole
+  ]);
 };
 
 const scheduleSemanticMemoryRebuilds = async (
@@ -3758,6 +3846,132 @@ const buildMemorySourceRepository = (
   historicalBatch?: { deadlineAt: number | null }
 ): MemorySourceRepository => {
   const db = createDb(pool);
+  // A successful write already has the payload in memory. Only duplicate
+  // recovery needs to read the stored (possibly encrypted) payload.
+  type MemoryEventRow = {
+    id: string;
+    owner_user_id: string | null;
+    visibility: Visibility;
+    event_type: MemoryEventType;
+    session_id: string | null;
+    turn_id: string | null;
+    token_count: number | null;
+    seal_reason: string | null;
+    created_at: Date;
+  };
+  const prepareEvent = (actor: ActorContext, input: EventWriteInput) => {
+    const ownerUserId = actor.userId;
+    const payload: MemoryEventPayload = {
+      actor: input.actor,
+      content: input.content,
+      metadata: input.metadata ?? {},
+      rawEventType: input.rawEventType,
+      projectId: input.projectId
+    };
+    const suppressPlaintextPayload =
+      managedCloudPlaintextMemoryPayloadsDisabled() ||
+      input.rawEventType === "personal_note_revision";
+    if (suppressPlaintextPayload && !options.envelopeEncryptionProvider) {
+      throw new Error(
+        "Envelope encryption provider is required when plaintext Memory Event payload storage is disabled"
+      );
+    }
+    const payloadForStorage = suppressPlaintextPayload
+      ? redactMemoryEventPayloadForPlaintextStorage(payload)
+      : payload;
+    const rawConversationItemIds = rawConversationItemIdsFromMetadata(
+      input.metadata
+    );
+    const capturedAt = input.capturedAt ? new Date(input.capturedAt) : null;
+    if (capturedAt && Number.isNaN(capturedAt.getTime())) {
+      throw new Error("capturedAt must be a valid timestamp");
+    }
+    const sourceEventTime = input.sourceEventTime
+      ? new Date(input.sourceEventTime)
+      : null;
+    if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
+      throw new Error("sourceEventTime must be a valid timestamp");
+    }
+    const tokenCountResult = countTokensForModel(input.content, {
+      model: input.tokenModel ?? "gpt-5.4-mini"
+    });
+    const tokenCount = tokenCountResult.tokens;
+    const includeInEmbedding = input.metadata?.includeInEmbedding !== false;
+    const includeInLcm = input.metadata?.includeInLcm !== false;
+    const projectionPolicyKey =
+      stringField(input.metadata ?? {}, "projectionPolicyKey") ?? null;
+    const projectionPolicyRevision =
+      numberField(input.metadata ?? {}, "projectionPolicyRevision") ?? null;
+    const projectionAlgorithmVersion =
+      stringField(input.metadata ?? {}, "projectionVersion") ?? null;
+    const tokenCounter = tokenCounterIdentity(tokenCountResult);
+    const persistMemoryEventEncryptedPayload = async (
+      row: MemoryEventRow,
+      plaintextPayload: MemoryEventPayload,
+      client: pg.Pool | pg.PoolClient = pool
+    ): Promise<void> => {
+      if (!options.envelopeEncryptionProvider) {
+        return;
+      }
+      await upsertEncryptedFieldPayloadWithClient(
+        client,
+        { userId: ownerUserId },
+        options.envelopeEncryptionProvider,
+        {
+          sourceTable: "memory_events",
+          sourceId: row.id,
+          sourceColumn: "payload",
+          plaintext: plaintextPayload,
+          rowFamily: "memory_event",
+          scope: {
+            tenantId: ownerUserId,
+            projectId:
+              typeof plaintextPayload.projectId === "string"
+                ? plaintextPayload.projectId
+                : null,
+            objectClass: "memory_event"
+          },
+          aad: {
+            eventType: row.event_type,
+            sessionId: row.session_id,
+            turnId: row.turn_id,
+            actor: plaintextPayload.actor
+          }
+        }
+      );
+    };
+    const upsertMemoryEventParams = [
+      actor.userId,
+      ownerUserId,
+      input.visibility,
+      input.eventType,
+      input.sourceRuntime ?? null,
+      input.captureMethod ?? "mcp",
+      input.sessionId ?? null,
+      input.turnId ?? null,
+      input.idempotencyKey ?? null,
+      input.sourceHash ?? null,
+      payloadForStorage,
+      tokenCount,
+      input.sealReason ?? null,
+      capturedAt,
+      sourceEventTime,
+      input.sourceSequence ?? null,
+      includeInEmbedding,
+      includeInLcm,
+      projectionPolicyKey,
+      projectionPolicyRevision,
+      projectionAlgorithmVersion,
+      tokenCounter
+    ];
+    return {
+      payload,
+      suppressPlaintextPayload,
+      rawConversationItemIds,
+      persistMemoryEventEncryptedPayload,
+      upsertMemoryEventParams
+    };
+  };
   const encryptedPayloadRepository = createEncryptedPayloadRepository(pool);
   const settingsRepository = createSettingsRepository(db);
   const requireEnvelopeEncryptionProvider = (): EnvelopeEncryptionProvider => {
@@ -3836,6 +4050,252 @@ const buildMemorySourceRepository = (
     }
     return requireEnvelopeEncryptionProvider();
   };
+  const writeMemoryEvent = async (
+    actor: ActorContext,
+    input: EventWriteInput,
+    prepared?: ReturnType<typeof prepareEvent>
+  ) => {
+    if (input.sessionId) {
+      const visibleSession = await pool.query<{ id: string }>(
+        writableEventSessionSql(false),
+        [actor.userId, input.sessionId]
+      );
+      if (visibleSession.rowCount === 0) {
+        throw new Error(
+          "Session not found or not visible; synchronized replica is read-only"
+        );
+      }
+    }
+
+    const ownerUserId = actor.userId;
+    const {
+      payload,
+      suppressPlaintextPayload,
+      rawConversationItemIds,
+      persistMemoryEventEncryptedPayload,
+      upsertMemoryEventParams
+    } = prepared ?? prepareEvent(actor, input);
+    const previousProjection =
+      input.idempotencyKey?.startsWith("projection:") === true
+        ? (
+            await pool.query<{ id: string; source_hash: string | null }>(
+              `
+                  select id, source_hash
+                  from memory_events
+                  where owner_user_id = $1
+                    and visibility = $2::visibility_scope
+                    and idempotency_key = $3
+                    and invalidated_at is null
+                  limit 1
+                `,
+              [ownerUserId, input.visibility, input.idempotencyKey]
+            )
+          ).rows[0]
+        : undefined;
+
+    const refreshSql = `
+      with refreshed as (
+        update memory_events
+        set
+          source_runtime = $5,
+          capture_method = $6,
+          session_id = coalesce($7, memory_events.session_id),
+          turn_id = coalesce($8, memory_events.turn_id),
+          source_hash = $10,
+          payload = $11,
+          include_in_embedding = $17,
+          include_in_lcm = $18,
+          projection_policy_key = $19,
+          projection_policy_revision = $20,
+          projection_algorithm_version = $21,
+          token_counter = $22,
+          token_count = $12,
+          seal_reason = coalesce($13, memory_events.seal_reason),
+          captured_at = coalesce($14::timestamptz, now()),
+          source_event_time = coalesce($15, memory_events.source_event_time),
+          source_sequence = coalesce($16, memory_events.source_sequence),
+          invalidated_at = null,
+          invalidation_reason = null,
+          updated_at = now()
+        where $9::text like 'projection:%'
+          and memory_events.idempotency_key = $9
+          and memory_events.visibility = $3::visibility_scope
+          and memory_events.owner_user_id = $2
+        returning
+          id, owner_user_id, visibility, event_type, session_id, turn_id,
+          token_count, seal_reason, created_at
+      ),`;
+    const upsertMemoryEventSql = `
+      ${refreshSql}
+      inserted as (
+        insert into memory_events (
+          actor_user_id,
+          owner_user_id,
+          visibility,
+          event_type,
+          source_runtime,
+          capture_method,
+          session_id,
+          turn_id,
+          idempotency_key,
+          source_hash,
+          payload,
+          include_in_embedding,
+          include_in_lcm,
+          projection_policy_key,
+          projection_policy_revision,
+          projection_algorithm_version,
+          token_counter,
+          token_count,
+          seal_reason,
+          captured_at,
+          source_event_time,
+          source_sequence
+        )
+        select
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+          $17, $18, $19, $20, $21, $22, $12, $13,
+          coalesce($14::timestamptz, now()), $15, $16
+        where not exists (select 1 from refreshed)
+        on conflict do nothing
+        returning
+          id, owner_user_id, visibility, event_type, session_id, turn_id,
+          token_count, seal_reason, created_at
+      )
+      select * from refreshed union all
+      select * from inserted
+    `;
+
+    const upsertedRow = suppressPlaintextPayload
+      ? await (async (): Promise<MemoryEventRow | undefined> => {
+          const client = await pool.connect();
+          try {
+            await client.query("begin");
+            const result = await client.query<MemoryEventRow>(
+              upsertMemoryEventSql,
+              upsertMemoryEventParams
+            );
+            const row = result.rows[0];
+            if (row) {
+              await persistMemoryEventEncryptedPayload(row, payload, client);
+            }
+            await client.query("commit");
+            return row;
+          } catch (error) {
+            await client.query("rollback");
+            throw error;
+          } finally {
+            client.release();
+          }
+        })()
+      : await (async (): Promise<MemoryEventRow | undefined> => {
+          const result = await pool.query<MemoryEventRow>({
+            text: upsertMemoryEventSql,
+            values: upsertMemoryEventParams
+          });
+          const row = result.rows[0];
+          if (row) {
+            await persistMemoryEventEncryptedPayload(row, payload);
+          }
+          return row;
+        })();
+
+    const insertedRow = upsertedRow;
+
+    if (insertedRow) {
+      if (
+        previousProjection &&
+        previousProjection.id === insertedRow.id &&
+        previousProjection.source_hash !== (input.sourceHash ?? null)
+      ) {
+        await invalidateDerivedMemoryForMemoryEvents(pool, [insertedRow.id]);
+      }
+      const hydratedRow = {
+        ...insertedRow,
+        payload
+      };
+      await linkMemoryEventSources(
+        pool,
+        insertedRow.id,
+        rawConversationItemIds
+      );
+      await applyProvisionalCapturedSessionTitle(pool, {
+        ownerUserId,
+        sessionId: insertedRow.session_id,
+        actor: input.actor,
+        content: input.content,
+        metadata: input.metadata
+      });
+      return mapMemoryEvent(hydratedRow);
+    }
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const duplicate = await pool.query<
+        MemoryEventRow & { payload: MemoryEventPayload }
+      >(
+        `
+          select
+            me.id, me.owner_user_id, me.visibility, me.event_type,
+            me.session_id, me.turn_id, me.token_count, me.seal_reason,
+            me.payload, me.created_at
+          from memory_events me
+          where (
+              ($2::text is not null and me.idempotency_key = $2)
+              or ($3::text is not null and me.source_hash = $3)
+            )
+            and me.visibility = 'personal'
+            and me.owner_user_id = $1
+          order by
+            case
+              when $2::text is not null and me.idempotency_key = $2 then 0
+              when $3::text is not null and me.source_hash = $3 then 1
+              else 2
+            end,
+            me.created_at desc
+          limit 1
+        `,
+        [actor.userId, input.idempotencyKey ?? null, input.sourceHash ?? null]
+      );
+      const duplicateRow = duplicate.rows[0];
+      if (duplicateRow) {
+        const duplicatePayload =
+          duplicateRow.payload.contentEncrypted === true
+            ? ((await decryptAuthorizedMemoryEventPayload(
+                pool,
+                await resolveMemoryEventEncryptionProvider(duplicateRow.id),
+                {
+                  ownerUserId: duplicateRow.owner_user_id,
+                  memoryEventId: duplicateRow.id
+                }
+              )) ?? payload)
+            : duplicateRow.payload;
+        await linkMemoryEventSources(
+          pool,
+          duplicateRow.id,
+          rawConversationItemIds
+        );
+        await persistMemoryEventEncryptedPayload(
+          duplicateRow,
+          duplicatePayload
+        );
+        return mapMemoryEvent({
+          ...duplicateRow,
+          payload: duplicatePayload
+        });
+      }
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+      }
+    }
+
+    throw Object.assign(
+      new Error(
+        "Duplicate memory event conflicts with memory outside caller visibility"
+      ),
+      { statusCode: 409 }
+    );
+  };
+
   const resolveMemoryNodeEncryptionProvider = async (
     memoryNodeId: string
   ): Promise<EnvelopeEncryptionProvider> => {
@@ -5174,25 +5634,6 @@ const buildMemorySourceRepository = (
           );
           presentationPolicyLockAcquired = true;
         }
-        // The backlog trigger orders locks per statement. Across statements
-        // the page's chronological order can be the reverse of that order.
-        if (historicalBatch && projectionSessionLockKeys.length > 1) {
-          await projectionCoordinatorClient.query(
-            `select session_id from historical_projection_backlog
-             where owner_user_id = $1 and session_id = any($2::uuid[])
-             order by session_id, visibility for update`,
-            [
-              actor.userId,
-              [
-                ...new Set(
-                  rows.rows.flatMap((row) =>
-                    row.session_id ? [row.session_id] : []
-                  )
-                )
-              ]
-            ]
-          );
-        }
         const projectionPolicySnapshot =
           await loadConversationProjectionPolicyRules(
             projectionCoordinatorClient
@@ -5231,6 +5672,67 @@ const buildMemorySourceRepository = (
           );
         }
 
+        const pendingEvents: {
+          input: EventWriteInput;
+          record: (id: string) => Promise<void>;
+        }[] = [];
+        const flushEvents = async () => {
+          if (!pendingEvents.length) return;
+          try {
+            const writes = pendingEvents.map(({ input }) =>
+              prepareEvent(actor, input)
+            );
+            const rows = await pool.query<
+              MemoryEventRow & { idempotency_key: string }
+            >({
+              name: "koed_projection_events_" + writes.length,
+              text: historicalEventSql(writes.length),
+              values: [
+                DERIVED_SOURCE_ROLE,
+                ...writes.flatMap((write) => [
+                  ...write.upsertMemoryEventParams,
+                  write.rawConversationItemIds
+                ])
+              ]
+            });
+            const byKey = new Map(
+              rows.rows.map((row) => [row.idempotency_key, row])
+            );
+            // RETURNING has no ordering guarantee. Only use actual inserted IDs.
+            for (const [i, { input, record }] of pendingEvents.entries()) {
+              const write = writes[i];
+              const key = input.idempotencyKey;
+              if (!key || !write)
+                throw new Error("Missing historical Memory Event key");
+              const row = byKey.get(key);
+              if (!row) {
+                // Refresh only the replayed event, including visibility checks,
+                // invalidation and evidence links, within this transaction.
+                const existing = await writeMemoryEvent(actor, input, write);
+                await record(existing.id);
+                continue;
+              }
+              byKey.delete(key);
+              await write.persistMemoryEventEncryptedPayload(
+                row,
+                write.payload
+              );
+              await applyProvisionalCapturedSessionTitle(pool, {
+                ownerUserId: actor.userId,
+                sessionId: row.session_id,
+                actor: input.actor,
+                content: input.content,
+                metadata: input.metadata
+              });
+              await record(row.id);
+            }
+            pendingEvents.length = 0;
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical events", {
+              cause: error
+            });
+          }
+        };
         const projectedStatusSourceIds = new Set<string>();
         // Only plain historical rows can wait until the end of the pass.
         // Logical chunks need immediate supersession before the next freshness check.
@@ -5336,6 +5838,7 @@ const buildMemorySourceRepository = (
         };
 
         const runDisplayRowUpsert = async <T extends { id: string }>(
+          statement: "koed_projection_message" | "koed_projection_tool",
           sql: string,
           params: unknown[],
           persistEncryptedFields: (
@@ -5344,7 +5847,9 @@ const buildMemorySourceRepository = (
           ) => Promise<void>
         ): Promise<pg.QueryResult<T>> => {
           if (!suppressPlaintextDisplayPayloads) {
-            return pool.query<T>(sql, params);
+            return historicalBatch
+              ? pool.query<T>({ name: statement, text: sql, values: params })
+              : pool.query<T>(sql, params);
           }
           const client = await pool.connect();
           try {
@@ -5364,6 +5869,11 @@ const buildMemorySourceRepository = (
         };
 
         const processedSourceIdentities = new Set<string>();
+        const pendingToolNames: LinkedToolName[] = [];
+        const pendingTools:
+          | { row: ToolDisplayWrite; persist: () => Promise<void> }[]
+          | null =
+          historicalBatch && !suppressPlaintextDisplayPayloads ? [] : null;
         const candidates: ConversationProjectionCandidate[] = [];
         for (const sourceRow of rows.rows) {
           result.rawItemsScanned += 1;
@@ -5511,8 +6021,6 @@ const buildMemorySourceRepository = (
           const supportingSourceIds = uniqueOrderedStrings(
             supportingContexts.flatMap((item) => item.sourceIds)
           );
-          const createdEventIds: string[] = [];
-
           for (const chunk of chunks) {
             const embeddingContent = conversationSemanticChunkPolicyContent(
               chunk,
@@ -5553,101 +6061,90 @@ const buildMemorySourceRepository = (
                 })
               )
               .digest("hex");
-            const event = await this.createMemoryEvent(
-              { userId: actor.userId },
-              {
-                projectId: canonicalProjectId({
-                  metadata: first.row.metadata,
-                  sessionId: first.row.session_id,
-                  sessionProjectId: first.row.session_project_id,
-                  sessionCwd: first.row.session_cwd
+            const input: EventWriteInput = {
+              projectId: canonicalProjectId({
+                metadata: first.row.metadata,
+                sessionId: first.row.session_id,
+                sessionProjectId: first.row.session_project_id,
+                sessionCwd: first.row.session_cwd
+              }),
+              sessionId: first.row.session_id ?? undefined,
+              turnId: first.row.turn_id ?? undefined,
+              actor: unitActor,
+              eventType: "captured",
+              rawEventType: unitType,
+              content: chunk.content,
+              metadata: {
+                ...conversationSemanticEventMetadata({
+                  first,
+                  chunk,
+                  allSourceIds,
+                  sourceActors,
+                  unitType,
+                  sealedReason,
+                  includeInEmbedding,
+                  includeInLcm,
+                  embeddingContent,
+                  lcmContent,
+                  projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
+                  model
                 }),
-                sessionId: first.row.session_id ?? undefined,
-                turnId: first.row.turn_id ?? undefined,
-                actor: unitActor,
-                eventType: "captured",
-                rawEventType: unitType,
-                content: chunk.content,
-                metadata: {
-                  ...conversationSemanticEventMetadata({
-                    first,
-                    chunk,
-                    allSourceIds,
-                    sourceActors,
-                    unitType,
-                    sealedReason,
-                    includeInEmbedding,
-                    includeInLcm,
-                    embeddingContent,
-                    lcmContent,
-                    projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
-                    model
-                  }),
-                  projectionPolicyKey: first.projectionPolicyKey,
-                  projectionPolicyRevision: first.projectionPolicyRevision
-                },
-                visibility: first.row.visibility,
-                sourceRuntime: conversationSourceRuntime(
-                  first.row.source_kind,
-                  first.row.metadata
-                ),
-                captureMethod: captureMethodForConversationItem({
-                  sourceTransport: first.row.source_transport
-                }),
-                idempotencyKey: `projection:${unitType}:${unitHash}`,
-                sourceHash: `projection:${unitType}:${contentHash}`,
-                capturedAt: sourceCapturedAt?.toISOString(),
-                sourceEventTime: chunk.sourceEventTime?.toISOString(),
-                sourceSequence: chunk.sourceSequence ?? undefined,
-                tokenModel: model ?? undefined,
-                sealReason: sealedReason
-              }
-            );
-            if (event.id) {
-              createdEventIds.push(event.id);
+                projectionPolicyKey: first.projectionPolicyKey,
+                projectionPolicyRevision: first.projectionPolicyRevision
+              },
+              visibility: first.row.visibility,
+              sourceRuntime: conversationSourceRuntime(
+                first.row.source_kind,
+                first.row.metadata
+              ),
+              captureMethod: captureMethodForConversationItem({
+                sourceTransport: first.row.source_transport
+              }),
+              idempotencyKey: `projection:${unitType}:${unitHash}`,
+              sourceHash: `projection:${unitType}:${contentHash}`,
+              capturedAt: sourceCapturedAt?.toISOString(),
+              sourceEventTime: chunk.sourceEventTime?.toISOString(),
+              sourceSequence: chunk.sourceSequence ?? undefined,
+              tokenModel: model ?? undefined,
+              sealReason: sealedReason
+            };
+            const record = async (eventId: string) => {
               if (supportingSourceIds.length > 0) {
                 await linkMemoryEventSources(
                   pool,
-                  event.id,
+                  eventId,
                   supportingSourceIds,
                   SUPPORTING_CONTEXT_SOURCE_ROLE,
                   chunk.sourceIds.length
                 );
               }
-              await pool.query(
-                `
-                insert into conversation_projection_processing_outbox (
-                  event_id, owner_user_id, visibility, work_class,
-                  include_in_embedding, include_in_lcm, source_event_time
-                )
-                values ($1, $2, $3, $4, $5, $6, $7)
-                on conflict (event_id) do nothing
-              `,
-                [
-                  event.id,
-                  actor.userId,
-                  first.row.visibility,
-                  first.row.projection_work_class,
-                  includeInEmbedding,
-                  includeInLcm,
-                  chunk.sourceEventTime?.toISOString() ?? null
-                ]
-              );
-              result.memoryEventsCreated += 1;
-              result.memoryEventIds.push(event.id);
-              result.memoryEventScopes.push({
-                eventId: event.id,
+              const scope = {
+                eventId: eventId,
                 visibility: first.row.visibility,
                 includeInEmbedding,
                 includeInLcm,
                 workClass: first.row.projection_work_class,
                 sourceEventTime: chunk.sourceEventTime?.toISOString() ?? null
-              });
+              };
+              if (!historicalBatch)
+                await writeProjectionOutbox(pool, actor.userId, [scope]);
+              result.memoryEventsCreated += 1;
+              result.memoryEventIds.push(eventId);
+              result.memoryEventScopes.push(scope);
+            };
+            if (historicalBatch) {
+              pendingEvents.push({ input, record });
+              if (pendingEvents.length === 32) await flushEvents();
+            } else {
+              const event = await this.createMemoryEvent(
+                { userId: actor.userId },
+                input
+              );
+              await record(event.id);
             }
           }
-          if (createdEventIds.length > 0 && supportingSourceIds.length > 0) {
+          if (chunks.length > 0 && supportingSourceIds.length > 0)
             await markProjected(supportingSourceIds);
-          }
         };
 
         const flushAgentBundle = async (
@@ -5774,6 +6271,89 @@ const buildMemorySourceRepository = (
         };
 
         const waitingForAgentSealSourceIds = new Set<string>();
+        // A bounded pass must not wait for a busy later unit. Preserve
+        // chronological order and never project a partial selection unit.
+        const skipLocked = historicalBatch && deadlineAt ? " skip locked" : "";
+        const deferFromBlockedUnit = (
+          blocked: (candidate: ConversationProjectionCandidate) => boolean
+        ) => {
+          if (!skipLocked) return;
+          const first = candidates.find(blocked);
+          if (!first) return;
+          const start = candidates.findIndex(
+            (candidate) => candidate.selectionUnitId === first.selectionUnitId
+          );
+          candidates.length = start;
+        };
+        const readFreshness = (ids: string[], lock: boolean) =>
+          projectionCoordinatorClient.query<{
+            id: string;
+            visibility: string;
+            source_hash: string;
+            canonical_source_priority: number;
+            projection_status: string;
+            projection_policy_revision: string | null;
+          }>(
+            `select id, visibility, source_hash, canonical_source_priority, projection_status,
+                projection_policy_revision::text as projection_policy_revision
+              from conversation_items
+              where id = any($1::uuid[]) and owner_user_id = $2
+                and memory_excluded_at is null and personal_deleted_at is null
+              order by id ${lock ? "for no key update" + skipLocked : ""}`,
+            [ids, actor.userId]
+          );
+        // PDS publication locks Sessions before their items. Exclusion writes
+        // lock items before the backlog trigger updates session counters.
+        const selectedSessionIds = () =>
+          uniqueOrderedStrings(
+            candidates.flatMap(({ row }) =>
+              row.session_id ? [row.session_id] : []
+            )
+          );
+        const sessionIds = historicalBatch ? selectedSessionIds() : [];
+        if (sessionIds.length) {
+          const locked = await projectionCoordinatorClient.query<{
+            id: string;
+          }>(
+            `select id from sessions where id = any($1::uuid[]) order by id for key share${skipLocked}`,
+            [sessionIds]
+          );
+          if (locked.rows.length !== sessionIds.length) {
+            const available = new Set(locked.rows.map(({ id }) => id));
+            deferFromBlockedUnit(
+              ({ row }) =>
+                row.session_id !== null && !available.has(row.session_id)
+            );
+          }
+        }
+        // Protect every physical source, including transport chunks. Only
+        // ordinary items reuse this snapshot for their revision checks.
+        const selectedIds = historicalBatch
+          ? candidates.flatMap(({ sourceIds }) => sourceIds)
+          : [];
+        const lockedRows = selectedIds.length
+          ? new Map(
+              (await readFreshness(selectedIds, true)).rows.map((row) => [
+                row.id,
+                row
+              ])
+            )
+          : null;
+        if (lockedRows) {
+          deferFromBlockedUnit(({ sourceIds }) =>
+            sourceIds.some((id) => !lockedRows.has(id))
+          );
+        }
+        const counterSessions =
+          sessionIds.length > 1 ? selectedSessionIds() : [];
+        if (counterSessions.length > 1) {
+          await projectionCoordinatorClient.query(
+            `select session_id from historical_projection_backlog
+             where owner_user_id = $1 and session_id = any($2::uuid[])
+             order by session_id, visibility for update`,
+            [actor.userId, counterSessions]
+          );
+        }
         let activeSelectionUnitId: string | null = null;
         // Keep chronological order so we can check parked turns for seals,
         // but give the first actionable historical unit a chance to run.
@@ -5783,16 +6363,20 @@ const buildMemorySourceRepository = (
                 ?.selectionUnitId
             : undefined;
 
+        const visitedSourceIds: string[] = [];
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
             candidate.selectionUnitId !== activeSelectionUnitId &&
             firstActionableUnitId === undefined &&
-            deadlineAt &&
-            Date.now() >= deadlineAt
+            deadlineAt
           ) {
-            break;
+            // Pay for the completed segment, including encryption and
+            // replay refreshes, before admitting another one.
+            if (pendingEvents.length) await flushEvents();
+            if (Date.now() >= deadlineAt) break;
           }
+          if (skipLocked) visitedSourceIds.push(candidate.row.id);
           activeSelectionUnitId = candidate.selectionUnitId;
           if (activeSelectionUnitId === firstActionableUnitId)
             firstActionableUnitId = undefined;
@@ -5812,25 +6396,14 @@ const buildMemorySourceRepository = (
             disposition
           } = candidate;
           try {
-            const freshness = await projectionCoordinatorClient.query<{
-              source_hash: string;
-              canonical_source_priority: number;
-              projection_status: string;
-              projection_policy_revision: string | null;
-            }>(
-              `
-              select
-                source_hash, canonical_source_priority, projection_status,
-                projection_policy_revision::text as projection_policy_revision
-              from conversation_items
-              where id = $1
-                and owner_user_id = $2
-                and visibility = $3::visibility_scope
-              limit 1
-            `,
-              [row.id, actor.userId, row.visibility]
-            );
-            const current = freshness.rows[0];
+            // An exclusion can commit while we wait for the source locks.
+            if (lockedRows && sourceIds.some((id) => !lockedRows.has(id)))
+              continue;
+            const current =
+              lockedRows && row.logical_source_id === null
+                ? lockedRows.get(row.id)
+                : (await readFreshness([row.id], false)).rows[0];
+            if (!current || current.visibility !== row.visibility) continue;
             if (
               !presentationOnly &&
               current?.projection_policy_revision !== null &&
@@ -5846,7 +6419,6 @@ const buildMemorySourceRepository = (
               );
             }
             if (
-              !current ||
               (!presentationOnly &&
                 !["pending", "error"].includes(current.projection_status)) ||
               current.source_hash !== logicalItem.representativeSourceHash ||
@@ -6034,6 +6606,7 @@ const buildMemorySourceRepository = (
                 id: string;
                 inserted: boolean;
               }>(
+                "koed_projection_message",
                 `
 	              with existing as (
 	                update messages
@@ -6225,11 +6798,6 @@ const buildMemorySourceRepository = (
                 ? metadata.toolCall
                 : {};
               const callId = conversationItemToolCallId(metadata, toolCall);
-              const linkedToolName = await loadLinkedToolNameForCallId(
-                pool,
-                row,
-                callId
-              );
               const toolEventIdentity = conversationItemToolEventIdentity(
                 row,
                 logicalItem,
@@ -6254,11 +6822,61 @@ const buildMemorySourceRepository = (
                 toolResponse !== undefined
                   ? encryptedDisplayPayloadMarker("tool_events")
                   : toolResponse;
-              const inserted = await runDisplayRowUpsert<{
-                id: string;
-                inserted: boolean;
-              }>(
-                `
+              const explicitName =
+                stringField(metadata, "toolName") ??
+                stringField(toolCall, "name") ??
+                stringField(toolCall, "title");
+              const toolWrite: ToolDisplayWrite = {
+                session_id: row.session_id,
+                turn_id: row.turn_id,
+                owner_user_id: ownerUserId,
+                visibility: row.visibility,
+                tool_name:
+                  explicitName ??
+                  stringField(conversationItemToolPayload(raw), "name") ??
+                  stringField(conversationItemToolPayload(raw), "title") ??
+                  stringField(raw, "tool_name") ??
+                  stringField(raw, "name") ??
+                  stringField(raw, "method") ??
+                  "tool",
+                tool_input: toolInputForStorage,
+                tool_response: toolResponseForStorage,
+                status: stringField(metadata, "status") ?? null,
+                source_runtime: conversationSourceRuntime(
+                  row.source_kind,
+                  row.metadata
+                ),
+                capture_method: captureMethodForConversationItem({
+                  sourceTransport: row.source_transport
+                }),
+                transcript_item_id: projectionTranscriptItemId,
+                idempotency_key: `tool:${toolEventIdentity}`,
+                source_hash: `tool:${toolEventIdentity}`,
+                source_event_time: row.event_time,
+                captured_at: row.observed_at,
+                presentation_policy_key:
+                  projectionPolicy.presentation.policyKey,
+                presentation_policy_revision:
+                  projectionPolicy.presentation.policyRevision,
+                presentation_mode: projectionPolicy.presentation.mode,
+                presentation_renderer: projectionPolicy.presentation.renderer
+              };
+              if (explicitName == null && callId) {
+                const request = {
+                  write: toolWrite,
+                  owner: row.owner_user_id,
+                  callId
+                };
+                if (pendingTools) pendingToolNames.push(request);
+                else await resolveLinkedToolNames(pool, [request]);
+              }
+              const persist = async () => {
+                const inserted = await runDisplayRowUpsert<{
+                  id: string;
+                  inserted: boolean;
+                }>(
+                  "koed_projection_tool",
+                  `
 	              with existing as (
 	                update tool_events
                 set
@@ -6383,86 +7001,82 @@ const buildMemorySourceRepository = (
               select * from fallback
               limit 1
             `,
-                [
-                  row.session_id,
-                  row.turn_id,
-                  ownerUserId,
-                  row.visibility,
-                  conversationItemToolName(
-                    raw,
-                    metadata,
-                    toolCall,
-                    linkedToolName
-                  ),
-                  jsonbParam(toolInputForStorage),
-                  jsonbParam(toolResponseForStorage),
-                  stringField(metadata, "status") ?? null,
-                  conversationSourceRuntime(row.source_kind, row.metadata),
-                  captureMethodForConversationItem({
-                    sourceTransport: row.source_transport
-                  }),
-                  projectionTranscriptItemId,
-                  `tool:${toolEventIdentity}`,
-                  `tool:${toolEventIdentity}`,
-                  row.event_time,
-                  row.observed_at,
-                  projectionPolicy.presentation.policyKey,
-                  projectionPolicy.presentation.policyRevision,
-                  projectionPolicy.presentation.mode,
-                  projectionPolicy.presentation.renderer
-                ],
-                async (client, toolEvent) => {
-                  if (toolInput !== null && toolInput !== undefined) {
-                    await upsertEncryptedFieldPayloadWithClient(
-                      client,
-                      { userId: ownerUserId },
-                      options.envelopeEncryptionProvider!,
-                      {
-                        sourceTable: "tool_events",
-                        sourceId: toolEvent.id,
-                        sourceColumn: "tool_input",
-                        plaintext: toolInput,
-                        rowFamily: "tool_event",
-                        scope: {
-                          tenantId: ownerUserId,
-                          projectId: row.session_project_id,
-                          objectClass: "tool_event"
-                        },
-                        aad: {
-                          sessionId: row.session_id,
-                          transcriptItemId: projectionTranscriptItemId
+                  [
+                    toolWrite.session_id,
+                    toolWrite.turn_id,
+                    toolWrite.owner_user_id,
+                    toolWrite.visibility,
+                    toolWrite.tool_name,
+                    jsonbParam(toolWrite.tool_input),
+                    jsonbParam(toolWrite.tool_response),
+                    toolWrite.status,
+                    toolWrite.source_runtime,
+                    toolWrite.capture_method,
+                    toolWrite.transcript_item_id,
+                    toolWrite.idempotency_key,
+                    toolWrite.source_hash,
+                    toolWrite.source_event_time,
+                    toolWrite.captured_at,
+                    toolWrite.presentation_policy_key,
+                    toolWrite.presentation_policy_revision,
+                    toolWrite.presentation_mode,
+                    toolWrite.presentation_renderer
+                  ],
+                  async (client, toolEvent) => {
+                    if (toolInput !== null && toolInput !== undefined) {
+                      await upsertEncryptedFieldPayloadWithClient(
+                        client,
+                        { userId: ownerUserId },
+                        options.envelopeEncryptionProvider!,
+                        {
+                          sourceTable: "tool_events",
+                          sourceId: toolEvent.id,
+                          sourceColumn: "tool_input",
+                          plaintext: toolInput,
+                          rowFamily: "tool_event",
+                          scope: {
+                            tenantId: ownerUserId,
+                            projectId: row.session_project_id,
+                            objectClass: "tool_event"
+                          },
+                          aad: {
+                            sessionId: row.session_id,
+                            transcriptItemId: projectionTranscriptItemId
+                          }
                         }
-                      }
-                    );
-                  }
-                  if (toolResponse !== null && toolResponse !== undefined) {
-                    await upsertEncryptedFieldPayloadWithClient(
-                      client,
-                      { userId: ownerUserId },
-                      options.envelopeEncryptionProvider!,
-                      {
-                        sourceTable: "tool_events",
-                        sourceId: toolEvent.id,
-                        sourceColumn: "tool_response",
-                        plaintext: toolResponse,
-                        rowFamily: "tool_event",
-                        scope: {
-                          tenantId: ownerUserId,
-                          projectId: row.session_project_id,
-                          objectClass: "tool_event"
-                        },
-                        aad: {
-                          sessionId: row.session_id,
-                          transcriptItemId: projectionTranscriptItemId
+                      );
+                    }
+                    if (toolResponse !== null && toolResponse !== undefined) {
+                      await upsertEncryptedFieldPayloadWithClient(
+                        client,
+                        { userId: ownerUserId },
+                        options.envelopeEncryptionProvider!,
+                        {
+                          sourceTable: "tool_events",
+                          sourceId: toolEvent.id,
+                          sourceColumn: "tool_response",
+                          plaintext: toolResponse,
+                          rowFamily: "tool_event",
+                          scope: {
+                            tenantId: ownerUserId,
+                            projectId: row.session_project_id,
+                            objectClass: "tool_event"
+                          },
+                          aad: {
+                            sessionId: row.session_id,
+                            transcriptItemId: projectionTranscriptItemId
+                          }
                         }
-                      }
-                    );
+                      );
+                    }
                   }
+                );
+                if (inserted.rows.some((toolEvent) => toolEvent.inserted)) {
+                  result.toolEventsCreated += 1;
                 }
-              );
-              if (inserted.rows.some((toolEvent) => toolEvent.inserted)) {
-                result.toolEventsCreated += 1;
-              }
+              };
+              if (pendingTools) pendingTools.push({ row: toolWrite, persist });
+              else await persist();
             }
 
             if (presentationOnly) {
@@ -6527,6 +7141,24 @@ const buildMemorySourceRepository = (
             await markProjectionError(sourceIds, error);
           }
         }
+        if (pendingTools?.length) {
+          try {
+            await resolveLinkedToolNames(pool, pendingToolNames);
+            const count = await insertHistoricalToolPairs(
+              pool,
+              pendingTools.map((tool) => tool.row)
+            );
+            if (count !== null) {
+              result.toolEventsCreated += count;
+            } else {
+              for (const tool of pendingTools) await tool.persist();
+            }
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical tool writes", {
+              cause: error
+            });
+          }
+        }
         if (!presentationOnly) await flushStaleAgentBundles();
         if (batchStatuses && projectedStatusSourceIds.size > 0) {
           const sourceIds = [...projectedStatusSourceIds];
@@ -6542,6 +7174,7 @@ const buildMemorySourceRepository = (
           (sourceId) => !projectedStatusSourceIds.has(sourceId)
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
+        await flushEvents();
         if (!presentationOnly) {
           const staleMs = projectionAgentTurnStaleMs();
           for (const bundle of pendingAgentBundles.values()) {
@@ -6573,7 +7206,10 @@ const buildMemorySourceRepository = (
             [
               waitingSourceIds,
               uniqueOrderedStrings([
-                ...rows.rows.map((row) => row.id),
+                // Do not clear seal marks or wait on rows in deferred units.
+                ...(skipLocked
+                  ? visitedSourceIds
+                  : rows.rows.map((row) => row.id)),
                 ...waitingSourceIds
               ])
             ]
@@ -6617,6 +7253,19 @@ const buildMemorySourceRepository = (
               code: "conversation_presentation_policy_changed"
             }
           );
+        }
+        if (historicalBatch && result.memoryEventScopes.length) {
+          try {
+            await writeProjectionOutbox(
+              pool,
+              actor.userId,
+              result.memoryEventScopes
+            );
+          } catch (error) {
+            throw new RetryProjectionItems("Retry event dispatch", {
+              cause: error
+            });
+          }
         }
         if (
           input.includeProgressedSessionIds &&
@@ -11403,365 +12052,7 @@ const buildMemorySourceRepository = (
       });
     },
 
-    async createMemoryEvent(actor, input) {
-      if (input.sessionId) {
-        const visibleSession = await pool.query<{ id: string }>(
-          `
-          select s.id
-          from sessions s
-          where s.id = $2
-            and s.invalidated_at is null
-            and s.personal_deleted_at is null
-            and s.visibility = 'personal'
-            and s.owner_user_id = $1
-            and coalesce((s.metadata->>'syncReplica')::boolean, false) = false
-          limit 1
-        `,
-          [actor.userId, input.sessionId]
-        );
-        if (visibleSession.rowCount === 0) {
-          throw new Error(
-            "Session not found or not visible; synchronized replica is read-only"
-          );
-        }
-      }
-
-      const ownerUserId = actor.userId;
-      const payload: MemoryEventPayload = {
-        actor: input.actor,
-        content: input.content,
-        metadata: input.metadata ?? {},
-        rawEventType: input.rawEventType,
-        projectId: input.projectId
-      };
-      const suppressPlaintextPayload =
-        managedCloudPlaintextMemoryPayloadsDisabled() ||
-        input.rawEventType === "personal_note_revision";
-      if (suppressPlaintextPayload && !options.envelopeEncryptionProvider) {
-        throw new Error(
-          "Envelope encryption provider is required when plaintext Memory Event payload storage is disabled"
-        );
-      }
-      const payloadForStorage = suppressPlaintextPayload
-        ? redactMemoryEventPayloadForPlaintextStorage(payload)
-        : payload;
-      const rawConversationItemIds = rawConversationItemIdsFromMetadata(
-        input.metadata
-      );
-      const capturedAt = input.capturedAt ? new Date(input.capturedAt) : null;
-      if (capturedAt && Number.isNaN(capturedAt.getTime())) {
-        throw new Error("capturedAt must be a valid timestamp");
-      }
-      const sourceEventTime = input.sourceEventTime
-        ? new Date(input.sourceEventTime)
-        : null;
-      if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
-        throw new Error("sourceEventTime must be a valid timestamp");
-      }
-      const tokenCountResult = countTokensForModel(input.content, {
-        model: input.tokenModel ?? "gpt-5.4-mini"
-      });
-      const tokenCount = tokenCountResult.tokens;
-      const includeInEmbedding = input.metadata?.includeInEmbedding !== false;
-      const includeInLcm = input.metadata?.includeInLcm !== false;
-      const projectionPolicyKey =
-        stringField(input.metadata ?? {}, "projectionPolicyKey") ?? null;
-      const projectionPolicyRevision =
-        numberField(input.metadata ?? {}, "projectionPolicyRevision") ?? null;
-      const projectionAlgorithmVersion =
-        stringField(input.metadata ?? {}, "projectionVersion") ?? null;
-      const tokenCounter = tokenCounterIdentity(tokenCountResult);
-      const previousProjection =
-        input.idempotencyKey?.startsWith("projection:") === true
-          ? (
-              await pool.query<{ id: string; source_hash: string | null }>(
-                `
-                  select id, source_hash
-                  from memory_events
-                  where owner_user_id = $1
-                    and visibility = $2::visibility_scope
-                    and idempotency_key = $3
-                    and invalidated_at is null
-                  limit 1
-                `,
-                [ownerUserId, input.visibility, input.idempotencyKey]
-              )
-            ).rows[0]
-          : undefined;
-
-      type MemoryEventRow = {
-        id: string;
-        owner_user_id: string | null;
-        visibility: Visibility;
-        event_type: MemoryEventType;
-        session_id: string | null;
-        turn_id: string | null;
-        token_count: number | null;
-        seal_reason: string | null;
-        payload: MemoryEventPayload;
-        created_at: Date;
-      };
-
-      const persistMemoryEventEncryptedPayload = async (
-        row: MemoryEventRow,
-        plaintextPayload: MemoryEventPayload,
-        client: pg.Pool | pg.PoolClient = pool
-      ): Promise<void> => {
-        if (!options.envelopeEncryptionProvider) {
-          return;
-        }
-        await upsertEncryptedFieldPayloadWithClient(
-          client,
-          { userId: ownerUserId },
-          options.envelopeEncryptionProvider,
-          {
-            sourceTable: "memory_events",
-            sourceId: row.id,
-            sourceColumn: "payload",
-            plaintext: plaintextPayload,
-            rowFamily: "memory_event",
-            scope: {
-              tenantId: ownerUserId,
-              projectId:
-                typeof plaintextPayload.projectId === "string"
-                  ? plaintextPayload.projectId
-                  : null,
-              objectClass: "memory_event"
-            },
-            aad: {
-              eventType: row.event_type,
-              sessionId: row.session_id,
-              turnId: row.turn_id,
-              actor: plaintextPayload.actor
-            }
-          }
-        );
-      };
-
-      const upsertMemoryEventSql = `
-      with refreshed as (
-        update memory_events
-        set
-          source_runtime = $5,
-          capture_method = $6,
-          session_id = coalesce($7, memory_events.session_id),
-          turn_id = coalesce($8, memory_events.turn_id),
-          source_hash = $10,
-          payload = $11,
-          include_in_embedding = $17,
-          include_in_lcm = $18,
-          projection_policy_key = $19,
-          projection_policy_revision = $20,
-          projection_algorithm_version = $21,
-          token_counter = $22,
-          token_count = $12,
-          seal_reason = coalesce($13, memory_events.seal_reason),
-          captured_at = coalesce($14::timestamptz, now()),
-          source_event_time = coalesce($15, memory_events.source_event_time),
-          source_sequence = coalesce($16, memory_events.source_sequence),
-          invalidated_at = null,
-          invalidation_reason = null,
-          updated_at = now()
-        where $9::text like 'projection:%'
-          and memory_events.idempotency_key = $9
-          and memory_events.visibility = $3::visibility_scope
-          and memory_events.owner_user_id = $2
-        returning
-          id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, payload, created_at
-      ),
-      inserted as (
-        insert into memory_events (
-          actor_user_id,
-          owner_user_id,
-          visibility,
-          event_type,
-          source_runtime,
-          capture_method,
-          session_id,
-          turn_id,
-          idempotency_key,
-          source_hash,
-          payload,
-          include_in_embedding,
-          include_in_lcm,
-          projection_policy_key,
-          projection_policy_revision,
-          projection_algorithm_version,
-          token_counter,
-          token_count,
-          seal_reason,
-          captured_at,
-          source_event_time,
-          source_sequence
-        )
-        select
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $17, $18, $19, $20, $21, $22, $12, $13,
-          coalesce($14::timestamptz, now()), $15, $16
-        where not exists (select 1 from refreshed)
-        on conflict do nothing
-        returning
-          id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, payload, created_at
-      )
-      select * from refreshed
-      union all
-      select * from inserted
-    `;
-      const upsertMemoryEventParams = [
-        actor.userId,
-        ownerUserId,
-        input.visibility,
-        input.eventType,
-        input.sourceRuntime ?? null,
-        input.captureMethod ?? "mcp",
-        input.sessionId ?? null,
-        input.turnId ?? null,
-        input.idempotencyKey ?? null,
-        input.sourceHash ?? null,
-        payloadForStorage,
-        tokenCount,
-        input.sealReason ?? null,
-        capturedAt,
-        sourceEventTime,
-        input.sourceSequence ?? null,
-        includeInEmbedding,
-        includeInLcm,
-        projectionPolicyKey,
-        projectionPolicyRevision,
-        projectionAlgorithmVersion,
-        tokenCounter
-      ];
-
-      const upsertedRow = suppressPlaintextPayload
-        ? await (async (): Promise<MemoryEventRow | undefined> => {
-            const client = await pool.connect();
-            try {
-              await client.query("begin");
-              const result = await client.query<MemoryEventRow>(
-                upsertMemoryEventSql,
-                upsertMemoryEventParams
-              );
-              const row = result.rows[0];
-              if (row) {
-                await persistMemoryEventEncryptedPayload(row, payload, client);
-              }
-              await client.query("commit");
-              return row;
-            } catch (error) {
-              await client.query("rollback");
-              throw error;
-            } finally {
-              client.release();
-            }
-          })()
-        : await (async (): Promise<MemoryEventRow | undefined> => {
-            const result = await pool.query<MemoryEventRow>(
-              upsertMemoryEventSql,
-              upsertMemoryEventParams
-            );
-            const row = result.rows[0];
-            if (row) {
-              await persistMemoryEventEncryptedPayload(row, payload);
-            }
-            return row;
-          })();
-
-      const insertedRow = upsertedRow;
-      if (insertedRow) {
-        if (
-          previousProjection &&
-          previousProjection.id === insertedRow.id &&
-          previousProjection.source_hash !== (input.sourceHash ?? null)
-        ) {
-          await invalidateDerivedMemoryForMemoryEvents(pool, [insertedRow.id]);
-        }
-        const hydratedRow = {
-          ...insertedRow,
-          payload
-        };
-        await linkMemoryEventSources(
-          pool,
-          insertedRow.id,
-          rawConversationItemIds
-        );
-        await applyProvisionalCapturedSessionTitle(pool, {
-          ownerUserId,
-          sessionId: insertedRow.session_id,
-          actor: input.actor,
-          content: input.content,
-          metadata: input.metadata
-        });
-        return mapMemoryEvent(hydratedRow);
-      }
-
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const duplicate = await pool.query<MemoryEventRow>(
-          `
-          select
-            me.id, me.owner_user_id, me.visibility, me.event_type,
-            me.session_id, me.turn_id, me.token_count, me.seal_reason,
-            me.payload, me.created_at
-          from memory_events me
-          where (
-              ($2::text is not null and me.idempotency_key = $2)
-              or ($3::text is not null and me.source_hash = $3)
-            )
-            and me.visibility = 'personal'
-            and me.owner_user_id = $1
-          order by
-            case
-              when $2::text is not null and me.idempotency_key = $2 then 0
-              when $3::text is not null and me.source_hash = $3 then 1
-              else 2
-            end,
-            me.created_at desc
-          limit 1
-        `,
-          [actor.userId, input.idempotencyKey ?? null, input.sourceHash ?? null]
-        );
-        const duplicateRow = duplicate.rows[0];
-        if (duplicateRow) {
-          const duplicatePayload =
-            duplicateRow.payload.contentEncrypted === true
-              ? ((await decryptAuthorizedMemoryEventPayload(
-                  pool,
-                  await resolveMemoryEventEncryptionProvider(duplicateRow.id),
-                  {
-                    ownerUserId: duplicateRow.owner_user_id,
-                    memoryEventId: duplicateRow.id
-                  }
-                )) ?? payload)
-              : duplicateRow.payload;
-          await linkMemoryEventSources(
-            pool,
-            duplicateRow.id,
-            rawConversationItemIds
-          );
-          await persistMemoryEventEncryptedPayload(
-            duplicateRow,
-            duplicatePayload
-          );
-          return mapMemoryEvent({
-            ...duplicateRow,
-            payload: duplicatePayload
-          });
-        }
-        if (attempt < 2) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, 10 * (attempt + 1))
-          );
-        }
-      }
-
-      throw Object.assign(
-        new Error(
-          "Duplicate memory event conflicts with memory outside caller visibility"
-        ),
-        { statusCode: 409 }
-      );
-    },
+    createMemoryEvent: (actor, input) => writeMemoryEvent(actor, input),
 
     async searchMemoryNodes(actor, input) {
       const projected = projectPersonalSelectionQuery(actor.userId, input);

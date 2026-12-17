@@ -30562,7 +30562,81 @@ describeDb("memory repository visibility", () => {
     expect(result.rows).toEqual([{ call_id: id }]);
   });
 
-  it("keeps delayed tool output names linked to the original call id", async () => {
+  it("resolves reused historical tool call IDs within each session", async () => {
+    const owner = await repo.createUser({
+      email: `tool-names-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const names = ["first_tool", "second_tool"];
+    const sessions = [];
+    for (const name of names) {
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId: randomUUID(),
+        sourceRuntime: "codex",
+        idempotencyKey: randomUUID()
+      });
+      sessions.push(session.id);
+      const common = {
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        sourceRecordType: "response_item"
+      } as const;
+      await repo.createConversationItems(actor, {
+        items: [
+          {
+            ...common,
+            sourceSequence: 1,
+            sourceEventType: "function_call",
+            rawJson: {},
+            rawText: name,
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID(),
+            metadata: {
+              transcriptType: "function_call",
+              toolName: name,
+              toolCall: { kind: "call", id: "shared", input: {} }
+            }
+          },
+          {
+            ...common,
+            sourceSequence: 2,
+            sourceEventType: "function_call_output",
+            rawJson: { name: "fallback" },
+            rawText: "output",
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID(),
+            metadata: {
+              transcriptType: "function_call_output",
+              toolCall: { kind: "output", id: "shared", output: "result" }
+            }
+          }
+        ]
+      });
+    }
+    await pool.query(
+      `update conversation_items set projection_work_class = 'historical_import_backfill',
+       projection_status = case when source_sequence = 1 then 'projected' else 'pending' end
+       where session_id = any($1::uuid[])`,
+      [sessions]
+    );
+    await repo.projectPendingConversationItems(actor, {
+      limit: 10,
+      workClass: "historical_import_backfill"
+    });
+    const result = await pool.query<{ tool_name: string }>(
+      "select tool_name from tool_events where session_id = any($1::uuid[]) order by array_position($1::uuid[], session_id)",
+      [sessions]
+    );
+    expect(result.rows.map((row) => row.tool_name)).toEqual(names);
+  });
+
+  const checkToolOutput = async (
+    historical: boolean,
+    together = false,
+    canonical = false
+  ) => {
     const alice = await repo.createUser({
       email: `alice-projection-delayed-tool-${randomUUID()}@example.com`
     });
@@ -30575,97 +30649,186 @@ describeDb("memory repository visibility", () => {
       }
     );
     const callId = `call-delayed-${randomUUID()}`;
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "app_server",
-            sourceRecordType: "response_item",
-            sourceEventType: "function_call",
-            sourceSequence: 1,
-            rawJson: {
-              type: "response_item",
-              payload: {
-                type: "function_call",
-                call_id: callId,
-                name: "exec_command",
-                arguments: { cmd: "date -u +%s" }
-              }
-            },
-            rawText: "Tool call: exec_command",
-            sourceHash: `projection-delayed-tool-call-${randomUUID()}`,
-            idempotencyKey: `projection-delayed-tool-call-${randomUUID()}`,
-            metadata: {
-              transcriptType: "function_call",
-              toolName: "exec_command",
-              toolCall: {
-                kind: "call",
-                id: callId,
-                name: "exec_command",
-                input: { cmd: "date -u +%s" }
+    const project = async () => {
+      if (historical) {
+        await pool.query(
+          "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1 and projection_status = 'pending'",
+          [session.id]
+        );
+      }
+      const result = await repo.projectPendingConversationItems(
+        { userId: alice.id },
+        {
+          limit: together ? 10 : 1,
+          workClass: historical
+            ? "historical_import_backfill"
+            : "live_capture_projection"
+        }
+      );
+      expect(result.rawItemsScanned).toBeGreaterThan(0);
+      return result;
+    };
+    const addPair = async (callId: string, sequence: number) => {
+      const origin = (component: "tool_call" | "tool_result") => {
+        if (!canonical) return {};
+        const identity = {
+          externalThreadId: session.externalSessionId!,
+          externalTurnId: "turn",
+          stableItemId: callId,
+          component
+        };
+        return {
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import" as const,
+          externalThreadId: identity.externalThreadId,
+          externalTurnId: identity.externalTurnId,
+          canonicalStableItemId: callId,
+          canonicalItemKey: codexCanonicalConversationItemKey(identity),
+          observationComponent: component,
+          observationKind: "reconciliation" as const
+        };
+      };
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              sourceRecordType: "response_item",
+              sourceEventType: "function_call",
+              sourceSequence: sequence,
+              ...origin("tool_call"),
+              eventTime: "2026-04-01T12:00:00.000Z",
+              rawJson: {
+                type: "response_item",
+                payload: {
+                  type: "function_call",
+                  call_id: callId,
+                  name: "exec_command",
+                  arguments: { cmd: "date -u +%s" }
+                }
+              },
+              rawText: "Tool call: exec_command",
+              sourceHash: `projection-delayed-tool-call-${randomUUID()}`,
+              idempotencyKey: `projection-delayed-tool-call-${randomUUID()}`,
+              metadata: {
+                transcriptType: "function_call",
+                toolName: "exec_command",
+                toolCall: {
+                  kind: "call",
+                  id: callId,
+                  name: "exec_command",
+                  input: { cmd: "date -u +%s" }
+                }
               }
             }
-          }
-        ]
-      }
-    );
-    await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { limit: 1 }
-    );
+          ]
+        }
+      );
+      if (!together) {
+        await project();
 
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "app_server",
-            sourceRecordType: "response_item",
-            sourceEventType: "function_call_output",
-            sourceSequence: 2,
-            rawJson: {
-              type: "response_item",
-              payload: {
-                type: "function_call_output",
-                call_id: callId,
-                output: "1780026861"
-              }
-            },
-            rawText: "Tool output: 1780026861",
-            sourceHash: `projection-delayed-tool-output-${randomUUID()}`,
-            idempotencyKey: `projection-delayed-tool-output-${randomUUID()}`,
-            metadata: {
-              transcriptType: "function_call_output",
-              toolCall: {
-                kind: "output",
-                id: callId,
-                output: "1780026861"
+        expect(
+          (
+            await pool.query(
+              "select tool_name, tool_response from tool_events where session_id = $1",
+              [session.id]
+            )
+          ).rows
+        ).toEqual([{ tool_name: "exec_command", tool_response: null }]);
+      }
+
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              sourceRecordType: "response_item",
+              sourceEventType: "function_call_output",
+              sourceSequence: sequence + 1,
+              ...origin("tool_result"),
+              eventTime: "2026-04-01T12:00:02.000Z",
+              rawJson: {
+                type: "response_item",
+                payload: {
+                  type: "function_call_output",
+                  call_id: callId,
+                  output: "1780026861"
+                }
+              },
+              rawText: "Tool output: 1780026861",
+              sourceHash: `projection-delayed-tool-output-${randomUUID()}`,
+              idempotencyKey: `projection-delayed-tool-output-${randomUUID()}`,
+              metadata: {
+                transcriptType: "function_call_output",
+                toolCall: {
+                  kind: "output",
+                  id: callId,
+                  output: "1780026861"
+                }
               }
             }
-          }
-        ]
+          ]
+        }
+      );
+    };
+    await addPair(callId, 1);
+    const queries = vi.spyOn(pg.Client.prototype, "query");
+    try {
+      const projected = await project();
+      if (together) {
+        expect(projected.toolEventsCreated).toBe(1);
+        expect(projected.rawItemsScanned).toBe(2);
+        await pool.query(
+          "update conversation_items set projection_status = 'pending' where session_id = $1",
+          [session.id]
+        );
+        const statements = () =>
+          queries.mock.calls.map(([query]) => String(query).trim());
+        expect(
+          statements().some((sql) =>
+            /update tool_events t\s+set tool_response/i.test(sql)
+          )
+        ).toBe(true);
+        expect(statements()).not.toContain("rollback");
+        if (canonical) {
+          // A partial insert must not roll back unrelated evidence.
+          await addPair("fresh-" + callId, 3);
+          await historicalMessages({ userId: alice.id });
+        }
+        queries.mockClear();
+        const replay = await project();
+        expect(replay.toolEventsCreated).toBe(canonical ? 1 : 0);
+        if (canonical) {
+          expect(replay.rawItemsProjected).toBe(6);
+          expect(replay.memoryEventIds.length).toBeGreaterThanOrEqual(2);
+        }
+        expect(statements()).toContain(
+          "rollback to savepoint historical_tool_pairs"
+        );
+        expect(statements()).not.toContain("rollback");
       }
-    );
-    await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { limit: 1 }
-    );
+    } finally {
+      queries.mockRestore();
+    }
 
     const toolEvents = await pool.query<{
+      started_at: Date;
+      completed_at: Date;
       tool_name: string;
       tool_input: unknown;
       tool_response: unknown;
       transcript_item_id: string | null;
     }>(
       `
-        select tool_name, tool_input, tool_response, transcript_item_id
+        select started_at, completed_at, tool_name, tool_input, tool_response, transcript_item_id
         from tool_events
         where session_id = $1
         order by transcript_item_id asc nulls last, id asc
@@ -30673,13 +30836,176 @@ describeDb("memory repository visibility", () => {
       [session.id]
     );
 
-    expect(toolEvents.rows).toHaveLength(1);
+    expect(toolEvents.rows).toHaveLength(canonical ? 2 : 1);
     expect(toolEvents.rows[0]).toMatchObject({
+      started_at: new Date("2026-04-01T12:00:00.000Z"),
+      completed_at: new Date("2026-04-01T12:00:02.000Z"),
       tool_name: "exec_command",
       tool_input: { cmd: "date -u +%s" },
       tool_response: "1780026861"
     });
-    expect(toolEvents.rows[0]?.transcript_item_id).toBe("1");
+    expect(toolEvents.rows[0]?.transcript_item_id).toBe(
+      canonical ? `${callId}:tool_call` : "1"
+    );
+  };
+
+  it("keeps delayed tool output names linked to the original call id", () =>
+    checkToolOutput(false));
+  it("links delayed historical tool outputs across Projection transactions", () =>
+    checkToolOutput(true));
+  it("preserves historical call timing and output on same-pass Projection and replay", () =>
+    checkToolOutput(true, true));
+
+  it("batches canonical historical tool pairs and preserves their transcript identity", () =>
+    checkToolOutput(true, true, true));
+
+  const checkHistoricalReplay = async (
+    repository: MemorySourceRepository,
+    texts: string[]
+  ) => {
+    const owner = await repository.createUser({
+      email: `historical-replay-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = await repository.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex",
+      idempotencyKey: randomUUID()
+    });
+    await repository.createConversationItems(actor, {
+      items: texts.map((text, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        externalTurnId: `turn-${index}`,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "item/completed",
+        sourceSequence: index,
+        rawJson: {
+          method: "item/completed",
+          params: { item: { type: "userMessage", text } }
+        },
+        rawText: text,
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID(),
+        metadata: { transcriptType: "user_message" }
+      }))
+    });
+    const project = async () => {
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill', projection_status = 'pending' where session_id = $1",
+        [session.id]
+      );
+      const result = await repository.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      expect(result.rawItemsProjected).toBe(texts.length);
+      return (
+        await pool.query<{
+          id: string;
+          source_hash: string;
+          source_sequence: string | null;
+          source_order: number | null;
+          work_class: string | null;
+          dispatched_at: Date | null;
+        }>(
+          `select e.id, e.source_hash, ci.source_sequence, link.source_order,
+                job.work_class, job.dispatched_at
+         from memory_events e
+         left join memory_event_sources link on link.memory_event_id = e.id
+         left join conversation_items ci on ci.id = link.conversation_item_id
+         left join conversation_projection_processing_outbox job on job.event_id = e.id
+         where e.session_id = $1 order by ci.source_sequence`,
+          [session.id]
+        )
+      ).rows;
+    };
+    const initial = await project();
+    expect(initial).toHaveLength(texts.length);
+    for (const [index, row] of initial.entries()) {
+      expect(Number(row.source_sequence)).toBe(index);
+      expect(row).toMatchObject({
+        source_order: 0,
+        work_class: "historical_import_backfill",
+        dispatched_at: null
+      });
+    }
+    const replay = async () => {
+      await pool.query(
+        "update memory_events set source_hash = $2 where id = $1",
+        [initial[0]!.id, randomUUID()]
+      );
+      expect(await project()).toEqual(initial);
+    };
+    return { actor, initial, replay, project, session };
+  };
+
+  it("refreshes historical events without duplicating evidence or dispatch on replay", async () => {
+    const { replay } = await checkHistoricalReplay(repo, ["first", "second"]);
+    await replay();
+  });
+
+  it("commits fresh historical events with the page when a sibling is replayed", async () => {
+    const { initial, project, session } = await checkHistoricalReplay(repo, [
+      "existing",
+      "fresh"
+    ]);
+    await pool.query("delete from memory_events where id=$1", [initial[1]!.id]);
+    const mixed = await project();
+    expect(mixed).toHaveLength(2);
+    expect(mixed[0]).toEqual(initial[0]);
+    expect(mixed[1]!.id).not.toBe(initial[1]!.id);
+    const committed = await pool.query(
+      `select 1 from memory_events e
+       join conversation_items ci on ci.session_id=e.session_id and ci.xmin=e.xmin
+       join conversation_projection_processing_outbox o on o.event_id=e.id and o.xmin=e.xmin
+       where e.session_id=$1 and e.id=$2 and ci.projection_status='projected'`,
+      [session.id, mixed[1]!.id]
+    );
+    expect(committed.rowCount).toBe(2);
+  });
+
+  it("keeps historical event ciphertext attached to the right evidence across pages and replay", async () => {
+    await withPaidManagedCloudProfile(async () => {
+      const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+        Buffer.alloc(32, 11).toString("base64")
+      );
+      const repository = createMemorySourceRepository(pool, {
+        envelopeEncryptionProvider: provider
+      });
+      const texts = Array.from(
+        { length: 35 },
+        (_, i) => "private import " + i + " " + randomUUID()
+      );
+      const { actor, initial, replay } = await checkHistoricalReplay(
+        repository,
+        texts
+      );
+      const verifyCiphertext = async () => {
+        const stored = await pool.query<{ payload: Record<string, unknown> }>(
+          "select payload from memory_events where id=any($1::uuid[])",
+          [initial.map((r) => r.id)]
+        );
+        expect(stored.rows).toHaveLength(texts.length);
+        for (const { payload } of stored.rows) {
+          expect(payload.contentEncrypted).toBe(true);
+          expect(JSON.stringify(payload)).not.toContain("private import");
+        }
+        for (const [index, event] of initial.entries()) {
+          await expect(
+            repository.decryptAuthorizedEncryptedField(actor, provider, {
+              sourceTable: "memory_events",
+              sourceId: event.id,
+              sourceColumn: "payload"
+            })
+          ).resolves.toMatchObject({ plaintext: { content: texts[index] } });
+        }
+      };
+      await verifyCiphertext();
+      await replay();
+      await verifyCiphertext();
+    });
   });
 
   it("merges tool outputs that arrive before the matching call", async () => {
@@ -32615,6 +32941,240 @@ describeDb("memory repository visibility", () => {
     }
   );
 
+  const waitForWaiter = async (pid: number) =>
+    vi.waitFor(
+      async () => {
+        const waiting = await pool.query<{ pid: number }>(
+          "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+          [pid]
+        );
+        expect(waiting.rowCount).toBeGreaterThan(0);
+        return waiting.rows[0]!.pid;
+      },
+      { timeout: 3000 }
+    );
+
+  it("accounts for historical event encryption before admitting another turn", async () => {
+    const { actor, session } = await historicalMessages();
+    const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+      Buffer.alloc(32, 11).toString("base64")
+    );
+    let now = Date.now();
+    const repository = createMemorySourceRepository(pool, {
+      envelopeEncryptionProvider: {
+        ...provider,
+        encrypt(input) {
+          if (input.provenance.sourceTable === "memory_events") now += 101;
+          return provider.encrypt(input);
+        }
+      }
+    });
+    const pass = () =>
+      repository.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        maxRuntimeMs: 100
+      });
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const first = await pass();
+      expect(first.rawItemsProjected).toBe(1);
+      expect(first.memoryEventIds).toHaveLength(1);
+      const statuses = await pool.query(
+        "select projection_status from conversation_items where session_id=$1 order by source_sequence",
+        [session.id]
+      );
+      expect(statuses.rows).toEqual([
+        { projection_status: "projected" },
+        { projection_status: "pending" }
+      ]);
+      const second = await pass();
+      expect(second.rawItemsProjected).toBe(1);
+      expect(second.memoryEventIds).toHaveLength(1);
+      expect(second.memoryEventIds).not.toEqual(first.memoryEventIds);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("honors the historical deadline when the first actionable turn is locked", async () => {
+    const actor = {
+      userId: (
+        await repo.createUser({
+          email: `parked-${randomUUID()}@example.com`
+        })
+      ).id
+    };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex-cli"
+    });
+    await repo.createConversationItems(actor, {
+      items: ["agent_message", "agent_message", "user_message"].map(
+        (type, index) => ({
+          sessionId: session.id,
+          sourceKind: "codex",
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import" as const,
+          externalTurnId: `turn-${index}`,
+          sourceRecordType: "event_msg",
+          sourceEventType: type,
+          sourceSequence: index,
+          eventTime: new Date(Date.now() - 60000 + index).toISOString(),
+          rawJson: {
+            type: "event_msg",
+            payload: { type, message: `turn ${index}` }
+          },
+          rawText: `turn ${index}`,
+          sourceHash: randomUUID(),
+          idempotencyKey: randomUUID(),
+          metadata: { transcriptType: type }
+        })
+      )
+    });
+    await pool.query(
+      "update conversation_items set agent_seal_waiting_at=now() where session_id=$1 and source_sequence < 2",
+      [session.id]
+    );
+    const blocker = await pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query(
+        "select id from conversation_items where session_id=$1 and source_sequence=2 for update",
+        [session.id]
+      );
+      const start = Date.now();
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValueOnce(start)
+        .mockReturnValue(start + 101);
+      try {
+        const pass = await repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          maxRuntimeMs: 100
+        });
+        expect(pass.rawItemsWaitingForAgentSeal).toBe(1);
+      } finally {
+        clock.mockRestore();
+      }
+      const parked = await pool.query(
+        "select id from conversation_items where session_id=$1 and agent_seal_waiting_at is not null",
+        [session.id]
+      );
+      expect(parked.rowCount).toBe(2);
+    } finally {
+      await blocker.query("rollback");
+      blocker.release();
+    }
+  });
+
+  it.each(["session", "source"] as const)(
+    "commits earlier historical work without waiting for a later %s lock",
+    async (resource) => {
+      const { actor, session } = await historicalMessages();
+      const second = await historicalMessages(actor);
+      await pool.query(
+        `update conversation_items
+         set import_observed_at = case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end
+         where owner_user_id=$2`,
+        [session.id, actor.userId]
+      );
+      // Seal reconciliation must also leave the deferred unit untouched.
+      await pool.query(
+        "update conversation_items set agent_seal_waiting_at=now() where session_id=$1",
+        [second.session.id]
+      );
+      const blocker = await pool.connect();
+      let pass: Promise<unknown> | undefined;
+      try {
+        await blocker.query("begin");
+        await blocker.query(
+          resource === "session"
+            ? "select id from sessions where id=$1 for update"
+            : "select id from conversation_items where session_id=$1 for update",
+          [second.session.id]
+        );
+        pass = repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          maxRuntimeMs: 500
+        });
+        const finished = vi.fn();
+        void pass.then(finished, finished);
+        await vi.waitFor(() => expect(finished).toHaveBeenCalled(), {
+          timeout: 3000
+        });
+        await expect(pass).resolves.toMatchObject({ rawItemsProjected: 2 });
+        const pending = await pool.query(
+          "select session_id, agent_seal_waiting_at is not null as parked from conversation_items where owner_user_id=$1 and projection_status='pending'",
+          [actor.userId]
+        );
+        expect(pending.rows).toEqual([
+          { session_id: second.session.id, parked: true },
+          { session_id: second.session.id, parked: true }
+        ]);
+      } finally {
+        await blocker.query("rollback");
+        blocker.release();
+        await pass;
+      }
+      expect(
+        (
+          await repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill",
+            maxRuntimeMs: 500
+          })
+        ).rawItemsProjected
+      ).toBe(2);
+    }
+  );
+
+  it.each(["publication", "exclusion"] as const)(
+    "allows concurrent %s to finish before historical Projection locks its dependencies",
+    async (operation) => {
+      const { actor, session } = await historicalMessages();
+      const second = await historicalMessages(actor);
+      const client = await pool.connect();
+      let pass: Promise<unknown> | undefined;
+      try {
+        await client.query("begin");
+        // Reproduce the lock taken by PDS close or a source exclusion.
+        const locked = await client.query<{ pid: number }>(
+          operation === "publication"
+            ? "select pg_backend_pid() as pid from sessions where id=$1 for update"
+            : "select pg_backend_pid() as pid from conversation_items where session_id=$1 for update",
+          [second.session.id]
+        );
+        pass = repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill"
+        });
+        await waitForWaiter(locked.rows[0]!.pid);
+        if (operation === "publication") {
+          const raw = await client.query(
+            "select id from conversation_items where session_id=$1 order by source_sequence for update nowait",
+            [second.session.id]
+          );
+          expect(raw.rowCount).toBe(2);
+        } else {
+          await client.query("set local lock_timeout = '500ms'");
+          await client.query(
+            "update conversation_items set memory_excluded_at=now() where session_id=$1",
+            [second.session.id]
+          );
+        }
+        await client.query("commit");
+      } finally {
+        await client.query("rollback");
+        client.release();
+        await pass;
+      }
+      const counts = await pool.query(
+        "select session_id, count(*)::int as n from messages where session_id=any($1::uuid[]) group by session_id",
+        [[session.id, second.session.id]]
+      );
+      expect(counts.rows).toContainEqual({ session_id: session.id, n: 2 });
+      expect(counts.rows).toHaveLength(operation === "publication" ? 2 : 1);
+    }
+  );
+
   it("lets Approval Activity correction finish alongside a multi-session historical pass", async () => {
     const { actor, session } = await historicalMessages();
     const second = await historicalMessages(actor);
@@ -32626,22 +33186,10 @@ describeDb("memory repository visibility", () => {
       [session.id, second.session.id, actor.userId]
     );
     const blocker = await pool.connect();
-    const waitForWaiter = async (pid: number) =>
-      vi.waitFor(
-        async () => {
-          const waiting = await pool.query<{ pid: number }>(
-            "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
-            [pid]
-          );
-          expect(waiting.rowCount).toBeGreaterThan(0);
-          return waiting.rows[0]!.pid;
-        },
-        { timeout: 3000 }
-      );
     const tasks: Promise<unknown>[] = [];
     try {
       await blocker.query("begin");
-      // Pause Projection at the first source row after it has locked both counters.
+      // Pause Projection while it holds the shared correction lock.
       const locked = await blocker.query<{ pid: number }>(
         "select pg_backend_pid() as pid from conversation_items where session_id=$1 for update",
         [session.id]
@@ -32688,8 +33236,10 @@ describeDb("memory repository visibility", () => {
       this: unknown,
       ...args: unknown[]
     ) {
-      const [text, values]: unknown[] = args;
-      if (typeof text === "string" && /insert into messages/i.test(text)) {
+      const [query, params] = args as [string | pg.QueryConfig, unknown?];
+      const { text, values } =
+        typeof query === "string" ? { text: query, values: params } : query;
+      if (/insert into messages/i.test(text)) {
         onInsert(Array.isArray(values) ? values : []);
       }
       return original.apply(this, args);

@@ -941,6 +941,41 @@ multi-session pass locks those counters in session and visibility order.
 Projection waits for all encrypted chunk reads before releasing the connection.
 Live and targeted Projection keep their per-item behaviour.
 
+Historical Projection locks Captured Sessions before their Conversation Items
+and then locks the backlog counters. This matches the order used by Personal
+Device Sync publication and source exclusion. If another transaction holds
+a conflicting Session or source row lock, a time-bounded pass stops before
+that selection unit. Earlier complete units can commit and the remaining
+items stay pending for a later pass. Projection checks ordinary item revisions
+together under row locks in ID order. Logical items assembled from multiple
+records retain individual checks. Repeated plaintext display and event writes
+use named statements on the transaction connection. A tool name on the current item takes precedence
+over lookup by call ID. Historical plaintext tool writes resolve missing names
+in one query per pass, matching each call within its owner and session and
+preferring the earliest observed name. Evidence links are inserted together per event and
+role, preserving their input positions and checking owner and visibility.
+
+For small batches of new, ordered plaintext tool pairs, Historical Projection
+inserts calls together and then updates them with their outputs. Keeping the
+two operations preserves Personal Selection change tracking and graph
+notifications. Encrypted display writes and mixed histories use ordered
+upserts. If a call already exists, a savepoint rolls back just the tool inserts
+before ordered upserts resume in the same pass. Other write failures still
+roll back the pass before per-item retry.
+
+Historical Projection inserts up to 32 new Memory Events per statement,
+checking session access and linking evidence in the same statement. It
+matches returned IDs by idempotency key before storing encrypted content
+and supporting evidence within the transaction. A time-bounded pass finishes
+the current segment’s event writes and encryption before checking whether
+another segment fits. It writes processing outbox records together before
+the pass commits. Existing events reuse their prepared data with the usual
+refresh and invalidation rules inside that transaction. Failed
+validation still rolls back the page and retries individually. Successful
+inserts and refreshes reuse the submitted payload instead
+of fetching the same JSON again. Duplicate recovery still reads the stored
+payload. Dispatch still starts from committed work.
+
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
 capacity, or dynamic dispatch priority. KOE-355 owns those guarantees.
