@@ -368,13 +368,12 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
       if (!tokenizer && !cache.counts) {
         // Avoid building both indexes for a large, high-diversity first input.
         if (text.length >= 1024) {
+          const probe = new Set<string>();
           for (const match of text.matchAll(pieces)) {
-            cache.sample.add(match[0]);
-            if (cache.sample.size >= 96)
-              return countTokensForModel(text, options);
+            probe.add(match[0]);
+            if (probe.size >= 96) return countTokensForModel(text, options);
             if (match.index >= 1024) break;
           }
-          cache.sample.clear();
         }
         cache.counts = new Map();
       }
@@ -416,7 +415,7 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
         }
         if (count === undefined) {
           // A lookahead can change the boundary when read out of context.
-          if (isolated.exec(piece)?.[0] !== piece || counts.size >= 20_000) {
+          if (isolated.exec(piece)?.[0] !== piece) {
             return countTokensForModel(text, options);
           }
           count = tokenizer
@@ -426,7 +425,8 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
             cache.counts = undefined;
             return countTokensForModel(text, options);
           }
-          if (piece.length < 80) counts.set(piece, count);
+          if (piece.length < 80 && counts.size < 20_000)
+            counts.set(piece, count);
         }
         tokens += count;
       }
