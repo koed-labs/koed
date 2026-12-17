@@ -3130,7 +3130,7 @@ describeDb("journal-backed historical import repository", () => {
     });
   });
 
-  it("replays an acknowledged batch with live readiness and no duplicate rows", async () => {
+  const prepareReplayBatch = async () => {
     const repo = createMemorySourceRepository(pool);
     const owner = await repo.createUser({
       email: `historical-replay-${randomUUID()}@example.com`
@@ -3176,6 +3176,25 @@ describeDb("journal-backed historical import repository", () => {
         })
       ]
     };
+    return { repo, owner, fixture, run, input };
+  };
+
+  it("counts canonical results in a receipt, including duplicate observations only on an advancing batch", async () => {
+    const { repo, owner, fixture, input } = await prepareReplayBatch();
+    const batch = { ...input, items: [...input.items, ...input.items] };
+    const submit = () =>
+      repo.ingestHistoricalImportBatchReceipt({ userId: owner.id }, batch);
+    await expect(submit()).resolves.toEqual({ itemCount: 2, replayed: false });
+    await expect(submit()).resolves.toEqual({ itemCount: 0, replayed: true });
+    const stored = await pool.query(
+      "select id from conversation_items where session_id = $1",
+      [fixture.sessionId]
+    );
+    expect(stored.rows).toHaveLength(1);
+  });
+
+  it("replays an acknowledged batch with live readiness and no duplicate rows", async () => {
+    const { repo, owner, fixture, run, input } = await prepareReplayBatch();
     const first = await repo.ingestHistoricalImportBatch(
       { userId: owner.id },
       input
