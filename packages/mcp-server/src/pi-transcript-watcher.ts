@@ -1,4 +1,5 @@
 import { newConversationsOnly } from "./historical-ingestion-windows.js";
+import type { HistoricalCandidateSelection } from "./historical-ingestion-coordinator.js";
 import { piCaptureRegistrationContext } from "./capture-repository-context.js";
 import { createHash } from "node:crypto";
 import { conversationSourceRewriteGenerationId } from "@koed-labs/shared";
@@ -32,6 +33,7 @@ interface PiWatcherState {
   version: 1;
   activatedAt: string;
   baselines: Record<string, number>;
+  pendingHistory?: Record<string, { sessionId: string; offset: number }>;
   excludedThrough?: Record<string, number>;
 }
 export interface PiTranscriptWatcherHandle {
@@ -73,6 +75,14 @@ const piJournalPageBytes = (env: NodeJS.ProcessEnv): number => {
 
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export const PI_HISTORY_IDENTITY_CHANGED =
+  "pi_historical_source_identity_changed";
+export const piSourceFingerprint = (
+  sessionId: string,
+  transcriptPath: string
+): string =>
+  hash({ adapter: "pi-session-v1", sessionId, path: transcriptPath });
+
 const koedHome = (env: NodeJS.ProcessEnv): string =>
   path.resolve(env.KOED_HOME ?? path.join(os.homedir(), ".koed"));
 const piHome = (env: NodeJS.ProcessEnv): string =>
@@ -337,11 +347,32 @@ const lookupArtifact = async (
   }
 };
 
+type PiHistoryLookup = (
+  sessionId: string
+) => HistoricalCandidateSelection | null | undefined;
+
+// A coordinator without a frozen inventory may still be opening a saved plan.
+// Cache readiness once observed, avoiding a full snapshot for every Session.
+export const piHistoryLookup = (history: {
+  selectionFor(id: string): HistoricalCandidateSelection | undefined;
+  snapshot(): { selectionFrozen: boolean };
+}): PiHistoryLookup => {
+  let ready = false;
+  return (id) => {
+    const selection = history.selectionFor(id);
+    if (selection) return selection;
+    ready ||= history.snapshot().selectionFrozen;
+    return ready ? undefined : null;
+  };
+};
+
 export const processPiTranscriptSignal = async (
   client: MemoryApiClient,
   state: PiWatcherState,
   signal: PiTranscriptWatcherSignal,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  selectionFor?: PiHistoryLookup,
+  ambiguousSession = false
 ): Promise<void> => {
   const target = await verifiedPiSessionPath(signal.transcriptPath, env);
   const identity = piSessionIdentity(target);
@@ -350,9 +381,86 @@ export const processPiTranscriptSignal = async (
   const file = await stat(target);
   const boundary = newlineTerminatedTranscriptBoundary(target);
   let artifact = await lookupArtifact(client, identity.id);
-  const baseline =
-    state.baselines[target] ??
-    (file.birthtimeMs < Date.parse(state.activatedAt) ? boundary : 0);
+  const liveOnly =
+    env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" || newConversationsOnly(env);
+  let baseline = state.baselines[target];
+  if (baseline === undefined) {
+    baseline = file.birthtimeMs < Date.parse(state.activatedAt) ? boundary : 0;
+    // History can freeze a prefix before either side registers the artifact.
+    // Do not move the start of live Capture past records appended since then.
+    const selected =
+      !liveOnly && baseline > 0 ? selectionFor?.(identity.id) : undefined;
+    const pending = state.pendingHistory?.[target];
+    if (selected === null) {
+      // Preserve the first observed boundary for a Session outside the plan.
+      // A later selection can still supply the authoritative prefix.
+      if (!(await policyAllowsCapture(client, signal)))
+        (state.excludedThrough ??= {})[target] = boundary;
+      if (pending?.sessionId !== identity.id)
+        (state.pendingHistory ??= {})[target] = {
+          sessionId: identity.id,
+          offset: boundary
+        };
+      return;
+    }
+    if (
+      !liveOnly &&
+      selectionFor &&
+      baseline > 0 &&
+      pending?.sessionId === identity.id
+    ) {
+      if (
+        !Number.isSafeInteger(pending.offset) ||
+        pending.offset <= 0 ||
+        pending.offset > boundary ||
+        newlineTerminatedTranscriptBoundary(target, pending.offset) !==
+          pending.offset
+      )
+        throw new Error("pi_session_invalid_pending_boundary");
+      baseline = pending.offset;
+    }
+    if (
+      selected?.aiClient === "pi" &&
+      selected.candidateId === identity.id &&
+      selected.adapterState?.projectId === identity.cwd &&
+      (selected.terminalState !== "skipped" ||
+        (selected.terminalReason === PI_HISTORY_IDENTITY_CHANGED &&
+          (artifact?.sourceFingerprint ||
+            selected.adapterState.sourceFingerprint)))
+    ) {
+      // Existing selections predate source fingerprints. With multiple copies
+      // wait for the registered artifact to identify the selected file.
+      const selectedFingerprint =
+        artifact?.sourceFingerprint ?? selected.adapterState.sourceFingerprint;
+      if (selectedFingerprint === undefined && ambiguousSession)
+        throw new Error("pi_session_ambiguous_history_source");
+      if (
+        selectedFingerprint !== undefined &&
+        selectedFingerprint !== piSourceFingerprint(identity.id, target)
+      ) {
+        if (ambiguousSession || artifact) return;
+        // A lone replacement cannot inherit another file's history. Give it
+        // the usual first-scan baseline so future appends are still visible.
+      } else {
+        // The immutable journal wins if rediscovery selected a different copy.
+        const offset =
+          artifact?.sourceFingerprint &&
+          selected.adapterState.sourceFingerprint !== undefined &&
+          artifact.sourceFingerprint !== selected.adapterState.sourceFingerprint
+            ? artifact.liveStartOffset
+            : selected.frontierOffset;
+        if (
+          !Number.isSafeInteger(offset) ||
+          offset < 0 ||
+          offset > boundary ||
+          newlineTerminatedTranscriptBoundary(target, offset) !== offset
+        )
+          throw new Error("pi_session_invalid_history_boundary");
+        baseline = offset;
+      }
+    }
+  }
+  if (state.pendingHistory) delete state.pendingHistory[target];
   state.baselines[target] = baseline;
   const excludedThrough = (state.excludedThrough ??= {});
   if (!artifact && boundary === baseline) return;
@@ -368,10 +476,7 @@ export const processPiTranscriptSignal = async (
   if (artifact && file.size < artifact.providerCursorOffset)
     throw new Error("pi_session_truncated");
   const journalStartOffset =
-    artifact?.journalStartOffset ??
-    (env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" || newConversationsOnly(env)
-      ? captureBaseline
-      : 0);
+    artifact?.journalStartOffset ?? (liveOnly ? captureBaseline : 0);
   const journalStartLine =
     artifact?.journalStartLine ??
     (await countTranscriptLines(target, journalStartOffset));
@@ -401,11 +506,7 @@ export const processPiTranscriptSignal = async (
       parentSourceComponentId: null,
       contentFraming: "jsonl",
       externalSessionId: identity.id,
-      sourceFingerprint: hash({
-        adapter: "pi-session-v1",
-        sessionId: identity.id,
-        path: target
-      }),
+      sourceFingerprint: piSourceFingerprint(identity.id, target),
       artifactFormat: "pi_session_jsonl",
       artifactFormatVersion: 1,
       journalStartOffset,
@@ -607,7 +708,8 @@ export const processPiTranscriptSignal = async (
 
 export const startPiTranscriptWatcher = (
   client: MemoryApiClient = new MemoryApiClient(defaultConfig()),
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  selectionFor?: PiHistoryLookup
 ): PiTranscriptWatcherHandle => {
   const state = loadState(env);
   const directory = signalDirectory(env);
@@ -642,9 +744,23 @@ export const startPiTranscriptWatcher = (
         pending.set(`${signal.sourceSessionId}\0${signal.transcriptPath}`, {
           signal
         });
+      const sessionCounts = new Map<string, number>();
+      if (selectionFor) {
+        for (const { signal } of pending.values()) {
+          const id = signal.sourceSessionId;
+          sessionCounts.set(id, (sessionCounts.get(id) ?? 0) + 1);
+        }
+      }
       for (const value of pending.values()) {
         try {
-          await processPiTranscriptSignal(client, state, value.signal, env);
+          await processPiTranscriptSignal(
+            client,
+            state,
+            value.signal,
+            env,
+            selectionFor,
+            (sessionCounts.get(value.signal.sourceSessionId) ?? 0) > 1
+          );
           persistState(env, state);
           if (value.target) fs.rmSync(value.target, { force: true });
         } catch (error) {

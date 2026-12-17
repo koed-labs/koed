@@ -56,6 +56,10 @@ export interface HistoricalProviderAdapter<Candidate> {
     anchorAt?: string
   ): Promise<readonly Candidate[]>;
   candidateId(candidate: Candidate): string;
+  matchesFrozenSource?(
+    candidate: Candidate,
+    selection: HistoricalCandidateSelection
+  ): boolean;
   selectCandidates(
     candidates: readonly Candidate[],
     now: Date
@@ -831,8 +835,18 @@ const openCoordinator = <Candidate>(
     // a complete inventory can establish or extend its historical window.
     if (needsPlan && (!inventoryComplete || rangePlan)) return;
     const previousCandidates = needsPlan ? new Map(candidates) : undefined;
+    // Multiple paths can share a provider ID. Prefer the frozen source
+    // within this inventory regardless of directory enumeration order.
+    const matched = new Set<string>();
     for (const candidate of offered) {
-      candidates.set(input.adapter.candidateId(candidate), candidate);
+      const id = input.adapter.candidateId(candidate);
+      if (input.adapter.matchesFrozenSource) {
+        if (matched.has(id)) continue;
+        const selected = selectionById.get(id);
+        if (selected && input.adapter.matchesFrozenSource(candidate, selected))
+          matched.add(id);
+      }
+      candidates.set(id, candidate);
     }
     const unresolvedIds =
       unresolvedCandidateIds && inventoryComplete

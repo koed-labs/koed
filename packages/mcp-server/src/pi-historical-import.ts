@@ -22,6 +22,8 @@ import {
 import {
   discoverPiTranscriptSignals,
   piSessionIdentity,
+  piSourceFingerprint,
+  PI_HISTORY_IDENTITY_CHANGED,
   readPiTranscriptBaselines,
   readPiWatcherActivation,
   verifiedPiSessionPath,
@@ -152,7 +154,8 @@ class PiHistoricalRegistrationBoundaryError extends Error {
   constructor(
     readonly diagnosticCode:
       | typeof PI_HISTORICAL_FRONTIER_CONFLICT
-      | typeof PI_HISTORICAL_FRONTIER_UNTERMINATED,
+      | typeof PI_HISTORICAL_FRONTIER_UNTERMINATED
+      | typeof PI_HISTORY_IDENTITY_CHANGED,
     readonly artifactId: string,
     readonly missingHistoricalPrefix = false
   ) {
@@ -190,6 +193,7 @@ export const registerPiHistoricalTranscriptSource = async (
     frontierOffset?: number;
     frontierLine?: number;
     maxBytesPerPass?: number;
+    expectedSourceFingerprint?: string;
   } = {}
 ): Promise<
   Artifact & {
@@ -212,11 +216,13 @@ export const registerPiHistoricalTranscriptSource = async (
     throw new Error("pi_historical_frontier_unavailable");
   }
   const boundary = newlineTerminatedTranscriptBoundary(target, savedBoundary);
-  const fingerprint = hash({
-    adapter: "pi-session-v1",
-    sessionId: identity.id,
-    path: target
-  });
+  const fingerprint = piSourceFingerprint(identity.id, target);
+  if (
+    options.expectedSourceFingerprint &&
+    (fingerprint !== options.expectedSourceFingerprint ||
+      identity.cwd !== signal.cwd)
+  )
+    throw new Error("pi_historical_session_identity_mismatch");
 
   const liveStartLine =
     boundary === savedBoundary &&
@@ -260,6 +266,15 @@ export const registerPiHistoricalTranscriptSource = async (
   let artifact =
     (await lookupPiArtifact(client, identity.id)) ??
     artifactFrom(await client.ensureConversationSourceArtifact(registration));
+  if (
+    options.expectedSourceFingerprint &&
+    artifact.sourceFingerprint !== options.expectedSourceFingerprint
+  )
+    throw new PiHistoricalRegistrationBoundaryError(
+      PI_HISTORY_IDENTITY_CHANGED,
+      artifact.id,
+      true
+    );
   let prefixComponentId: string | undefined;
   try {
     const prefix =
@@ -780,6 +795,15 @@ export const discoverPiHistoricalCandidates = async (
   return candidates;
 };
 
+const matchesFrozenPiSource = (
+  candidate: PiHistoricalCandidate,
+  selection: HistoricalCandidateSelection
+) =>
+  selection.candidateId === candidate.sourceSessionId &&
+  selection.adapterState?.projectId === candidate.cwd &&
+  selection.adapterState.sourceFingerprint ===
+    piSourceFingerprint(candidate.sourceSessionId, candidate.transcriptPath);
+
 export const createPiHistoricalProviderAdapter = (input: {
   client: MemoryApiClient;
   env?: NodeJS.ProcessEnv;
@@ -838,16 +862,35 @@ export const createPiHistoricalProviderAdapter = (input: {
         anchorAt ? { anchorAt, client: input.client } : undefined
       ),
     candidateId: (candidate) => candidate.sourceSessionId,
+    matchesFrozenSource: matchesFrozenPiSource,
     selectCandidates: (candidates, now) =>
       selectHistoricalCandidates({
         aiClient: "pi",
         candidates,
         now,
-        adapterState: (candidate) => ({ projectId: candidate.cwd })
+        adapterState: (candidate) => ({
+          projectId: candidate.cwd,
+          sourceFingerprint: piSourceFingerprint(
+            candidate.sourceSessionId,
+            candidate.transcriptPath
+          )
+        })
       }),
     async processNextBatch({ candidate, selection, runId }) {
       if (!candidate) {
         return { state: "waiting", selection, ...(runId ? { runId } : {}) };
+      }
+      const fingerprint = selection.adapterState?.sourceFingerprint;
+      if (
+        fingerprint !== undefined &&
+        !matchesFrozenPiSource(candidate, selection)
+      ) {
+        return {
+          state: "skipped",
+          selection,
+          ...(runId ? { runId } : {}),
+          diagnosticCode: PI_HISTORY_IDENTITY_CHANGED
+        };
       }
       let currentSelection: HistoricalCandidateSelection = selection;
       if (currentSelection.frontierLine < 0) {
@@ -920,6 +963,9 @@ export const createPiHistoricalProviderAdapter = (input: {
             {
               frontierOffset: currentSelection.frontierOffset,
               frontierLine: currentSelection.frontierLine,
+              ...(typeof fingerprint === "string"
+                ? { expectedSourceFingerprint: fingerprint }
+                : {}),
               maxBytesPerPass: maxJournalBytesPerPass
             }
           );

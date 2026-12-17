@@ -12,6 +12,7 @@ import {
 } from "@koed-labs/server";
 
 import { MemoryApiClient, MemoryApiError } from "../src/index.js";
+import { piSourceFingerprint } from "../src/pi-transcript-watcher.js";
 import { buildPiHistoricalJournalRange } from "../src/pi-session-parser.js";
 import {
   createPiHistoricalProviderAdapter,
@@ -113,6 +114,45 @@ describe("Pi historical transcript registration", () => {
         ]
       ]);
       expect(historicalImportAdmission).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([false, true])(
+    "keeps the frozen Pi source when a second copy is discovered (reverse %s)",
+    async (reverse) => {
+      const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-copy-"));
+      temporaryDirectories.push(koedHome);
+      const original = {
+        sourceSessionId: randomUUID(),
+        cwd: "/project",
+        transcriptPath: "/original.jsonl",
+        latestActivityAt: new Date(Date.now() - 5000).toISOString(),
+        frontierOffset: 100,
+        frontierLine: 1
+      };
+      const copy = { ...original, transcriptPath: "/copy.jsonl" };
+      const adapter = createPiHistoricalProviderAdapter({
+        client: {} as MemoryApiClient,
+        env: {}
+      });
+      delete adapter.discoverCandidates;
+      const seen: string[] = [];
+      adapter.processNextBatch = async ({ candidate, selection }) => {
+        if (candidate) seen.push(candidate.transcriptPath);
+        return { state: "waiting", selection };
+      };
+      const options = { adapter, koedHome, retryMs: 1000 };
+      const first = startHistoricalIngestionCoordinator(options);
+      first.offerCandidates([original]);
+      await first.stop();
+      const resumed = startHistoricalIngestionCoordinator(options);
+      try {
+        resumed.offerCandidates(reverse ? [copy, original] : [original, copy]);
+        await vi.waitFor(() => expect(seen).toHaveLength(1));
+        expect(seen).toEqual([original.transcriptPath]);
+      } finally {
+        await resumed.stop();
+      }
     }
   );
 
@@ -373,7 +413,7 @@ describe("Pi historical transcript registration", () => {
       });
       const candidate = {
         sourceSessionId,
-        transcriptPath,
+        transcriptPath: fs.realpathSync(transcriptPath),
         cwd,
         latestActivityAt: "2026-08-17T00:00:00.000Z",
         frontierOffset: frozenFrontier,
@@ -620,7 +660,10 @@ describe("Pi historical transcript registration", () => {
             providerCursorLine: 2,
             liveStartOffset: activationFrontier,
             liveStartLine: 2,
-            sourceFingerprint: "fingerprint"
+            sourceFingerprint: piSourceFingerprint(
+              sourceSessionId,
+              fs.realpathSync(transcriptPath)
+            )
           }
         })),
         appendConversationSourceSegment: vi.fn()
@@ -634,7 +677,7 @@ describe("Pi historical transcript registration", () => {
       });
       const candidate = {
         sourceSessionId,
-        transcriptPath,
+        transcriptPath: fs.realpathSync(transcriptPath),
         cwd,
         latestActivityAt: "2026-08-17T00:00:00.000Z",
         frontierOffset: invalidBoundary
@@ -760,7 +803,10 @@ describe("Pi automatic historical policy ordering", () => {
       providerCursorLine: 0,
       liveStartOffset: activationFrontier,
       liveStartLine: 11,
-      sourceFingerprint: "fingerprint"
+      sourceFingerprint: piSourceFingerprint(
+        sourceSessionId,
+        fs.realpathSync(transcriptPath)
+      )
     };
     const client = {
       effectiveCapturePolicy: vi.fn(async () => ({
@@ -794,7 +840,7 @@ describe("Pi automatic historical policy ordering", () => {
     });
     const candidate = {
       sourceSessionId,
-      transcriptPath,
+      transcriptPath: fs.realpathSync(transcriptPath),
       cwd,
       latestActivityAt: "2026-08-17T00:01:00.000Z",
       frontierOffset: discoveryFrontier,
