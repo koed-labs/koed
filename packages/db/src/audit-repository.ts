@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lte, sql } from "./drizzle-runtime.js";
 import type pg from "pg";
 import type { KoedDb } from "./connection.js";
 import { auditEvents, teamMemberships, teamWorkspaces } from "./schema.js";

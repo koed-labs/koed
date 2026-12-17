@@ -1,4 +1,5 @@
-import { Queue, Worker } from "bullmq";
+import type { Queue } from "bullmq";
+import { loadBullmq } from "./bullmq-runtime.js";
 import {
   createLocalWorkQueueRepository,
   type DbPool,
@@ -127,6 +128,7 @@ export const createWorkerQueueProducer = <TJobData>(
     };
   }
 
+  const { Queue } = loadBullmq();
   const queue = new Queue<any, any, string>(name, {
     connection: createBullmqConnection(options.redisUrl)
   });
@@ -348,6 +350,7 @@ const reconcileBullmqLegacyPriorities = async (
   connection: ReturnType<typeof createBullmqConnection>,
   logger: WorkerQueueLogger
 ): Promise<void> => {
+  const { Queue } = loadBullmq();
   for (const queueName of queueNames) {
     const queue = new Queue(queueName, { connection });
     try {
@@ -451,6 +454,7 @@ export const createWorkerQueueRuntime = async ({
   const connection = createBullmqConnection(redisUrl);
   await reconcileBullmqLegacyPriorities(workerQueueNames, connection, logger);
 
+  const { Worker } = loadBullmq();
   const workers = workerQueueNames.map((queueName) => {
     const worker = new Worker<unknown>(
       queueName,

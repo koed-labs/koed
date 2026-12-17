@@ -7,32 +7,45 @@ const bullQueue = vi.hoisted(() => ({
   getJobs: vi.fn()
 }));
 
-vi.mock("bullmq", () => ({
-  Queue: class {
-    name: string;
-    add = bullQueue.add;
-    close = bullQueue.close;
-    getJobCounts = bullQueue.getJobCounts;
-    getJobs = bullQueue.getJobs;
+vi.mock("./bullmq-runtime.js", () => ({
+  loadBullmq: vi.fn(() => ({
+    Queue: class {
+      name: string;
+      add = bullQueue.add;
+      close = bullQueue.close;
+      getJobCounts = bullQueue.getJobCounts;
+      getJobs = bullQueue.getJobs;
 
-    constructor(name: string) {
-      this.name = name;
-    }
+      constructor(name: string) {
+        this.name = name;
+      }
 
-    toKey(type: string) {
-      return `bull:${this.name}:${type}`;
+      toKey(type: string) {
+        return `bull:${this.name}:${type}`;
+      }
+    },
+    Worker: class {
+      close = vi.fn();
+      on = vi.fn();
     }
-  },
-  Worker: class {
-    close = vi.fn();
-    on = vi.fn();
-  }
+  }))
 }));
 
+import { loadBullmq } from "./bullmq-runtime.js";
 import {
   createWorkerQueueProducer,
   createWorkerQueueRuntime
 } from "./queue.js";
+
+const loadsDuringImport = vi.mocked(loadBullmq).mock.calls.length;
+
+beforeEach(() => {
+  vi.mocked(loadBullmq).mockClear();
+});
+
+it("imports the queue module without loading BullMQ", () => {
+  expect(loadsDuringImport).toBe(0);
+});
 
 const createRepository = () => ({
   enqueue: vi.fn().mockResolvedValue({ id: 1 }),
@@ -75,6 +88,7 @@ describe("createWorkerQueueProducer", () => {
     await expect(
       queue.add("embed-source", { sourceId: "event-1" }, { jobId: "job-1" })
     ).resolves.toEqual({ id: 1 });
+    expect(loadBullmq).not.toHaveBeenCalled();
     expect(repository.enqueue).toHaveBeenCalledWith({
       queueName: "memory-embed",
       jobName: "embed-source",
@@ -102,6 +116,7 @@ describe("createWorkerQueueProducer", () => {
     );
     await queue.add("embed-source", { sourceId: "live" }, { priority: 5 });
 
+    expect(loadBullmq).toHaveBeenCalled();
     expect(bullQueue.add.mock.calls.map((call) => call[2]?.priority)).toEqual([
       20, 5
     ]);
@@ -201,6 +216,7 @@ describe("createWorkerQueueRuntime", () => {
     await new Promise((resolve) => setImmediate(resolve));
     await runtime.close();
 
+    expect(loadBullmq).not.toHaveBeenCalled();
     expect(handleJob).toHaveBeenCalledWith("memory-embed", {
       sourceId: "event-1"
     });
