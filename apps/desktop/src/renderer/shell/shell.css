@@ -833,43 +833,6 @@
   align-content: start;
   min-block-size: 0;
   overflow-y: auto;
-  scrollbar-color: var(--border) transparent;
-  scrollbar-width: thin;
-}
-
-@supports selector(::-webkit-scrollbar) {
-  .desktop-sidebar-recents-section > .desktop-sidebar-items {
-    scrollbar-color: auto;
-    scrollbar-width: auto;
-  }
-
-  .desktop-sidebar-recents-section > .desktop-sidebar-items::-webkit-scrollbar {
-    width: 10px;
-  }
-
-  .desktop-sidebar-recents-section
-    > .desktop-sidebar-items::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  .desktop-sidebar-recents-section
-    > .desktop-sidebar-items::-webkit-scrollbar-thumb {
-    background: var(--border);
-    background-clip: padding-box;
-    border: 3px solid transparent;
-    border-radius: 999px;
-    min-height: 32px;
-  }
-
-  .desktop-sidebar-recents-section
-    > .desktop-sidebar-items::-webkit-scrollbar-thumb:hover {
-    background-color: var(--muted-foreground);
-  }
-
-  .desktop-sidebar-recents-section
-    > .desktop-sidebar-items::-webkit-scrollbar-button {
-    display: none;
-  }
 }
 
 .desktop-sidebar-recents-section > header {

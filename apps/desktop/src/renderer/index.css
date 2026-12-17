@@ -2,6 +2,7 @@
 @import "@koed-labs/ui/tailwind.css";
 @import "@koed-labs/ui/tokens.css";
 @import "@koed-labs/ui/base.css";
+@import "./scrollbars.css";
 @import "./markdown/secure-markdown.css";
 @import "./conversation/source-diff.css";
 @source "../../../../packages/ui/src";

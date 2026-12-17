@@ -105,23 +105,34 @@ const run = async () => {
     })()`);
     const projectColumns = await sidebarColumns("projects");
     assert.ok(projectColumns, "an expanded Project has a conversation");
-    for (const section of ["projects", "anchors"]) {
+    const assertScrollbar = async (selector) => {
+      if (await evaluate("matchMedia('(forced-colors: active)').matches"))
+        return;
       const scrollbar = await evaluate(`(() => {
-        const list = document.querySelector(".v1-nav-${section}");
+        const list = document.querySelector(${JSON.stringify(selector)});
         const thumb = getComputedStyle(list, "::-webkit-scrollbar-thumb");
         return {
           mode: getComputedStyle(list).scrollbarWidth,
           width: getComputedStyle(list, "::-webkit-scrollbar").width,
+          height: getComputedStyle(list, "::-webkit-scrollbar").height,
           border: thumb.borderLeftWidth,
           minHeight: thumb.minHeight
         };
       })()`);
       assert.deepEqual(
         scrollbar,
-        { mode: "auto", width: "10px", border: "3px", minHeight: "32px" },
-        `${section} uses the shared scrollbar style`
+        {
+          mode: "auto",
+          width: "10px",
+          height: "10px",
+          border: "3px",
+          minHeight: "32px"
+        },
+        `${selector} uses the shared scrollbar style`
       );
-    }
+    };
+    await assertScrollbar(".v1-nav-projects");
+    await assertScrollbar(".v1-nav-anchors");
     const sectionSizes = () =>
       evaluate(`(() => {
         const rect = name => document.querySelector(".v1-nav-" + name).getBoundingClientRect();
@@ -240,6 +251,8 @@ const run = async () => {
       })()`),
       "Wide code scrolls inside the user message without pushing the bubble outside its column"
     );
+    await assertScrollbar(".v1-conversation-scroll");
+    await assertScrollbar(".v1-conversation-message.is-user pre");
     // Hovering a tracked row swaps its live marker for the Actions button in
     // the same place, as a row's time does.
     await window.loadFile(page, { query: { sidebar: "1", kin: "1" } });
@@ -360,6 +373,32 @@ const run = async () => {
       "a pointer click on Summarize starts one summary"
     );
     window.setContentSize(1440, 1000);
+    await window.loadFile(page, { query: { projects: "1" } });
+    await waitFor(
+      `!!document.querySelector('button[aria-label="Settings"]')`,
+      "Settings"
+    );
+    // The validation profile starts with no clients. Give History a list to scroll.
+    await evaluate(`(() => {
+      const api = window.koedDesktop;
+      const invoke = api.invoke;
+      api.invoke = async (command, args) => {
+        const result = await invoke(command, args);
+        if (command === "status") result.codex = { state: "healthy", configured: true };
+        return result;
+      };
+    })()`);
+    await click('button[aria-label="Settings"]', "");
+    await assertScrollbar(".settings-scroll");
+    await click("#v1-settings-tab-history", "History");
+    await waitFor(
+      "!!document.querySelector('.history-settings .choose')",
+      "History clients"
+    );
+    await assertScrollbar(".history-settings .choose");
+    await click("#v1-settings-tab-services", "Services");
+    await click('[data-settings-page="performance"]', "Performance");
+    await assertScrollbar(".performance-scroll");
     await validateSidebarTour({
       window,
       page,

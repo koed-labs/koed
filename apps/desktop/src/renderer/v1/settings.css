@@ -97,7 +97,6 @@
     min-width: 0;
     overflow: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
     padding: 27px 32px 25px;
   }
   .page-heading {
