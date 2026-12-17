@@ -280,6 +280,12 @@ const watcherStatePath = (
 ): string =>
   path.join(config.koedHome, "state", "codex-transcript-watcher.json");
 
+type DiscoveryPage = {
+  files: string[];
+  cycleComplete: boolean;
+  directoryError?: Error;
+};
+
 type ConversationFrontier = { frontier: number; tailDigest: string };
 
 type WatcherActivationState = {
@@ -462,12 +468,6 @@ const frontierTailDigest = (
     closeSync(descriptor);
   }
   return createHash("sha256").update(buffer).digest("hex");
-};
-
-type DiscoveryPage = {
-  files: string[];
-  cycleComplete: boolean;
-  directoryError?: Error;
 };
 
 class BoundedTranscriptDiscovery {
@@ -986,6 +986,15 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     }
   }
 
+  private async processDiscoveryPage(discovery: DiscoveryPage): Promise<void> {
+    this.metrics.filesDiscovered += discovery.files.length;
+    for (const transcriptPath of discovery.files) {
+      if (this.stopped) break;
+      await this.serviceFilesystemHints();
+      await this.processPathOnce(transcriptPath, this.discoverySweepActive);
+    }
+  }
+
   private async runScan(): Promise<void> {
     this.historyMetadataReads.clear();
     this.historyMetadataFailures.clear();
@@ -1031,12 +1040,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           newest.close();
         }
       }
-      this.metrics.filesDiscovered += discovery.files.length;
-      for (const transcriptPath of discovery.files) {
-        if (this.stopped) break;
-        await this.serviceFilesystemHints();
-        await this.processPathOnce(transcriptPath, this.discoverySweepActive);
-      }
+      await this.processDiscoveryPage(discovery);
       if (discovery.directoryError) {
         if (this.discoverySweepActive) {
           if (discovery.cycleComplete) {
