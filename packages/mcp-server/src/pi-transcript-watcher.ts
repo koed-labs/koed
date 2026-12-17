@@ -388,10 +388,10 @@ export const processPiTranscriptSignal = async (
     baseline = file.birthtimeMs < Date.parse(state.activatedAt) ? boundary : 0;
     // History can freeze a prefix before either side registers the artifact.
     // Do not move the start of live Capture past records appended since then.
-    const selected =
-      !liveOnly && baseline > 0 ? selectionFor?.(identity.id) : undefined;
+    // A new path can be a copy of a Session already selected for history.
+    const selected = liveOnly ? undefined : selectionFor?.(identity.id);
     const pending = state.pendingHistory?.[target];
-    if (selected === null) {
+    if (selected === null && (baseline > 0 || ambiguousSession)) {
       // Preserve the first observed boundary for a Session outside the plan.
       // A later selection can still supply the authoritative prefix.
       if (!(await policyAllowsCapture(client, signal)))
@@ -439,8 +439,9 @@ export const processPiTranscriptSignal = async (
         selectedFingerprint !== piSourceFingerprint(identity.id, target)
       ) {
         if (ambiguousSession || artifact) return;
-        // A lone replacement cannot inherit another file's history. Give it
-        // the usual first-scan baseline so future appends are still visible.
+        // Even a recently copied replacement may contain old records.
+        // Start live Capture at the first observed boundary.
+        baseline = boundary;
       } else {
         // The immutable journal wins if rediscovery selected a different copy.
         const offset =

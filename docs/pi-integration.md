@@ -356,10 +356,13 @@ New selections use the same canonical path fingerprint as the journal so a
 second copy cannot claim the selected prefix. If an older selection has no
 fingerprint and multiple copies are present, the watcher waits for the
 registered artifact to identify the source or for the ambiguity to clear.
-Rediscovery prefers the selected file regardless of scan order. If it finds
-only a different copy, Historical Import skips the mismatched source. The
-original file keeps its selected live boundary if it returns. A registered
-journal remains authoritative for live Capture.
+Rediscovery prefers the selected file regardless of scan order, even if a
+copy was created after activation. When the original moves or disappears,
+Historical Import can finish a registered source from its journal without
+reading the replacement. Capture Policy and admission checks still apply.
+Without a matching registered source, Historical Import skips a mismatched
+copy. The original file keeps its selected live boundary if it returns.
+A registered journal remains authoritative for live Capture.
 
 ### Historical Project assignment
 

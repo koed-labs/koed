@@ -330,6 +330,23 @@ describe("Pi transcript watcher", () => {
             duplicate,
             fs.readFileSync(transcriptPath, "utf8").replace("user-1", "copy-1")
           );
+          // A duplicate created after activation still belongs to the frozen Session.
+          const laterCopy = {
+            ...state,
+            activatedAt: "1970-01-01T00:00:00.000Z",
+            baselines: {}
+          };
+          await processPiTranscriptSignal(
+            client,
+            laterCopy,
+            { ...signal, transcriptPath: duplicate },
+            env,
+            () => selected,
+            true
+          );
+          expect(laterCopy.baselines).toEqual({});
+          expect(registrations).toEqual([]);
+          expect(createdExternalItemIds).toEqual([]);
           state.activatedAt = new Date(
             fs.statSync(duplicate).birthtimeMs + 1000
           ).toISOString();

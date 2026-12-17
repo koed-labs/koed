@@ -534,6 +534,29 @@ const lookupHistoricalSource = async (
   }
 };
 
+// A source can commit before its artifact ID reaches the local checkpoint.
+// The prefix and the primary journal may both exist for the same Session.
+const findRegisteredPiSource = async (
+  client: MemoryApiClient,
+  selection: HistoricalCandidateSelection
+): Promise<HistoricalSource | null> => {
+  for (const component of [historicalPrefixComponentId(), undefined]) {
+    const artifact = await lookupPiArtifact(
+      client,
+      selection.candidateId,
+      component
+    );
+    if (
+      !artifact ||
+      artifact.sourceFingerprint !== selection.adapterState?.sourceFingerprint
+    )
+      continue;
+    const source = await lookupHistoricalSource(client, artifact.id);
+    if (source) return source;
+  }
+  return null;
+};
+
 export const importNextPiHistoricalBatch = async (
   client: MemoryApiClient,
   source: HistoricalSource,
@@ -877,23 +900,34 @@ export const createPiHistoricalProviderAdapter = (input: {
         })
       }),
     async processNextBatch({ candidate, selection, runId }) {
-      if (!candidate) {
-        return { state: "waiting", selection, ...(runId ? { runId } : {}) };
-      }
       const fingerprint = selection.adapterState?.sourceFingerprint;
+      let currentSelection = selection;
+      let source = selection.artifactId
+        ? await lookupHistoricalSource(input.client, selection.artifactId)
+        : null;
       if (
+        !source &&
         fingerprint !== undefined &&
-        !matchesFrozenPiSource(candidate, selection)
+        (!candidate || !matchesFrozenPiSource(candidate, selection))
       ) {
-        return {
-          state: "skipped",
-          selection,
-          ...(runId ? { runId } : {}),
-          diagnosticCode: PI_HISTORY_IDENTITY_CHANGED
-        };
+        if (!selection.artifactId) {
+          source = await findRegisteredPiSource(input.client, selection);
+          if (source)
+            currentSelection = { ...selection, artifactId: source.artifactId };
+        }
+        if (!source && candidate)
+          return {
+            state: "skipped",
+            selection,
+            ...(runId ? { runId } : {}),
+            diagnosticCode: PI_HISTORY_IDENTITY_CHANGED
+          };
       }
-      let currentSelection: HistoricalCandidateSelection = selection;
-      if (currentSelection.frontierLine < 0) {
+      if (!source && !candidate)
+        return { state: "waiting", selection, ...(runId ? { runId } : {}) };
+      // A registered source has the entire prefix. Never reopen a replacement
+      // transcript to count lines or resume already journaled work.
+      if (!source && candidate && currentSelection.frontierLine < 0) {
         currentSelection = {
           ...currentSelection,
           frontierLine: await countTranscriptLines(
@@ -902,12 +936,6 @@ export const createPiHistoricalProviderAdapter = (input: {
           )
         };
       }
-      let source = currentSelection.artifactId
-        ? await lookupHistoricalSource(
-            input.client,
-            currentSelection.artifactId
-          )
-        : null;
       const settled =
         source && !historicalSourceExcludedByRange(source)
           ? terminalSourceResult(source, currentSelection)
@@ -952,6 +980,7 @@ export const createPiHistoricalProviderAdapter = (input: {
       }
       if (gate) return gate;
       if (!source) {
+        if (!candidate) return { state: "waiting", selection, runId };
         let artifact: Awaited<
           ReturnType<typeof registerPiHistoricalTranscriptSource>
         >;
@@ -1022,27 +1051,27 @@ export const createPiHistoricalProviderAdapter = (input: {
             ...(runId ? { runId } : {})
           };
         }
-      }
-      const artifactId = currentSelection.artifactId!;
-      source ??= await lookupHistoricalSource(input.client, artifactId);
-      if (!source) {
-        const created = await createHistoricalSourceInOpenRun(
-          input.client,
-          runId,
-          {
-            artifactId,
-            aiClient: "pi",
-            detectedProject: {
-              path: candidate.cwd,
-              cwd: candidate.cwd
+        const artifactId = artifact.id;
+        source = await lookupHistoricalSource(input.client, artifactId);
+        if (!source) {
+          const created = await createHistoricalSourceInOpenRun(
+            input.client,
+            runId,
+            {
+              artifactId,
+              aiClient: "pi",
+              detectedProject: {
+                path: candidate.cwd,
+                cwd: candidate.cwd
+              }
             }
-          }
-        );
-        return {
-          state: "progress",
-          selection: currentSelection,
-          runId: created.runId
-        };
+          );
+          return {
+            state: "progress",
+            selection: currentSelection,
+            runId: created.runId
+          };
+        }
       }
       const activeRunId = source.runId;
       if (historicalSourceExcludedByRange(source)) {
