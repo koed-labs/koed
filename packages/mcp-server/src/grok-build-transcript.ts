@@ -199,6 +199,8 @@ export async function readGrokBuildTurn(
     promptDigest: string;
     answerDigest?: string;
     rangeDigest?: string;
+    // A chain of queued CLI turns can attest a newer file identity.
+    cliContinuation?: GrokBuildBoundary;
     // The API may authorize the first retained range after an unsigned gap.
     initialOffset?: number;
     signedPrefix?: SignedPrefix;
@@ -227,13 +229,16 @@ export async function readGrokBuildTurn(
   )
     return null;
   const current = await inspectFile(target);
-  if (
-    !current ||
-    (current.fileId !== end.fileId &&
-      (source.installation !== "cli" || !expected.rangeDigest)) ||
-    current.offset < end.offset
-  )
-    return null;
+  if (!current || current.offset < end.offset) return null;
+  const continuation = expected.cliContinuation;
+  if (current.fileId !== end.fileId) {
+    if (source.installation !== "cli") return null;
+    const observed =
+      continuation?.fileId === current.fileId &&
+      continuation.offset > end.offset &&
+      continuation.offset <= current.offset;
+    if (!expected.rangeDigest && !observed) return null;
+  }
   const handle = await open(
     target,
     constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW

@@ -23,6 +23,33 @@ const result = z.strictObject({
 });
 
 type Inbox = ReturnType<typeof grokBuildSignals>;
+type CompletedTurn = ReturnType<Inbox["completed"]>[number];
+
+// A resumed CLI turn replaces the file. Follow only adjacent request/Stop
+// pairs from this registration, without extending the range we may read.
+function latestCliBoundary(
+  turn: CompletedTurn,
+  pending: CompletedTurn[],
+  ownerId: string
+) {
+  let end = turn.end;
+  const index = pending.findIndex((t) => t.turnId === turn.turnId);
+  if (index < 0) return end;
+  for (const next of pending.slice(index + 1)) {
+    if (next.sessionId !== turn.sessionId) continue;
+    if (
+      next.externalSessionId !== turn.externalSessionId ||
+      next.folder !== turn.folder ||
+      (next.ownerId && next.ownerId !== ownerId) ||
+      next.start?.fileId !== end.fileId ||
+      next.start.offset !== end.offset
+    )
+      break;
+    end = next.end;
+  }
+  return end;
+}
+
 type Client = Pick<
   MemoryApiClient,
   "accessCheck" | "captureGrokBuildTurn" | "config"
@@ -62,8 +89,13 @@ export async function drainGrokBuildInbox(
         // Claim again after the asynchronous policy lookup, before any native read.
         inbox.claim(turnId, owner.user.id);
         const prefix = check.prefix;
+        const latest =
+          installation === "cli"
+            ? latestCliBoundary(turn, pending, owner.user.id)
+            : undefined;
         const range = await readGrokBuildTurn(turn, turn.start, turn.end, {
           ...turn,
+          cliContinuation: latest,
           initialOffset: check.initialOffset,
           ...(prefix && prefix.endOffset < (turn.start?.offset ?? 0)
             ? { previousGeneration: prefix }
@@ -71,8 +103,22 @@ export async function drainGrokBuildInbox(
         });
         if (stopped()) return;
         if (!range) {
-          // The boundaries are immutable. A later write cannot extend this Stop.
+          // A replacement may have raced the scan. Wait for its Stop before
+          // deciding whether the old range is still verifiable.
+          if (latest) {
+            const active = inbox.active(turn.sessionId);
+            if (
+              (active?.start?.fileId === latest.fileId &&
+                active.start.offset === latest.offset) ||
+              latestCliBoundary(turn, inbox.completed(), owner.user.id).offset >
+                latest.offset
+            ) {
+              deferred.add(turn.sessionId);
+              continue;
+            }
+          }
           inbox.acknowledge(turnId);
+          onError();
           continue;
         }
         inbox.claim(turnId, owner.user.id, range.digest);

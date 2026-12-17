@@ -383,6 +383,92 @@ describe.each(["cli", "desktop"] as const)(
   }
 );
 
+it.each(["queued", "writing", "changed", "unobserved"] as const)(
+  "drains only verified CLI ranges across a rewrite (%s)",
+  async (scenario) => {
+    const { registration, events, target, append } = await fixture("cli");
+    const open = () =>
+      grokBuildSignals(registration.profile, registration, () => registration);
+    const uploads: Buffer[] = [];
+    const failure = vi.fn();
+    const original = exampleTurn(false);
+    const next = exampleTurn(false, "Another request", "Another reply");
+    const scan = () =>
+      drainGrokBuildInbox(
+        {
+          config: { apiUrl: "http://127.0.0.1:3300", apiToken: "synthetic" },
+          accessCheck: async () => ({
+            ok: true,
+            auth: "bearer_api_token" as const,
+            user: { id: second, email: "test@example.test", displayName: null },
+            canWritePersonal: true
+          }),
+          captureGrokBuildTurn: async ({ turnId, bytesBase64 }) => {
+            if (bytesBase64) {
+              uploads.push(Buffer.from(bytesBase64, "base64"));
+              return { status: "done" };
+            }
+            if (turnId === first) return { status: "ready" };
+            if (!uploads.length)
+              return { status: "ready", initialOffset: original.length };
+            return {
+              status: "ready",
+              prefix: {
+                startOffset: 0,
+                endOffset: original.length,
+                digest: grokBuildDigest(original)
+              }
+            };
+          }
+        },
+        open(),
+        () => false,
+        failure
+      );
+    await open().observe(events().request);
+    await append();
+    await open().observe(events().complete);
+    const resumed = events(true);
+    await open().observe({ ...resumed.request, prompt: "Another request" });
+    const prior =
+      scenario === "changed"
+        ? exampleTurn(false, prompt, reply.replace("Saved", "Other"))
+        : original;
+    const replace = async () => {
+      await writeFile(target + ".new", Buffer.concat([prior, next]));
+      await rename(target + ".new", target);
+    };
+    await replace();
+    if (scenario === "writing") {
+      await scan();
+      expect(
+        open()
+          .completed()
+          .map((t) => t.turnId)
+      ).toEqual([first]);
+      expect(uploads).toEqual([]);
+    }
+    await open().observe({
+      ...resumed.complete,
+      lastAssistantMessage: "Another reply"
+    });
+    if (scenario === "unobserved") await replace();
+    await scan();
+    await scan();
+    expect(open().completed()).toEqual([]);
+    if (scenario === "unobserved") {
+      expect(uploads).toEqual([]);
+      expect(failure).toHaveBeenCalledTimes(2);
+    } else if (scenario === "changed") {
+      expect(uploads).toEqual([next]);
+      expect(failure).toHaveBeenCalledOnce();
+    } else {
+      expect(uploads).toEqual([original, next]);
+      expect(failure).not.toHaveBeenCalled();
+    }
+  }
+);
+
 it("starts CLI Capture after a paused first turn without uploading the excluded bytes", async () => {
   const { registration, events, target } = await fixture("cli");
   const inbox = grokBuildSignals(
