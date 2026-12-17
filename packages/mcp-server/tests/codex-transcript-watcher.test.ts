@@ -18,6 +18,7 @@ import fs, {
   utimesSync,
   writeFileSync
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -1141,7 +1142,9 @@ describe("Codex Transcript Watcher source journal", () => {
     ["restart", "history"],
     ["restart", "live"],
     ["filesystem hint", "history"],
-    ["filesystem hint", "live"]
+    ["filesystem hint", "live"],
+    ["stale compressed hint", "history"],
+    ["stale compressed hint", "live"]
   ])(
     "keeps one complete boundary across a discovery %s with %s registered first",
     async (mode, first) => {
@@ -1173,9 +1176,20 @@ describe("Codex Transcript Watcher source journal", () => {
         selectionFor: (id) => (id === "handoff" ? selected : undefined)
       };
       const watch = vi.spyOn(fs, "watch");
-      let watcher = trackedWatcher(client, config, observer);
-      const rootWatcher = watch.mock.results[0]?.value as fs.FSWatcher;
-      watch.mockRestore();
+      // Node 26 can retain the named fs.watch binding across a default-export spy.
+      let watcher: ReturnType<typeof trackedWatcher>;
+      let rootWatcher: fs.FSWatcher;
+      try {
+        syncBuiltinESMExports();
+        watcher = trackedWatcher(client, config, observer);
+        const result = watch.mock.results[0];
+        if (result?.type !== "return")
+          throw new Error("Root watch was not installed");
+        rootWatcher = result.value;
+      } finally {
+        watch.mockRestore();
+        syncBuiltinESMExports();
+      }
       await watcher.scanNow();
       expect(watcher.snapshot().state).toBe("starting");
       if (mode === "restart") await watcher.stop();
@@ -1190,6 +1204,15 @@ describe("Codex Transcript Watcher source journal", () => {
           "change",
           path.relative(config.roots[0]!, transcript)
         );
+        if (mode === "stale compressed hint") {
+          const compressed = `${transcript}.zst`;
+          writeFileSync(compressed, zstdCompressSync(Buffer.from(initial)));
+          rootWatcher.emit(
+            "change",
+            "change",
+            path.relative(config.roots[0]!, compressed)
+          );
+        }
       }
       for (let i = 0; i < 3 && watcher.snapshot().state === "starting"; i++)
         await watcher.scanNow();

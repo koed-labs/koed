@@ -430,6 +430,18 @@ const frontierTailDigest = (
   return createHash("sha256").update(buffer).digest("hex");
 };
 
+const hasPreferredPlainSibling = async (
+  transcriptPath: string
+): Promise<boolean> => {
+  const sibling = await lstat(transcriptPath.slice(0, -4)).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  );
+  return sibling?.isFile() === true;
+};
+
 class BoundedTranscriptDiscovery {
   private directories: string[] = [];
   private current?: { path: string; entries: Dirent[]; index: number };
@@ -459,15 +471,11 @@ class BoundedTranscriptDiscovery {
         this.directories.push(childPath);
         this.directories.sort((left, right) => right.localeCompare(left));
       } else if (child.isFile() && TRANSCRIPT_PATTERN.test(child.name)) {
-        if (child.name.endsWith(".zst")) {
-          const sibling = await lstat(childPath.slice(0, -4)).catch(
-            (error: NodeJS.ErrnoException) => {
-              if (error.code === "ENOENT") return null;
-              throw error;
-            }
-          );
-          if (sibling?.isFile() && !sibling.isSymbolicLink()) continue;
-        }
+        if (
+          child.name.endsWith(".zst") &&
+          (await hasPreferredPlainSibling(childPath))
+        )
+          continue;
         files.push(childPath);
       }
     }
@@ -1068,6 +1076,12 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     this.hintedTranscriptPaths.clear();
     for (const transcriptPath of transcriptPaths) {
       if (this.stopped || !existsSync(transcriptPath)) continue;
+      if (
+        this.activatedAt === null &&
+        transcriptPath.endsWith(".zst") &&
+        (await hasPreferredPlainSibling(transcriptPath))
+      )
+        continue;
       // A hint can refresh a file already visited by this activation sweep.
       // Refresh its historical offer whenever we advance the live baseline.
       await this.processPathOnce(transcriptPath, this.activatedAt === null);
