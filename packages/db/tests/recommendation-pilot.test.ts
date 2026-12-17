@@ -571,6 +571,60 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
         .recommendationDecisions
     ).toBeUndefined();
   }, 60000);
+  it("restricts study sampling to filtered, authorised examples in the frozen window", async () => {
+    await eraseRecommendationPilot(pool, scan);
+    const samples: string[] = [];
+    const study = {
+      ...scan,
+      study: {
+        until: new Date(Date.now() - 10 * 86400000),
+        observe: (example: { text: string }) => samples.push(example.text)
+      }
+    };
+    const fixtures = await Promise.all([
+      add(
+        "Write the orchard report using [plain English](/private/sketch).",
+        12,
+        true
+      ),
+      add(
+        "Write the orchard report in plain English for a@private.test.",
+        13,
+        true
+      ),
+      add("Write the recent orchard report in plain English.", 1, true),
+      add("Write the older orchard report in plain English.", 102, true)
+    ]);
+    const id = await beginRecommendationPilot(pool, study);
+    await expect(
+      advanceRecommendationPilot(pool, { ...study, ownerUserId: other }, id)
+    ).rejects.toThrow("authorization");
+    expect(samples).toHaveLength(0);
+    for (let n = 0; n < 20; n++) {
+      const result = await advanceRecommendationPilot(pool, study, id);
+      if (result.phase === "complete") break;
+    }
+    expect(samples.filter((text) => text.includes("orchard report"))).toEqual([
+      "Write the orchard report using plain English."
+    ]);
+    const count = samples.length;
+    expect(await advanceRecommendationPilot(pool, study, id)).toMatchObject({
+      phase: "complete",
+      processed: 0
+    });
+    expect(
+      (
+        await readRecommendationPilot(pool, study, {
+          action: "feed",
+          projectId: projects[0]!
+        })
+      ).state
+    ).toBe("ready");
+    expect(samples).toHaveLength(count);
+    await eraseRecommendationPilot(pool, scan);
+    for (const x of fixtures)
+      await query("delete from memory_events where id=$1", [x.id]);
+  }, 60000);
   it("reserves once, binds review to live evidence and accounts across Projects and erasure", async () => {
     await eraseRecommendationPilot(pool, scan);
     const projectId = projects[0]!;

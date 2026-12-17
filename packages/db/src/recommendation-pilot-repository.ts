@@ -61,6 +61,17 @@ export interface RecommendationPilotScan extends RecommendationPilotAccess {
   projectIds: readonly string[];
   indexKey: Uint8Array;
   provider: EnvelopeEncryptionProvider;
+  // Trusted, in-process study only. No client or HTTP input exposes these fields.
+  study?: {
+    until: Date;
+    observe: (example: {
+      text: string;
+      occurrence: string;
+      conversation: string;
+      projects: string[];
+      day: number;
+    }) => void;
+  };
 }
 const pageSize = 100;
 const byteLimit = 1024 * 1024;
@@ -218,7 +229,8 @@ async function hydrate(
   client: pg.PoolClient,
   scan: RecommendationPilotScan,
   row: Source,
-  digest: PreferenceDigest
+  digest: PreferenceDigest,
+  observe?: NonNullable<RecommendationPilotScan["study"]>["observe"]
 ) {
   const payload: unknown = row.encrypted
     ? (
@@ -269,8 +281,22 @@ async function hydrate(
   const exact = preferencePosting(input, digest);
   const activity = activitySignal(input, digest);
   const leads = reviewLeads(input, digest);
+  const body = leads.length || observe ? reviewText(input.text) : undefined;
+  if (body && observe) {
+    observe({
+      text: body,
+      occurrence: digest(
+        "occurrence",
+        input.logicalSessionId,
+        input.logicalIdentity
+      ),
+      conversation: digest("conversation", input.logicalSessionId),
+      projects: input.projectIds,
+      day: Math.floor(input.occurredAt.getTime() / 86400000)
+    });
+  }
   return {
-    body: leads.length ? reviewText(input.text) : undefined,
+    body,
     posting:
       exact || activity || leads.length ? { exact, activity, leads } : undefined
   };
@@ -392,7 +418,7 @@ export function advanceRecommendationPilot(
       throw new Error("Stale recommendation scan or scope");
     const now = (await client.query<{ at_time: Date }>("select now() at_time"))
       .rows[0]!.at_time;
-    const until = state.seeded ? now : state.scan_until;
+    const until = scan.study?.until ?? (state.seeded ? now : state.scan_until);
     const from = new Date(until.getTime() - windowMs);
     if (!state.seeded) {
       const events = await client.query<{ id: string }>(
@@ -545,7 +571,13 @@ export function advanceRecommendationPilot(
       }
       if (bytes + row.bytes > byteLimit) break;
       bytes += row.bytes;
-      const { posting, gap } = await hydrate(client, scan, row, digest);
+      const { posting, gap } = await hydrate(
+        client,
+        scan,
+        row,
+        digest,
+        scan.study?.observe
+      );
       if (previous && posting?.leads?.length) {
         const prior = await openObservation(scan, state, id, previous);
         for (const lead of posting.leads) {
@@ -746,7 +778,8 @@ export function readRecommendationPilot(
       const now = (
         await client.query<{ at_time: Date }>("select now() at_time")
       ).rows[0]!.at_time;
-      const from = new Date(now.getTime() - windowMs);
+      const until = scan.study?.until ?? now;
+      const from = new Date(until.getTime() - windowMs);
       const coverage = (
         await client.query<{ dirty: boolean; gap: boolean }>(
           `
@@ -754,10 +787,10 @@ export function readRecommendationPilot(
       and (generation<>$2 or retry_at<=$3)) or exists(
      select 1 from memory_events me where me.owner_user_id=$1 and me.visibility='personal'
       and me.source_hash like 'projection:%user_turn:%' and coalesce(me.source_event_time,me.captured_at)>=$4
-      and coalesce(me.source_event_time,me.captured_at)<$3 and not exists(
+      and coalesce(me.source_event_time,me.captured_at)<$5 and not exists(
        select 1 from recommendation_observations o where o.owner_user_id=$1 and o.event_id=me.id)) dirty,
      exists(select 1 from recommendation_observations where owner_user_id=$1 and gap) gap`,
-          [owner, state.generation, now, from]
+          [owner, state.generation, now, from, until]
         )
       ).rows[0]!;
       if (!state.seeded || coverage.dirty)
@@ -769,7 +802,7 @@ export function readRecommendationPilot(
       const relevant = (s: ActivitySignal | ReviewLead) =>
         s.scopes.includes(scope) &&
         s.at >= from.getTime() &&
-        s.at < now.getTime();
+        s.at < until.getTime();
       const ids = [...index]
         .filter(
           ([, o]) =>
@@ -791,7 +824,7 @@ export function readRecommendationPilot(
           [projectId],
           page,
           from,
-          now
+          until
         );
         for (const id of page) {
           if (performance.now() - started > pageDeadlineMs)
