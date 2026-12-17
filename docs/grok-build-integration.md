@@ -258,7 +258,9 @@ call must return no Memory. Each accepted call must cite its own sources.
 
 ## Repair and Disconnect
 
-If a hook disappears, select **Repair** in the Grok Build row. If another
+If a hook disappears or Koed reports a stale launch path after an upgrade,
+select **Repair** in the Grok Build row. Restart Grok Build and run Check
+again. Repair keeps the original history cutoff and import choices. If another
 entry uses the name `koed`, inspect the conflicting entry before you retry.
 Koed leaves conflicting entries in place. Repair cannot grant access
 to another installation. On Apple silicon Macs, add `--desktop` to include
@@ -269,7 +271,8 @@ pnpm koed repair grok-build --cli --json
 pnpm koed remove grok-build --cli --json
 ```
 
-Disconnect revokes access before Koed removes matching entries. If removal
+Disconnect revokes access for all selected installations in one step, even
+if one registration is damaged. Koed then removes matching entries. If removal
 fails, inspect the reported installation for remaining entries. Restart
 Grok Build after removal. Make sure that a new turn creates no Memory.
 Another authorized client can still recall earlier Memory.
@@ -358,6 +361,14 @@ and non-blocking Recall from the other installation after Disconnect.
 They match evidence to Memory Event IDs, reject repeated calls and cancel
 a task that the test keeps pending. Separate tests cover Disconnect during
 Repair and a CLI Conversation that starts during a Capture Pause.
+
+The [journal tests](../apps/api/src/memory/grok-build-journal.test.ts)
+use PostgreSQL to check recovery after a pause interrupts a saved turn.
+They also interrupt the first CLI upload, Historical Import and the first
+upload after a gap. The [connection tests](../packages/koed-server/src/grok-build-product.test.ts)
+simulate a runtime upgrade and a damaged registration. The
+[CLI tests](../packages/koed-server/src/grok-build-platform.test.ts)
+check that a slow inspection leaves the supervisor free to handle other work.
 
 On Plus, CLI 2.0.21 rejected `/effort high` for `grok-4.7`. Koed found only
 Medium for Grok 4.7, 4.6 and 4.5. Composer 2.5 listed no effort options.

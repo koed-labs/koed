@@ -231,6 +231,18 @@ before upload. If a replacement is in progress, the watcher waits for its
 Stop. It rejects an unverified replacement and reports a Capture warning.
 An interrupted upload can also verify its previously recorded range digest.
 
+An interruption can leave a new journal generation empty. For a CLI
+replacement, Koed follows the signed closures back to the last retained
+range or a signed history snapshot. An empty history component supplies
+no proof. If Koed has no signed prefix, it uses the authorized request
+offset and leaves earlier bytes unread.
+
+If a Capture Pause excludes a retry after append, Koed matches the turn’s
+offsets and digest to the last signed segment. It advances the live
+consumer cursor without reading or projecting the excluded content.
+The next eligible turn can start at that exact offset. A gap in the
+transcript still starts a new generation.
+
 Desktop shares its storage with Cursor. The pathname alone
 cannot establish who wrote older records or which Folder they belong to.
 

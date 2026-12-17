@@ -168,6 +168,18 @@ If Connect or Repair needs the packaged runtime, use the
 It can verify the runtime that Desktop owns. Test each installation separately.
 Opening the controls must leave client files and permissions unchanged.
 
+Connect both installations, upgrade the packaged runtime and remove the
+old version. If a launch path changed, Check should flag the stale entry.
+Run Repair and verify that the MCP Server and Capture Hook use the new
+paths. Keep the original history cutoff, import choices and pending turns.
+Repeat with a custom entry and a failed verification. Check that Koed
+preserves the User’s edits and rolls back its own changes.
+
+Make the native CLI respond slowly to a status check. While it runs, send
+another request to the Desktop supervisor. Check that the supervisor can
+handle the request and that a timed-out probe reports the client as
+unavailable or in need of Repair.
+
 Test Disconnect while Setup or Repair prepares the runtime. Repeat during
 file changes and verification. Start each test through the same operation
 that the CLI or Desktop calls. Make sure that Disconnect still wins when
@@ -175,6 +187,9 @@ the earlier operation finishes. Keep the other installation connected.
 
 If one connection covers two installations, test both installation orders.
 Install the second client while Koed runs. Then test removal of either installation.
+Damage one registration and disconnect both. Verify that Koed revokes both
+grants in a single write before removing any entries. Koed should report
+any files it cannot safely clean up. Repeat with the other registration.
 
 ## 4. Capture one turn
 
@@ -227,6 +242,18 @@ turns. Make sure that Koed saves each new turn once and skips the paused
 turn. If the client replaces its transcript, repeat with file replacement.
 An earlier signed range can help Koed recognize a replacement. The first
 eligible turn has no such proof. Never read excluded bytes to establish it.
+
+Interrupt Capture after Koed signs a turn and before Projection. Pause
+Capture before the retry. Resume without sending a turn during the pause.
+Check that the interrupted turn stays out of Memory and the next two
+eligible turns appear once each.
+
+Interrupt the first upload, Historical Import and the first upload after
+a gap. Stop each operation after Koed creates the journal but before it
+saves the first segment. Resume the Conversation and let the client replace
+its transcript. Verify any signed prefix from an earlier generation.
+When no signed bytes exist, admit only the observed request range. See
+the [Grok Build recovery tests](../apps/api/src/memory/grok-build-journal.test.ts).
 
 Stop the watcher and finish two turns in the same Conversation. Restart
 the watcher and check that both turns appear once, in order. Repeat with
