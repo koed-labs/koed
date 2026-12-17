@@ -1050,6 +1050,181 @@ describe("provider-owned historical discovery", () => {
     }
   });
 
+  it("can replay Codex completions only with the previously saved artifact ID", async () => {
+    const lookupHistoricalImportSource = vi.fn(async () => ({
+      source: { state: "completed", runId: "stable" }
+    }));
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: { lookupHistoricalImportSource } as unknown as MemoryApiClient
+    });
+    const previous = {
+      candidateId: "gone",
+      aiClient: "codex",
+      frontierOffset: 10,
+      frontierLine: 1,
+      latestActivityAt: new Date().toISOString()
+    };
+    const saved = { ...previous, artifactId: "saved" };
+    expect(adapter.canReplayCompletion?.(previous, saved)).toBe(false);
+    expect(
+      adapter.canReplayCompletion?.(saved, {
+        ...saved,
+        artifactId: "different"
+      })
+    ).toBe(false);
+    expect(adapter.canReplayCompletion?.(saved, saved)).toBe(true);
+    await expect(
+      adapter.processNextBatch({ selection: saved, runId: "stable" })
+    ).resolves.toMatchObject({ state: "completed", runId: "stable" });
+    expect(lookupHistoricalImportSource).toHaveBeenCalledWith("saved");
+  });
+
+  it("checkpoints completions that need the local transcript before starting another source", async () => {
+    const koedHome = temporaryDirectory();
+    const checkpoint = path.join(
+      koedHome,
+      "state",
+      "local-historical-ingestion.json"
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocked = false;
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "local",
+      candidateId: (id) => id,
+      selectCandidates: (entries) =>
+        entries.map((candidateId) => ({
+          aiClient: "local",
+          candidateId,
+          frontierOffset: 10,
+          frontierLine: 1,
+          latestActivityAt: new Date(Date.now() - 10_000).toISOString()
+        })),
+      async processNextBatch({ candidate, selection }) {
+        if (!candidate) return { state: "waiting", selection };
+        if (candidate === "third") {
+          blocked = true;
+          await gate;
+        }
+        return { state: "completed", selection, runId: "stable" };
+      }
+    };
+    const options = { koedHome, adapter, retryMs: 1000 };
+    const first = startHistoricalIngestionCoordinator(options);
+    first.offerCandidates(["first", "removed", "third"]);
+    let interrupted: string;
+    try {
+      await vi.waitFor(() => expect(blocked).toBe(true));
+      interrupted = readFileSync(checkpoint, "utf8");
+    } finally {
+      const stopping = first.stop();
+      release();
+      await stopping;
+    }
+    writeFileSync(checkpoint, interrupted);
+    const resumed = startHistoricalIngestionCoordinator(options);
+    try {
+      resumed.offerCandidates(["first", "third"]);
+      await vi.waitFor(() =>
+        expect(resumed.snapshot().runCompleted).toBe(true)
+      );
+    } finally {
+      await resumed.stop();
+    }
+  });
+
+  it.each([false, true])(
+    "bounds recovery work and handles shutdown checkpoint failure=%s",
+    async (failSave) => {
+      vi.spyOn(performance, "now").mockReturnValue(10);
+      const errors: string[] = [];
+      const koedHome = temporaryDirectory();
+      const checkpoint = path.join(
+        koedHome,
+        "state",
+        "receipt-historical-ingestion.json"
+      );
+      const ids = Array.from({ length: 40 }, (_, i) => String(i));
+      const durable = new Set<string>();
+      const revisited: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const adapter: HistoricalProviderAdapter<string> = {
+        aiClient: "receipt",
+        canReplayCompletion: () => true,
+        candidateId: (id) => id,
+        selectCandidates: (entries) =>
+          entries.map((candidateId) => ({
+            aiClient: "receipt",
+            candidateId,
+            frontierOffset: 10,
+            frontierLine: 1,
+            latestActivityAt: new Date(Date.now() - 10_000).toISOString()
+          })),
+        async processNextBatch({ selection, runId }) {
+          if (durable.size === 23) await gate;
+          if (durable.has(selection.candidateId)) {
+            expect(runId).toBe("stable");
+            revisited.push(selection.candidateId);
+          }
+          durable.add(selection.candidateId);
+          return { state: "completed", selection, runId: "stable" };
+        }
+      };
+      const options = {
+        koedHome,
+        adapter,
+        retryMs: 1000,
+        onError: (code: string) => errors.push(code)
+      };
+      const first = startHistoricalIngestionCoordinator(options);
+      first.offerCandidates(ids);
+      await vi.waitFor(() => expect(durable.size).toBe(23));
+      const interrupted = readFileSync(checkpoint, "utf8");
+      const blocked = `${checkpoint}.${process.pid}.tmp`;
+      if (failSave) mkdirSync(blocked);
+      const stopping = first.stop();
+      release();
+      await stopping;
+      if (failSave) rmSync(blocked, { recursive: true });
+      expect(errors).toEqual(
+        failSave ? ["historical_ingestion_state_persist_failed"] : []
+      );
+      const before = JSON.parse(interrupted) as {
+        selections: HistoricalCandidateSelection[];
+      };
+      // The run ID saved the first receipt, followed by a group of sixteen.
+      expect(before.selections.filter((s) => s.terminalState)).toHaveLength(17);
+      const saved = JSON.parse(readFileSync(checkpoint, "utf8")) as {
+        selections: HistoricalCandidateSelection[];
+      };
+      expect(
+        saved.selections.filter(
+          (s: HistoricalCandidateSelection) => s.terminalState
+        )
+      ).toHaveLength(failSave ? 17 : durable.size);
+
+      // Restore only the checkpoint present before graceful shutdown.
+      writeFileSync(checkpoint, interrupted);
+      const resumed = startHistoricalIngestionCoordinator(options);
+      resumed.offerCandidates(ids);
+      try {
+        await vi.waitFor(() =>
+          expect(resumed.snapshot().runCompleted).toBe(true)
+        );
+        expect(durable).toEqual(new Set(ids));
+        // Includes the one in-flight request that finished during shutdown.
+        expect(revisited).toHaveLength(7);
+      } finally {
+        await resumed.stop();
+      }
+    }
+  );
+
   it("retries transient discovery failures before freezing the cohort", async () => {
     let discoveryAttempts = 0;
     const errors: string[] = [];

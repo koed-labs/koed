@@ -735,6 +735,18 @@ to `lcm_summary_sign_in_required`. An unfinished run with no write for 15
 minutes is reported as idle. Desktop Home raises a warning once a run has failed
 without progress for 10 minutes.
 
+The local coordinator groups up to 16 successful source completions from
+the same API run into one checkpoint when it can recover every receipt without
+the original transcript. Codex qualifies when its artifact ID was already
+saved and has not changed. Other adapters save each completion immediately.
+The coordinator saves sooner on the next eligible completion
+after a second, at page boundaries, before closing the run and on orderly
+shutdown. If the final write fails, the runtime reports a checkpoint error
+and recovers the receipts on restart. Run identity, partial progress, skips and errors still save
+immediately. After an abrupt stop, the coordinator can recheck up to 15
+completed sources plus any in-flight request against the API's durable
+records. This does not delay raw ingestion or its database checkpoint.
+
 The coordinator adds a source to its import run only when it reaches that
 Conversation, so completion reconciliation can close the run while later
 selections are still waiting. Creating a source in a closed or missing run

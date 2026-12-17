@@ -73,6 +73,12 @@ export interface HistoricalProviderAdapter<Candidate> {
   retryLegacyHistoricalPrefix?(
     selection: HistoricalCandidateSelection
   ): boolean;
+  // Can this adapter recover a completed receipt from the previous checkpoint
+  // even if the local transcript has disappeared?
+  canReplayCompletion?(
+    previous: HistoricalCandidateSelection,
+    completed: HistoricalCandidateSelection
+  ): boolean;
   processNextBatch(input: {
     candidate?: Candidate;
     selection: HistoricalCandidateSelection;
@@ -532,7 +538,13 @@ const openCoordinator = <Candidate>(
       input.adapter.retryLegacyHistoricalPrefix?.(selection));
 
   const nowIso = () => (input.now?.() ?? new Date()).toISOString();
-  const save = (): void => persistState(statePath, state);
+  let pendingCompletions = 0;
+  let lastCheckpoint = performance.now();
+  const save = (): void => {
+    persistState(statePath, state);
+    pendingCompletions = 0;
+    lastCheckpoint = performance.now();
+  };
   const record = (
     update: Omit<HistoricalIngestionProgressRecord, "updatedAt">
   ): void => {
@@ -544,13 +556,7 @@ const openCoordinator = <Candidate>(
     }
     state.progress = next;
   };
-  const reportError = (code: string): void => {
-    const at = nowIso();
-    record({
-      lastErrorCode: code,
-      lastErrorAt: at,
-      failingSince: state.progress?.failingSince ?? at
-    });
+  const saveBestEffort = (): void => {
     try {
       save();
     } catch (error) {
@@ -560,6 +566,15 @@ const openCoordinator = <Candidate>(
         console.error("historical_ingestion_state_persist_failed", error);
       }
     }
+  };
+  const reportError = (code: string): void => {
+    const at = nowIso();
+    record({
+      lastErrorCode: code,
+      lastErrorAt: at,
+      failingSince: state.progress?.failingSince ?? at
+    });
+    saveBestEffort();
     input.onError?.(code);
   };
   const schedule = (delayMs = 0): void => {
@@ -613,6 +628,7 @@ const openCoordinator = <Candidate>(
     }
     state.selections[index] = next;
     selectionById.set(next.candidateId, next);
+    const sameRun = state.runId && state.runId === result.runId;
     if (result.runId) state.runId = result.runId;
     const progressed =
       result.state === "progress" ||
@@ -634,7 +650,19 @@ const openCoordinator = <Candidate>(
       ...(progressed ? { lastProgressAt: nowIso() } : {})
     });
     if (result.diagnosticCode) input.onError?.(result.diagnosticCode);
-    save();
+    // Only coalesce successful receipts already durable in this API run.
+    // A crash may revisit at most 15 of them using the same frozen selection.
+    if (
+      result.state !== "completed" ||
+      !sameRun ||
+      result.diagnosticCode ||
+      result.partial ||
+      state.history?.rawFinished ||
+      !input.adapter.canReplayCompletion?.(current, next) ||
+      ++pendingCompletions >= 16 ||
+      performance.now() - lastCheckpoint >= 1000
+    )
+      save();
     return result.state;
   };
   let settlementCursor = 0;
@@ -783,6 +811,7 @@ const openCoordinator = <Candidate>(
         return false;
       }
     }
+    if (pendingCompletions) save();
     if (state.runId && input.adapter.completeRun)
       await input.adapter.completeRun(state.runId);
     completionPending = { ...state, runCompleted: true };
@@ -1141,6 +1170,7 @@ const openCoordinator = <Candidate>(
       if (timer) clearTimeout(timer);
       if (discoveryTimer) clearTimeout(discoveryTimer);
       await running;
+      if (pendingCompletions) saveBestEffort();
     }
   };
 };
