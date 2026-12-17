@@ -1,101 +1,117 @@
-# Koed recommendations study
+# Koed recommendations study · v2
 
-Internal, opt-in build for Apple silicon Macs. Use your own trusted, standalone
-local Koed home with PostgreSQL 17, Personal Memory, an active Personal API
-Token and named Projects. Team, replicated and remote deployments are excluded.
-Node, PostgreSQL, pgvector, the study code and migrations are in the archive.
-You do not need a checkout, Homebrew, original transcripts or a Koed upgrade.
-The optional AI experiments require a signed-in Codex CLI on PATH, a ChatGPT
-account and access to GPT-6 Luna at medium reasoning.
+Help us learn which suggestions you would find useful and how you would like
+to receive them. You will review suggestions from your own Personal Memory.
+Nothing is applied to Koed. You choose whether to share your results.
 
-## Before you start
+## 1. Before you start
 
-Privately write down five requests you repeat, recurring friction and what your
-existing instructions or skills already cover. Keep that list out of the tool.
-Choose a private local destination outside any shared or synced folder.
-Do not run the study with another person's data.
+- Use an **Apple silicon Mac** with your own standalone local Koed installation,
+  PostgreSQL 17, an active Personal API Token and at least one named Project
+  with captured activity. Team, replicated and remote deployments are excluded.
+  No checkout, developer tools or Koed upgrade are needed.
+- Choose a private folder outside shared or synced storage. Keep at least
+  15 GiB free **in addition to** space for the temporary database. Closing
+  Koed normally first can save space. Leave it stopped during the scan.
+- Optional AI reviews require a signed-in Codex CLI on your PATH, a ChatGPT
+  account and access to GPT-6 Luna. You can take part without these.
+- **Optional private list.** Before seeing any suggestions, write down up to
+  five requests you often repeat or frustrations you encounter. Keep the
+  list to yourself. If you did not prepare one, you can skip those questions.
 
-1. Put the archive and its matching SHA-256 file in the same folder. In
-   Terminal, open that folder and run the commands below. Stop if verification
-   fails. This internal archive is not notarised. Follow your organisation's
-   software approval process if macOS blocks it.
-2. Read the Project and request counts before each optional confirmation.
-3. Review the shuffled suggestions privately before opening the method results.
+## 2. Check and run the package
+
+In Terminal, open the folder containing both files you received. Run the
+following command. Continue only if it prints `Koed-Study-v2.tar.gz: OK`.
 
 ```sh
-shasum -a 256 -c Koed-Study.tar.gz.sha256
-tar -xzf Koed-Study.tar.gz
-cd Koed-Study
+shasum -a 256 -c Koed-Study-v2.tar.gz.sha256
+```
+
+Extract once into a fresh folder. If you already unpacked the archive, open
+the extracted folder with `cd Koed-Study-v2` and skip the extraction command.
+
+```sh
+tar -xzf Koed-Study-v2.tar.gz
+cd Koed-Study-v2
+```
+
+This internal build is not notarised. If macOS blocks it, follow your
+organisation's software approval process. Choose **one** of these commands.
+
+For the full study with optional reviews, run
+
+```sh
 ./koed-recommendations-study
 ```
 
-The runner uses KOED_HOME or ~/.koed. To choose another home or stay offline
-with respect to model use, run one of these alternatives.
+To keep all analysis on your Mac, run
 
 ```sh
-./koed-recommendations-study --koed-home "/path/to/koed-home"
 ./koed-recommendations-study --local-only
 ```
 
-Use --output with a new folder in an existing directory. By default the
-runner creates a private Koed-study folder in your user directory. Repeat
---project UUID to restrict the scan to particular named Projects. Use
---until with an exclusive UTC timestamp ending in Z for historical studies.
-An optional --exclude-session ID omits a known research Conversation in the
-copy. Short histories work. Empty or immature histories can yield no cards.
+The runner uses KOED_HOME or ~/.koed. Add `--koed-home "/path/to/koed-home"`
+to choose a different installation. Results go into a new private Koed-study
+folder in your home directory. The runner prints the exact location.
 
-## What happens
+### What happens during the study
 
-The runner takes a local database snapshot. If Koed is stopped cleanly, it
-requires APFS cloning on the same volume as /private/tmp. Leave Koed stopped
-during cloning. When Koed is running, the runner makes a consistent read-only
-backup over loopback. This can take much longer and needs temporary space
-for a full restore. The runner reserves 15 GiB of free space plus an estimate
-for the online restore. Close Koed normally first if space is limited.
+The runner makes a temporary database copy. If Koed is stopped cleanly,
+the runner needs APFS cloning on the same volume as /private/tmp. If Koed
+is running, it makes a read-only backup over loopback and needs room for a
+full restore. Only the copy is migrated and scanned. The study reads up to
+90 days of existing activity. Short histories can yield fewer suggestions.
 
-Only the temporary database is migrated and scanned. Capture, embeddings,
-summaries and scheduling are never started. Each scan covers up to 90 days.
-A repeat verifies that unchanged events need no more processing.
+The full study chooses one Project for comparison, favouring a ready review
+and then the largest filtered sample. Local-only mode covers all selected
+Projects. Before each optional AI review you will see the request count
+and estimated input tokens. Check the selected Project before consenting.
 
-- **A · Local** uses the production rules and no model.
-- **B · Hybrid** adds a production review of unresolved examples. Type
-  REVIEW to confirm one batch or press Enter to skip it.
-- **C · Discovery** looks independently for repeated word pairs across
-  Conversations and asks the model for recurring preferences in up to
-  72 selected examples. Type DISCOVER to confirm or press Enter to skip it.
-  This is a bounded sample. It can miss rare patterns and paraphrases.
+**Each confirmation sends filtered historical requests to OpenAI** via
+your Codex account using GPT-6 Luna at medium reasoning. Personal details
+may remain. Only agree if you are comfortable sharing that material and
+permitted to do so. Type REVIEW for one production review or DISCOVER for
+one independent discovery call when prompted. Press Enter to decline either.
+Each call uses your quota. Starting a fresh study may use quota again.
 
-With multiple Projects, the runner scans them in groups of up to 16.
-To keep the comparison affordable, it compares all three methods in one
-Project, favouring a ready hybrid review and then the largest filtered sample.
-Local-only mode includes all selected Projects. Each model confirmation sends
-filtered historical requests to OpenAI through your Codex account. Personal
-details may remain. The estimates cover input only. There is no automatic
-retry. A separate run can consume quota again. A noninteractive run stays
-local. An unavailable model leaves local results usable.
+## 3. Rate your suggestions privately
 
-## Rate the results
-
-Open Review.md in the printed results folder. Use the same executable to
-record your assessment, replacing the example path below.
+Copy the **full rating command printed at the end** into the same Terminal
+window. It looks like this, with your own results folder in place of the example.
 
 ```sh
 ./koed-recommendations-study --rate "/path/to/results"
 ```
 
-Choose very useful, useful with minor changes, already covered, irrelevant
-or incorrect. Answer the comfort and baseline questions for each suggestion.
-Press Enter at a rating to skip it. Rerun --rate to finish skipped items.
-Ratings never apply a preference or start another study.
+The command shows the suggestions in shuffled order. You can also read
+Review.md privately. Leave the JSON files closed until you finish so that
+you do not see which method produced each suggestion.
 
-**Only anonymous.json is intended for sharing.** Inspect it first. It
-contains aggregate method counts, ratings and token usage. Small samples
-can still be recognisable. No result is uploaded automatically. Keep
-Review.md, study.private.json and usage.private.json private. They can
-contain proposals or reveal the methods. Missing usage is unknown.
+- Say whether you prepared a list before seeing the suggestions. Only a
+  Yes leads to questions about whether an idea appeared on that list.
+- Rate usefulness from 1 to 5 using the labels shown. Press Enter to skip
+  an entire suggestion. Skipped suggestions can be rated later.
+- Tell us whether you would save the preference and whether you would welcome
+  an unsolicited suggestion. Choose your preferred way to receive it, even
+  if several would be acceptable.
+- Type yes or no (y or n also work). **Enter skips an unanswered question.**
+  Check each summary. Press E to change your answers or Enter to save them.
+  Saved ratings are final. Repeat the rating command to resume at skipped
+  or unfinished suggestions. Rating never starts a new scan or model call.
 
+## 4. Return one file
+
+**Inspect and send only `anonymous.json` to the person who invited you.**
+Even a result with zero suggestions is helpful. The report contains counts
+of suggestions and answers, study scope, whether a list was prepared, method status,
+calls and token usage. It excludes the list itself, suggestions, source
+material, names and IDs. Small samples may still be recognisable. Nothing
+is sent to the organiser automatically.
+
+Keep the rest of the results folder private, including Review.md,
+study.private.json and usage.private.json. Do not send the folder or
+screenshots. Delete your results and the extracted package when finished.
 The temporary database is removed on normal exit and handled interruptions.
-A crash or force quit may leave a private /private/tmp/koed-study-* folder.
-Do not remove a database while its server is running. Contact the study
-organiser for recovery. Delete the extracted package and your results when
-finished. The study never installs a service or changes your Koed settings.
+A force quit may leave a private /private/tmp/koed-study-* folder. Contact
+the organiser for help before deleting any database files.

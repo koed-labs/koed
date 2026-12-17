@@ -148,7 +148,44 @@ export const ratings = [
   "Irrelevant",
   "Incorrect"
 ];
-export function aggregate(cards, usage) {
+export const delivery = {
+  proactive: "Proactive notification",
+  contextual: "During a related task",
+  browse: "When I browse suggestions",
+  never: "Never"
+};
+
+const isRated = (x) =>
+  Number.isInteger(x.rating) && ratings[x.rating] !== undefined;
+function counts(cards, rated = cards.filter(isRated)) {
+  return {
+    candidates: cards.length,
+    rated: rated.length,
+    useful: rated.filter((x) => x.rating <= 1).length,
+    wouldSave: rated.filter((x) => x.adopt === true).length
+  };
+}
+
+function summary(cards, hasBaseline) {
+  const rated = cards.filter(isRated);
+  const count = (key, value) => rated.filter((x) => x[key] === value).length;
+  return {
+    ...counts(cards, rated),
+    ratings: Object.fromEntries(
+      ratings.map((label, i) => [label, count("rating", i)])
+    ),
+    comfortable: count("comfortable", true),
+    uncomfortable: count("comfortable", false),
+    wouldNotSave: count("adopt", false),
+    delivery: Object.fromEntries(
+      Object.keys(delivery).map((key) => [key, count("preferred", key)])
+    ),
+    matchedBaseline: hasBaseline === true ? count("baseline", true) : 0,
+    outsideBaseline: hasBaseline === true ? count("baseline", false) : 0
+  };
+}
+
+export function aggregate(cards, usage, hasBaseline = null) {
   const methods = {};
   const statuses = new Set([
     "not run",
@@ -164,6 +201,7 @@ export function aggregate(cards, usage) {
     "rejected",
     "unavailable"
   ]);
+  const earlier = new Set();
   for (const key of ["local", "hybrid", "discovery"]) {
     const selected = cards.filter((x) => x.methods.includes(key));
     const { calls, tokens, status } = usage[key];
@@ -173,25 +211,21 @@ export function aggregate(cards, usage) {
       !statuses.has(status)
     )
       throw Error("Invalid aggregate metrics");
-    const rated = selected.filter(
-      (x) => Number.isInteger(x.rating) && ratings[x.rating]
-    );
     methods[key] = {
-      candidates: selected.length,
-      rated: rated.length,
-      ratings: Object.fromEntries(
-        ratings.map((label, i) => [
-          label,
-          rated.filter((x) => x.rating === i).length
-        ])
-      ),
-      comfortable: rated.filter((x) => x.comfortable === true).length,
-      uncomfortable: rated.filter((x) => x.comfortable === false).length,
-      matchedBaseline: rated.filter((x) => x.baseline === true).length,
+      ...summary(selected, hasBaseline),
+      exclusive: counts(selected.filter((card) => card.methods.length === 1)),
+      incremental: counts(selected.filter((card) => !earlier.has(card))),
       calls,
       tokens,
       status
     };
+    for (const card of selected) earlier.add(card);
   }
-  return { version: 1, uniqueCards: cards.length, methods };
+  return {
+    version: 2,
+    uniqueCards: cards.length,
+    hasBaseline: typeof hasBaseline === "boolean" ? hasBaseline : null,
+    overall: summary(cards, hasBaseline),
+    methods
+  };
 }

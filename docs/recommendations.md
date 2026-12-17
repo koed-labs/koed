@@ -742,7 +742,7 @@ node --test scripts/recommendations-study/comparison.test.mjs
 node scripts/recommendations-study/build.mjs \
   --node "$NODE_DIST/bin/node" --postgres "$POSTGRES_DIST" \
   --pg-license "$PG_COPYRIGHT" --vector-license "$VECTOR_LICENSE" \
-  --out scratch/release/Koed-Study
+  --out dist/Koed-Study-v2
 ```
 
 Review the archive and checksum together. The executable starts a private
@@ -762,3 +762,22 @@ dates and three wordings are necessary. An opposing response disqualifies
 a proposed group. Each call requires separate consent. No model is asked
 to read a database, use a tool or apply a suggestion. The optional rating
 step shares nothing until the participant chooses to send the aggregate file.
+
+The v2 questionnaire asks about a private list once before showing suggestions.
+Only an explicit yes enables per-suggestion comparisons with the list. Each
+answer is optional. Participants check answers before saving each suggestion.
+Use the matching package for earlier studies to preserve their rating format.
+
+The v2 aggregate counts each suggestion once in `overall`. Method totals overlap.
+`exclusive` counts suggestions found by just that method. `incremental` assigns
+each suggestion to its first observed method in local, hybrid, discovery order.
+Compare yields only for matching scopes and completed methods. Local-only runs
+cover all selected Projects. The full comparison uses one Project. A declined
+or unavailable method supplies no evidence about what it could have found.
+
+Use `rated` as the denominator for usefulness. A useful rating includes both
+very useful and useful with minor changes. For intent to save, comfort, delivery
+or list matches, use only explicit responses to that question. Subtract the
+sum of its response counts from `rated` to find unanswered items. Ignore list
+matches unless `hasBaseline` is true. The report contains no free text from
+participants. Small samples can remain identifiable.

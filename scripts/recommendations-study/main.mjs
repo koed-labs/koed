@@ -5,7 +5,8 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { snapshot, localHome, check, StudyError } from "./snapshot.mjs";
 import { study } from "./study.mjs";
-import { ratings, aggregate } from "./comparison.mjs";
+import { aggregate } from "./comparison.mjs";
+import { questionnaire } from "./questionnaire.mjs";
 
 process.umask(0o077);
 const controller = new AbortController();
@@ -37,7 +38,15 @@ function save(dir, name, data) {
   });
   fs.renameSync(path + ".new", path);
 }
-function writeReview(dir, result) {
+function exportReport(dir, data) {
+  const report = aggregate(data.cards, data.usage, data.hasBaseline);
+  report.scope =
+    data.localOnly === true ? "selected projects" : "one comparison project";
+  save(dir, "anonymous.json", report);
+}
+function writeReview(dir, result, localOnly) {
+  result.localOnly = localOnly;
+  result.version = 2;
   save(dir, "study.private.json", result);
   const lines = result.cards.map(
     ({ title, proposal, conversations }, i) =>
@@ -63,40 +72,34 @@ function writeReview(dir, result) {
     ].join("\n\n") + "\n",
     { flag: "wx" }
   );
-  save(dir, "anonymous.json", aggregate(result.cards, result.usage));
+  exportReport(dir, result);
 }
 async function rate(dir) {
-  const data = JSON.parse(
-    fs.readFileSync(join(dir, "study.private.json"), "utf8")
+  const input = join(dir, "study.private.json");
+  check(
+    fs.existsSync(input),
+    "Use --rate with the results folder printed by the study."
   );
-  const yes = async (q) => (await askLine(q + " [y/N] ")).toLowerCase() === "y";
-  for (const [i, x] of data.cards.entries()) {
-    if (x.rating !== undefined) continue;
-    console.log(
-      "\n" +
-        (i + 1) +
-        " / " +
-        data.cards.length +
-        "    " +
-        x.title +
-        "\n" +
-        x.proposal
-    );
-    console.log(ratings.map((r, j) => j + 1 + " " + r).join("   "));
-    const n = await askLine("Rating 1–5 (Enter to skip): ");
-    if (!n) continue;
-    check(/^[1-5]$/.test(n), "Invalid rating. Run --rate again to resume.");
-    x.comfortable = await yes(
-      "Comfortable receiving this suggestion proactively?"
-    );
-    x.baseline = await yes("Was this on your list before the study?");
-    x.rating = Number(n) - 1;
+  const data = JSON.parse(fs.readFileSync(input, "utf8"));
+  check(
+    data.version === 2,
+    "Use the study package that created these results to rate them."
+  );
+  const saveProgress = () => {
     save(dir, "study.private.json", data);
-    save(dir, "anonymous.json", aggregate(data.cards, data.usage));
-  }
+    exportReport(dir, data);
+  };
+  await questionnaire(data, askLine, saveProgress);
+  // Regenerate a missing or stale export after an interrupted write.
+  exportReport(dir, data);
+  const count = data.cards.filter((card) => card.rating !== undefined).length;
+  console.log(count, "of", data.cards.length, "rated.");
+  if (count < data.cards.length)
+    console.log("Run the same rating command to finish skipped suggestions.");
   console.log(
-    "Ratings saved locally. Only anonymous.json is intended for sharing."
+    "Check this file before sharing it. Keep all other results private."
   );
+  console.log(join(dir, "anonymous.json"));
 }
 async function main() {
   const { values: v } = parseArgs({
@@ -112,13 +115,13 @@ async function main() {
     }
   });
   if (v.help) {
-    console.log(`Koed recommendations study · macOS arm64
+    console.log(`Koed recommendations study v2 · macOS arm64
   ./koed-recommendations-study [--koed-home PATH] [--output NEW_FOLDER] [--local-only]
   ./koed-recommendations-study --rate RESULTS_FOLDER
   --project UUID        limit scope to a named Project (repeatable)
   --until ISO_UTC       exclusive end of the 90-day window
   --exclude-session ID  omit a known research Conversation on the copy only
-Write a private list of expected habits before reviewing suggestions.
+Optional · Privately list up to five repeated requests before seeing suggestions.
 Default home is KOED_HOME or ~/.koed. Two optional Codex calls require separate confirmations.
 Only anonymous.json is intended for sharing. The tool never uploads results.`);
     return;
@@ -152,6 +155,9 @@ Only anonymous.json is intended for sharing. The tool never uploads results.`);
   );
   fs.mkdirSync(out, { mode: 0o700 });
   console.log("Private results:", out);
+  console.log(
+    "Before seeing suggestions, privately list up to five requests you repeat or frustrations you encounter. This is optional. Keep the list to yourself."
+  );
   if (localOnly) console.log("Local only. No model calls.");
   const result = await snapshot(source, signal, (pool, guard, dir, mode) =>
     study({
@@ -179,7 +185,7 @@ Only anonymous.json is intended for sharing. The tool never uploads results.`);
       journal: (usage) => save(out, "usage.private.json", usage)
     })
   );
-  writeReview(out, result);
+  writeReview(out, result, localOnly);
   for (const [key, value] of Object.entries(result.usage))
     if (
       ["unknown", "rejected", "withheld", "unavailable"].includes(value.status)
@@ -190,11 +196,22 @@ Only anonymous.json is intended for sharing. The tool never uploads results.`);
         value.status,
         "— check usage before considering another run."
       );
-  console.log(
-    "Study complete.",
-    result.cards.length,
-    "distinct suggestions. Read Review.md or use --rate. Check study.private.json for method status after rating."
-  );
+  console.log("Study complete.", result.cards.length, "distinct suggestions.");
+  if (result.cards.length) {
+    console.log("Rate privately with this command from the package folder.");
+    console.log(
+      "./koed-recommendations-study --rate '" +
+        out.replaceAll("'", "'\\''") +
+        "'"
+    );
+    console.log(
+      "Keep the methods hidden until you finish rating. Only share anonymous.json."
+    );
+  } else {
+    console.log(
+      "No ratings needed. You can still share anonymous.json after checking it."
+    );
+  }
 }
 try {
   await main();

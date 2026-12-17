@@ -1,3 +1,4 @@
+import { questionnaire } from "./questionnaire.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -93,7 +94,7 @@ test("anonymous data excludes identifiers, recommendation text and source materi
     project: "sensitive"
   };
   const usage = newUsage();
-  const result = aggregate([card], usage);
+  const result = aggregate([card], usage, true);
   assert.equal(result.methods.discovery.rated, 1);
   assert.equal(result.methods.discovery.matchedBaseline, 1);
   assert.equal(result.methods.local.rated, 0);
@@ -131,4 +132,130 @@ test("declines residual URLs, absolute paths, credentials and contact details", 
   ])
     assert.equal(safeForDispatch(text), false);
   assert.equal(safeForDispatch(rows[0].text), true);
+});
+
+async function answer(data, inputs) {
+  const prompts = [];
+  const saved = [];
+  await questionnaire(
+    data,
+    (prompt) => {
+      prompts.push(prompt);
+      assert(inputs.length, "Unexpected question " + prompt);
+      return inputs.shift();
+    },
+    () => saved.push(structuredClone(data)),
+    () => {}
+  );
+  assert.equal(inputs.length, 0);
+  return { prompts, saved };
+}
+
+test("full words work, invalid input retries, edits replace mistakes before saving", async () => {
+  const data = { cards: [{ methods: ["local"] }] };
+  const { saved } = await answer(data, [
+    "n",
+    "e",
+    "yes",
+    "",
+    "9",
+    "2",
+    "n",
+    "no",
+    "4",
+    "yes",
+    "e",
+    "1",
+    " YES ",
+    "typo",
+    "Yes",
+    "0",
+    "2",
+    "N",
+    ""
+  ]);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].hasBaseline, true);
+  assert.deepEqual(data.cards[0], {
+    methods: ["local"],
+    rating: 0,
+    adopt: true,
+    comfortable: true,
+    preferred: "contextual",
+    baseline: false
+  });
+  const { overall } = aggregate(data.cards, newUsage(), true);
+  assert.equal(overall.delivery.contextual, 1);
+  assert.equal(overall.outsideBaseline, 1);
+  assert.equal(overall.wouldSave, 1);
+});
+
+test("skipping neither implies a negative nor asks about a missing list, and resume preserves ratings", async () => {
+  for (const first of ["", "no"]) {
+    const data = { cards: [{ methods: ["local"] }, { methods: ["local"] }] };
+    const { prompts } = await answer(data, [
+      first,
+      "",
+      "",
+      "3",
+      "",
+      "",
+      "",
+      ""
+    ]);
+    assert(!prompts.some((q) => q.includes("Was this idea")));
+    assert.equal(data.hasBaseline, first ? false : null);
+    const { overall } = aggregate(data.cards, newUsage(), data.hasBaseline);
+    assert.equal(overall.rated, 1);
+    assert.equal(
+      overall.uncomfortable +
+        overall.comfortable +
+        overall.wouldNotSave +
+        overall.outsideBaseline,
+      0
+    );
+    assert.equal(
+      Object.values(overall.delivery).reduce((a, b) => a + b),
+      0
+    );
+    const { saved } = await answer(data, ["1", "no", "n", "3", ""]);
+    assert.equal(saved.length, 1);
+    assert.deepEqual(
+      data.cards.map((x) => x.rating),
+      [0, 2]
+    );
+    await answer(data, []);
+  }
+  await answer({ cards: [] }, []);
+});
+
+test("aggregate separates unique totals, exclusive suggestions and additional yield without private fields", () => {
+  const cards = [
+    ["local", "hybrid", "discovery"],
+    ["local", "hybrid"],
+    ["hybrid"],
+    ["discovery"]
+  ].map((methods, i) => ({
+    methods,
+    title: "private",
+    proposal: "secret",
+    preferred: "private",
+    rating: [0, 1, 2, undefined][i],
+    adopt: true,
+    baseline: true
+  }));
+  const result = aggregate(cards, newUsage(), "secret");
+  assert.equal(result.version, 2);
+  assert.equal(result.hasBaseline, null);
+  assert.equal(result.overall.matchedBaseline, 0);
+  assert.equal(result.overall.rated, 3);
+  assert.equal(result.overall.useful, 2);
+  assert.equal(result.overall.wouldSave, 3);
+  assert.equal(result.methods.local.exclusive.candidates, 0);
+  assert.equal(result.methods.local.incremental.useful, 2);
+  assert.equal(result.methods.hybrid.incremental.candidates, 1);
+  assert.equal(result.methods.hybrid.exclusive.useful, 0);
+  assert.equal(result.methods.discovery.incremental.candidates, 1);
+  assert.equal(result.methods.discovery.incremental.rated, 0);
+  assert(!/secret|private/.test(JSON.stringify(result)));
 });
