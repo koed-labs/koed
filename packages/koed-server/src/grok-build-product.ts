@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { readFileSync, existsSync, lstatSync, realpathSync } from "node:fs";
 import {
   isGrokBuildCliPath,
@@ -58,7 +59,12 @@ const permissions =
 const reload =
   "Restart the selected Grok Build client and review its Koed MCP and hook permissions.";
 
-function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
+const execFileAsync = promisify(execFile);
+
+async function probe(
+  environment: NodeJS.ProcessEnv,
+  id: GrokBuildInstallation
+) {
   const home = realpathSync(environment.HOME ?? homedir());
   const cli = id === "cli";
   const configured = cli
@@ -79,8 +85,8 @@ function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
           path.join(root, "Grok Build.app", "Contents", "MacOS")
         )
       );
-  const inspect = (args: string[]) => {
-    const result = spawnSync(executable, args, {
+  const inspect = async (args: string[]) => {
+    const result = await execFileAsync(executable, args, {
       cwd: home,
       env: {
         HOME: home,
@@ -89,14 +95,16 @@ function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
         GROK_SHARED_DAEMON: "false"
       },
       timeout: 5000,
+      killSignal: "SIGKILL",
       encoding: "utf8",
       maxBuffer: 4 * 1024 * 1024
     });
-    if (result.status !== 0) throw new Error("Grok Build inspection failed");
     return result.stdout.trim();
   };
   const version = cli
-    ? /^grok (\d+\.\d+\.\d+) .*\[unified\]$/.exec(inspect(["--version"]))?.[1]
+    ? /^grok (\d+\.\d+\.\d+) .*\[unified\]$/.exec(
+        await inspect(["--version"])
+      )?.[1]
     : readMacAppVersion(executable);
   if (cli && !version) throw new Error("Unsupported CLI");
   return {
@@ -107,22 +115,25 @@ function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
         ? "default"
         : "custom"
       : "shared-cursor",
-    verify: (spec: GrokBuildRegistrationSpec) => {
+    verify: async (spec: GrokBuildRegistrationSpec) => {
       if (spec.profile !== profile || spec.installation !== id) return false;
       if (!cli) return existsSync(executable);
       return verifyGrokBuildCli(
         spec,
-        JSON.parse(inspect(["inspect", "--json"])),
-        JSON.parse(inspect(["mcp", "list", "--json"]))
+        JSON.parse(await inspect(["inspect", "--json"])),
+        JSON.parse(await inspect(["mcp", "list", "--json"]))
       );
     }
   };
 }
 
-function discover(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
+async function discover(
+  environment: NodeJS.ProcessEnv,
+  id: GrokBuildInstallation
+) {
   if (!supportsGrokBuild(id)) return null;
   try {
-    return probe(environment, id);
+    return await probe(environment, id);
   } catch {
     return null;
   }
@@ -292,46 +303,51 @@ export async function manageGrokBuild(
     const files = installations.some((id) => grants?.[id])
       ? await currentRuntime().catch(() => null)
       : null;
-    const entries = installations.map((installation) => {
-      const installed = dependencies.discover(environment, installation);
-      const connected = Boolean(grants?.[installation]);
-      let configured = false;
-      try {
-        const registered = readGrokBuildRegistration(koedHome, installation);
-        if (registered && installed && files) {
-          const expected = registrationSpec(
+    const entries = await Promise.all(
+      installations.map(async (installation) => {
+        const installed = await dependencies.discover(
+          environment,
+          installation
+        );
+        const connected = Boolean(grants?.[installation]);
+        let configured = false;
+        try {
+          const registered = readGrokBuildRegistration(koedHome, installation);
+          if (registered && installed && files) {
+            const expected = registrationSpec(
+              koedHome,
+              installation,
+              installed.profile,
+              files
+            );
+            configured =
+              registered.fingerprint ===
+                grokBuildRegistrationFingerprint(koedHome, expected) &&
+              (await installed.verify(expected));
+          }
+        } catch {
+          /* A missing or disabled entry needs Repair. */
+        }
+        return {
+          installation,
+          installed: Boolean(installed),
+          version: installed?.version ?? null,
+          profileKind: installed?.profileKind ?? null,
+          connected,
+          historyAllowed,
+          historyLookbackDays,
+          historyPending: Boolean(grants?.[installation]?.historyPending),
+          historyEnabled: Boolean(grants?.[installation]?.historyId),
+          historyBefore: grants?.[installation]?.updatedAt,
+          historyProgress: historyProgress(
             koedHome,
             installation,
-            installed.profile,
-            files
-          );
-          configured =
-            registered.fingerprint ===
-              grokBuildRegistrationFingerprint(koedHome, expected) &&
-            installed.verify(expected);
-        }
-      } catch {
-        /* A missing or disabled entry needs Repair. */
-      }
-      return {
-        installation,
-        installed: Boolean(installed),
-        version: installed?.version ?? null,
-        profileKind: installed?.profileKind ?? null,
-        connected,
-        historyAllowed,
-        historyLookbackDays,
-        historyPending: Boolean(grants?.[installation]?.historyPending),
-        historyEnabled: Boolean(grants?.[installation]?.historyId),
-        historyBefore: grants?.[installation]?.updatedAt,
-        historyProgress: historyProgress(
-          koedHome,
-          installation,
-          grants?.[installation]?.historyId
-        ),
-        configured
-      };
-    });
+            grants?.[installation]?.historyId
+          ),
+          configured
+        };
+      })
+    );
     const checked = entries.filter((entry) =>
       wanted.length ? wanted.includes(entry.installation) : entry.connected
     );
@@ -417,7 +433,12 @@ export async function manageGrokBuild(
     const onboarding = environment.KOED_ONBOARDING_DEFER_HISTORY === "1";
     const files = await currentRuntime();
     const detected = new Map(
-      targets.map((id) => [id, dependencies.discover(environment, id)])
+      await Promise.all(
+        targets.map(
+          async (id) =>
+            [id, await dependencies.discover(environment, id)] as const
+        )
+      )
     );
     const specs: GrokBuildRegistrationSpec[] = [];
     for (const installation of targets) {
@@ -437,8 +458,8 @@ export async function manageGrokBuild(
         registrationSpec(koedHome, installation, native.profile, files)
       );
     }
-    const verify = (spec: GrokBuildRegistrationSpec) =>
-      Promise.resolve(detected.get(spec.installation)?.verify(spec) === true);
+    const verify = async (spec: GrokBuildRegistrationSpec) =>
+      (await detected.get(spec.installation)?.verify(spec)) === true;
     const conflict =
       "Check Grok Build for conflicting Koed entries or a different profile.";
     let revision = initial?.revision ?? 0;

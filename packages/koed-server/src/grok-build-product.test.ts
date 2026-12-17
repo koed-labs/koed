@@ -51,13 +51,13 @@ function fixture(environment: NodeJS.ProcessEnv = {}) {
       undefined,
       {
         runtime: async () => ({ ...files }),
-        discover: (_, id) =>
+        discover: async (_, id) =>
           installed.has(id)
             ? {
                 profile: profiles[id],
                 profileKind: id === "cli" ? "custom" : "shared-cursor",
                 version: id === "cli" ? "2.0.21" : "3.35.4",
-                verify: (spec) =>
+                verify: async (spec) =>
                   spec.profile === profiles[id] &&
                   spec.mcp.env.KOED_GROK === id &&
                   spec.mcp.env.ELECTRON_RUN_AS_NODE === "1" &&
@@ -372,8 +372,7 @@ it("repairs both runtime paths without renewing consent or moving the history cu
   ).toContain("# retain me");
   expect(
     JSON.parse(readFileSync(path.join(profiles.desktop, "mcp.json"), "utf8"))
-      .mcpServers.other.command
-  ).toBe("keep");
+  ).toMatchObject({ mcpServers: { other: { command: "keep" } } });
 });
 it("does not overwrite user changes or migrate a grant to a different profile", async () => {
   const { run, files, home, profiles, root } = fixture();

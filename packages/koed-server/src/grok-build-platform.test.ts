@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { readGrokBuildRegistration } from "./grok-build-integration.js";
 import { manageGrokBuild } from "./grok-build-product.js";
 import {
@@ -68,6 +68,14 @@ const args = process.argv.slice(2).join(" ");
 if (args === "--version") {
   console.log("grok 2.0.21 (fixture) [unified]");
   process.exit(0);
+}
+if (args === "inspect --json" && fs.existsSync(path.join(profile, "wait"))) {
+  fs.writeFileSync(path.join(profile, "inspecting"), "");
+  const deadline = Date.now() + 3500;
+  while (fs.existsSync(path.join(profile, "wait"))) {
+    if (Date.now() > deadline) process.exit(1);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
 }
 const file = path.join(profile, "config.toml");
 const hooks = path.join(profile, "hooks");
@@ -184,5 +192,27 @@ it.skipIf(process.platform !== "linux")(
     expect(result.permissions).not.toContain("Desktop");
     expect(existsSync(join(profile, "config.toml"))).toBe(false);
     expect(existsSync(join(root, ".cursor"))).toBe(false);
+  }
+);
+
+it.skipIf(!supportsGrokBuild("cli"))(
+  "keeps the supervisor event loop responsive during a slow CLI status probe",
+  async () => {
+    const { env, profile } = fixture(false);
+    expect((await manageGrokBuild("setup", ["cli"], env)).ok).toBe(true);
+    const wait = join(profile, "wait");
+    writeFileSync(wait, "");
+    const status = manageGrokBuild("check", [], env);
+    // The child cannot return a healthy result until the parent processes
+    // another event while inspection is in flight.
+    try {
+      await vi.waitFor(
+        () => expect(existsSync(join(profile, "inspecting"))).toBe(true),
+        { timeout: 5000 }
+      );
+    } finally {
+      rmSync(wait, { force: true });
+    }
+    expect((await status).ok).toBe(true);
   }
 );
