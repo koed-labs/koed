@@ -538,6 +538,12 @@
     padding: 16px 13px;
   }
 }
+@media (min-width: 701px) and (max-height: 700px) {
+  .lp-client-list:has([data-provider="grok-build"].is-detected)
+    .lp-client-card {
+    padding-block: 11px;
+  }
+}
 @media (max-width: 700px) {
   .lp-client-workspace {
     padding-bottom: 65px;
