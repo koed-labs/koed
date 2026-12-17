@@ -1,7 +1,8 @@
 # Connect Grok Build
 
-On Apple silicon Macs, both the packaged app and source builds of Koed Desktop
-show Grok Build by default. One onboarding checkbox covers all detected installations.
+Koed connects to the unified Grok Build CLI on Linux, WSL and Apple silicon
+Macs. On Apple silicon Macs, Koed can also connect to the Desktop editor.
+One onboarding checkbox covers all detected installations.
 New connections use your Koed history range. During onboarding, Koed waits
 for you to confirm the range before it imports earlier Conversations.
 See the [test results](#evidence-and-open-tests) and the [AI Client guide](adding-an-ai-client.md).
@@ -81,7 +82,7 @@ files after each turn.
 
 ## Connect Grok Build
 
-1. Install Grok Build CLI or Grok Build Desktop.
+1. Install [Grok Build CLI](https://docs.grok.com/build/overview) or the Desktop editor.
 2. Open each installation that you want to connect.
 3. Sign in to Grok Build.
 4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
@@ -93,12 +94,12 @@ files after each turn.
    Grok Build row. Connect adds any missing installation. Disconnect and
    Historical Import apply to all connected installations.
 
-For a source build, you can also use the CLI with the same account and
-`KOED_HOME`. The following command connects both installations. For one
-installation, omit the other option.
+For a source build, you can also connect from a terminal with the same
+account and `KOED_HOME`. The commands below target the CLI. On Apple silicon
+Macs, add `--desktop` to include the editor or use `--desktop` alone.
 
 ```sh
-pnpm koed setup grok-build --cli --desktop --json
+pnpm koed setup grok-build --cli --json
 pnpm koed check grok-build --json
 ```
 
@@ -115,9 +116,27 @@ found the application and profile. `connected` means that Koed recorded consent.
 `configured` means that the Koed entries match. Koed also inspects the effective
 CLI registration. Only a real request can demonstrate that Desktop permits the call.
 
+### Linux and WSL
+
+Use [Koed’s Linux requirements](../README.md#quickstart). In WSL, install
+and run Koed and Grok Build CLI inside the same Linux distribution. Keep
+`KOED_HOME`, the Grok profile and your checkout on the Linux filesystem.
+Sign in from that distribution before connecting.
+
+```sh
+command -v grok
+grok --version
+```
+
+Look for a Linux path and `[unified]` in the version. Koed searches absolute
+directories in `PATH`, then `~/.local/bin`. In WSL it skips Windows drive
+paths such as `/mnt/c`, rejects links to Windows executables and requires a
+Linux profile. Run the setup and check commands above. Confirm that the CLI
+reports `installed`, `connected` and `configured`. Desktop stays undetected.
+
 ## Test Historical Import
 
-For the tests below, use a separate macOS account with disposable Folders
+For the tests below, use a separate local account with disposable Folders
 and made-up Conversations.
 
 Before connecting, save a complete Conversation in a single local Folder.
@@ -130,14 +149,15 @@ an older Conversation that you have not resumed since Connect.
    Desktop includes compatible Cursor Conversations.
 3. Check the completed and skipped counts. Indexing can take time.
 4. In **Settings → AI models**, open the Grok Build menu. Choose **Stop import**
-   and check that both imports stop. Koed keeps saved Memory and continues live Capture.
+   and check that import stops for each connected installation. Koed keeps
+   saved Memory and continues live Capture.
 5. Resume an imported Conversation and send a new request. Check that the
    earlier messages and the new turn appear together once.
 
 If you choose **New conversations only** on a new connection, changing
 History to a date range starts the import. **Stop import** keeps it off
 across range changes, restarts and Repair. Older connections with no recorded
-history choice also stay off. Choose **Import history** to start both imports.
+history choice also stay off. Choose **Import history** to start the import.
 Koed uses each installation’s original connection date.
 
 If a Capture Policy disables one Conversation or requires approval, Koed skips
@@ -145,13 +165,13 @@ that Conversation and continues with the next one. A Capture Pause or a
 restrictive Project policy can put the import on hold. Koed checks again
 before it continues.
 
-From the CLI, use both options to manage the two installations together.
-Omit one option to target a single installation.
+On Apple silicon Macs, add `--desktop` to the setup commands to manage both
+installations together.
 
 ```sh
-pnpm koed setup grok-build --cli --desktop --import-history --json
+pnpm koed setup grok-build --cli --import-history --json
 pnpm koed check grok-build --json
-pnpm koed setup grok-build --cli --desktop --without-history --json
+pnpm koed setup grok-build --cli --without-history --json
 ```
 
 The report shows `historyEnabled`, the original connection date in
@@ -241,11 +261,12 @@ call must return no Memory. Each accepted call must cite its own sources.
 If a hook disappears, select **Repair** in the Grok Build row. If another
 entry uses the name `koed`, inspect the conflicting entry before you retry.
 Koed leaves conflicting entries in place. Repair cannot grant access
-to another installation.
+to another installation. On Apple silicon Macs, add `--desktop` to include
+the editor.
 
 ```sh
-pnpm koed repair grok-build --cli --desktop --json
-pnpm koed remove grok-build --cli --desktop --json
+pnpm koed repair grok-build --cli --json
+pnpm koed remove grok-build --cli --json
 ```
 
 Disconnect revokes access before Koed removes matching entries. If removal
@@ -254,6 +275,13 @@ Grok Build after removal. Make sure that a new turn creates no Memory.
 Another authorized client can still recall earlier Memory.
 
 ## Evidence and open tests
+
+The [platform tests](../packages/koed-server/src/grok-build-platform.test.ts)
+use a simulated CLI to check discovery, registration, status, Repair,
+history controls and Disconnect. They also simulate a WSL environment.
+Signed-in tests on native Linux and WSL remain open. On each host, run
+[Historical Import](#test-historical-import), [Capture and Recall](#test-capture-and-recall)
+and [Memory Model selection](#choose-a-memory-model) with the Linux CLI.
 
 On 16 December 2026, we tested Grok Build with a Plus account on
 macOS 26.6.2 on Apple silicon. We do not know the minimum versions.

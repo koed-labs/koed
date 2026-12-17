@@ -96,7 +96,10 @@ Artifacts, access grants, exports, and Fork Snapshots.
 > [!IMPORTANT]  
 > Codex, Claude Code, Pi, Antigravity, and Grok Build are AI Client integrations. Antigravity has one connection for the CLI and standalone App. See their client-specific guides for platform support, setup, and limitations.
 
-On Apple silicon Macs, open [Grok Build](grok-build-integration.md) on Home or in Settings → AI models. Onboarding and Settings connect all detected installations together. One Grok Build menu controls Historical Import and Disconnect.
+Open [Grok Build](grok-build-integration.md) on Home or in Settings → AI models.
+Koed connects the CLI on Linux and WSL. On Apple silicon Macs, it can connect
+the CLI and Desktop editor together. One Grok Build menu controls Historical
+Import and Disconnect. In WSL, [install both Koed and the CLI in the same distribution](grok-build-integration.md#linux-and-wsl).
 
 Koed's server deployment unit is `koed-server` plus dependencies. Internally,
 `koed-server` supervises API, Worker, and the local Transcript Watcher, and connects

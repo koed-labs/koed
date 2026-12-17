@@ -47,6 +47,14 @@ A Folder identifies the directory where a Conversation ran. A Git Anchor
 identifies the repository across copies. For each installation, record the
 client version, operating system and profile type in the issue or pull request.
 
+Check each installation separately on each platform. Use the same platform
+check for discovery and Desktop status. For example, Koed can connect
+[Grok Build CLI on Linux and WSL](grok-build-integration.md#linux-and-wsl)
+while the editor integration requires an Apple silicon Mac. Test a CLI-only
+setup with a Windows launcher earlier on the WSL search path. Check which
+executable Koed runs and which profile it updates. Record native WSL results
+separately from Linux CI and [simulated WSL tests](../packages/koed-server/src/grok-build-platform.test.ts).
+
 | Question                                | What to record                                                                                                                             |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | How does Koed find the client?          | Identify the executable, version and active profile. Describe who owns the configuration files and when the client reads changes.          |

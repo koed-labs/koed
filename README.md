@@ -135,10 +135,12 @@ You can also connect a client from the command line:
 | Claude Code                       | `2.1.227`                   | Desktop → **Preferences → Agents**   | [Claude Code integration](docs/claude-code-integration.md)                               |
 | Pi                                | `0.84.2`                    | `pnpm koed setup pi --json`          | [Pi integration](docs/pi-integration.md)                                                 |
 | Antigravity (Linux/WSL and macOS) | CLI `1.5.21` / App `2.37.0` | `pnpm koed setup antigravity --json` | [CLI](docs/antigravity-cli-integration.md) or [App](docs/antigravity-app-integration.md) |
-| Grok Build (Apple silicon Macs)   | Not established             | Desktop → **Settings → AI models**   | [Grok Build integration](docs/grok-build-integration.md)                                 |
+| Grok Build                        | Not established             | `pnpm koed setup grok-build --cli`   | [Grok Build integration](docs/grok-build-integration.md)                                 |
 
 Select **Grok Build** in onboarding or **Settings → AI models** to connect the
-CLI and Desktop editor together. Use editor chat for Capture. The Agents
+CLI on Linux, WSL or Apple silicon Macs. On WSL, run Koed and the CLI in the
+same Linux distribution. On Apple silicon Macs, the same control also connects
+the Desktop editor. Use editor chat for Capture. The Agents
 Window did not provide a local transcript in our tests.
 New connections use your history range. Desktop shares settings with Cursor
 and can import compatible Cursor Conversations. The signed-in CLI also

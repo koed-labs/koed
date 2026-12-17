@@ -49,15 +49,16 @@ shows that restriction rather than claiming installation succeeded.
 
 ## AI models
 
-On Apple silicon Macs, [Grok Build](grok-build-integration.md) has one row
-for the CLI and Desktop. Connect adds all detected installations. The row
-shows both versions together. Disconnect removes access for both.
+[Grok Build](grok-build-integration.md) has one row for the CLI on Linux and
+WSL. On Apple silicon Macs the same row also covers the Desktop editor.
+Connect adds all detected installations. The row shows their versions
+together. Disconnect removes access for all connected installations.
 The signed-in CLI provides the Memory Model list. Connecting Desktop alone supports Capture and Recall.
 
 New connections use the history range you confirm. Desktop shares settings
 with Cursor and imports compatible Cursor Conversations. **Import status**
-combines the counts for both installations. Choose **Stop import** to stop
-importing earlier Conversations from both and keep live Capture on.
+combines the counts for connected installations. Choose **Stop import** to
+stop importing earlier Conversations and keep live Capture on.
 Use **Import history** to resume. Repair keeps your choice.
 If you chose **New conversations only** when you connected, changing the
 range in History starts imports unless you explicitly stopped them.
