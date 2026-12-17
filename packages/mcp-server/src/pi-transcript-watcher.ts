@@ -74,6 +74,12 @@ const piJournalPageBytes = (env: NodeJS.ProcessEnv): number => {
 
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export const piSourceFingerprint = (
+  sessionId: string,
+  transcriptPath: string
+): string =>
+  hash({ adapter: "pi-session-v1", sessionId, path: transcriptPath });
+
 const koedHome = (env: NodeJS.ProcessEnv): string =>
   path.resolve(env.KOED_HOME ?? path.join(os.homedir(), ".koed"));
 const piHome = (env: NodeJS.ProcessEnv): string =>
@@ -347,7 +353,8 @@ export const processPiTranscriptSignal = async (
   state: PiWatcherState,
   signal: PiTranscriptWatcherSignal,
   env: NodeJS.ProcessEnv = process.env,
-  selectionFor?: PiHistoryLookup
+  selectionFor?: PiHistoryLookup,
+  ambiguousSession = false
 ): Promise<void> => {
   const target = await verifiedPiSessionPath(signal.transcriptPath, env);
   const identity = piSessionIdentity(target);
@@ -371,15 +378,30 @@ export const processPiTranscriptSignal = async (
       selected.adapterState?.projectId === identity.cwd &&
       selected.terminalState !== "skipped"
     ) {
-      const offset = selected.frontierOffset;
+      // Existing selections predate source fingerprints. With multiple copies
+      // wait for the registered artifact to identify the selected file.
+      const selectedFingerprint =
+        selected.adapterState.sourceFingerprint ?? artifact?.sourceFingerprint;
+      if (selectedFingerprint === undefined && ambiguousSession)
+        throw new Error("pi_session_ambiguous_history_source");
       if (
-        !Number.isSafeInteger(offset) ||
-        offset < 0 ||
-        offset > boundary ||
-        newlineTerminatedTranscriptBoundary(target, offset) !== offset
-      )
-        throw new Error("pi_session_invalid_history_boundary");
-      baseline = offset;
+        selectedFingerprint !== undefined &&
+        selectedFingerprint !== piSourceFingerprint(identity.id, target)
+      ) {
+        if (ambiguousSession || artifact) return;
+        // A lone replacement cannot inherit another file's history. Give it
+        // the usual first-scan baseline so future appends are still visible.
+      } else {
+        const offset = selected.frontierOffset;
+        if (
+          !Number.isSafeInteger(offset) ||
+          offset < 0 ||
+          offset > boundary ||
+          newlineTerminatedTranscriptBoundary(target, offset) !== offset
+        )
+          throw new Error("pi_session_invalid_history_boundary");
+        baseline = offset;
+      }
     }
   }
   state.baselines[target] = baseline;
@@ -427,11 +449,7 @@ export const processPiTranscriptSignal = async (
       parentSourceComponentId: null,
       contentFraming: "jsonl",
       externalSessionId: identity.id,
-      sourceFingerprint: hash({
-        adapter: "pi-session-v1",
-        sessionId: identity.id,
-        path: target
-      }),
+      sourceFingerprint: piSourceFingerprint(identity.id, target),
       artifactFormat: "pi_session_jsonl",
       artifactFormatVersion: 1,
       journalStartOffset,
@@ -669,6 +687,13 @@ export const startPiTranscriptWatcher = (
         pending.set(`${signal.sourceSessionId}\0${signal.transcriptPath}`, {
           signal
         });
+      const sessionCounts = new Map<string, number>();
+      if (selectionFor) {
+        for (const { signal } of pending.values()) {
+          const id = signal.sourceSessionId;
+          sessionCounts.set(id, (sessionCounts.get(id) ?? 0) + 1);
+        }
+      }
       for (const value of pending.values()) {
         try {
           await processPiTranscriptSignal(
@@ -676,7 +701,8 @@ export const startPiTranscriptWatcher = (
             state,
             value.signal,
             env,
-            selectionFor
+            selectionFor,
+            (sessionCounts.get(value.signal.sourceSessionId) ?? 0) > 1
           );
           persistState(env, state);
           if (value.target) fs.rmSync(value.target, { force: true });

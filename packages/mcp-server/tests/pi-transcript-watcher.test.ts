@@ -18,6 +18,7 @@ import {
   processPiTranscriptSignal,
   startPiTranscriptWatcher
 } from "../src/pi-transcript-watcher.js";
+import { createPiHistoricalProviderAdapter } from "../src/pi-historical-import.js";
 import { startLocalAiRuntime } from "../src/local-runtime-server.js";
 import { readLocalRuntimeRegistration } from "../src/local-runtime-protocol.js";
 import { resolveCaptureFolderObservation } from "../src/capture-repository-context.js";
@@ -292,7 +293,79 @@ describe("Pi transcript watcher", () => {
           frontierOffset,
           frontierLine: 1
         });
+        const [selected] = createPiHistoricalProviderAdapter({
+          client,
+          env
+        }).selectCandidates(
+          [
+            {
+              sourceSessionId,
+              transcriptPath: fs.realpathSync(transcriptPath),
+              cwd,
+              latestActivityAt: state.activatedAt,
+              frontierOffset,
+              frontierLine: 1
+            }
+          ],
+          new Date(state.activatedAt)
+        );
+        expect(selected).toBeDefined();
         if (first === "live") {
+          // A copy under the second root has the same Session header, but
+          // must not claim the selected transcript's immutable artifact.
+          const duplicate = path.join(
+            env.PI_CODING_AGENT_DIR,
+            "sessions",
+            "copy.jsonl"
+          );
+          fs.mkdirSync(path.dirname(duplicate), { recursive: true });
+          fs.writeFileSync(
+            duplicate,
+            fs.readFileSync(transcriptPath, "utf8").replace("user-1", "copy-1")
+          );
+          state.activatedAt = new Date(
+            fs.statSync(duplicate).birthtimeMs + 1000
+          ).toISOString();
+          await expect(
+            processPiTranscriptSignal(
+              client,
+              state,
+              signal,
+              env,
+              selectionFor,
+              true
+            )
+          ).rejects.toThrow("pi_session_ambiguous_history_source");
+          await processPiTranscriptSignal(
+            client,
+            state,
+            { ...signal, transcriptPath: duplicate },
+            env,
+            () => selected,
+            true
+          );
+          const replacement = structuredClone(state);
+          await processPiTranscriptSignal(
+            client,
+            replacement,
+            { ...signal, transcriptPath: duplicate },
+            env,
+            () => selected
+          );
+          expect(replacement.baselines[fs.realpathSync(duplicate)]).toBe(
+            fs.statSync(duplicate).size
+          );
+          expect(registrations).toEqual([]);
+          expect(createdExternalItemIds).toEqual([]);
+          await expect(
+            processPiTranscriptSignal(client, state, signal, env, () => ({
+              ...selected!,
+              frontierOffset: frontierOffset - 1
+            }))
+          ).rejects.toThrow("pi_session_invalid_history_boundary");
+          expect(
+            state.baselines[fs.realpathSync(transcriptPath)]
+          ).toBeUndefined();
           for (const override of [
             { KOED_HEADLESS_FUTURE_CAPTURE_ONLY: "1" },
             { MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: "none" }
@@ -345,7 +418,7 @@ describe("Pi transcript watcher", () => {
           state,
           signal,
           env,
-          selectionFor
+          first === "live" ? () => selected : selectionFor
         );
         expect(createdExternalItemIds).toEqual(["user-1:0"]);
         expect(registrations[0]).toMatchObject({

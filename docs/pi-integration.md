@@ -346,6 +346,10 @@ same working directory, the first live scan starts at that complete record
 instead of skipping messages added since selection. A saved live baseline,
 Capture Pause exclusions and future-only or new-conversation settings still
 take precedence. An invalid selected boundary stops that Session's scan.
+New selections use the same canonical path fingerprint as the journal so a
+second copy cannot claim the selected prefix. If an older selection has no
+fingerprint and multiple copies are present, the watcher waits for the
+registered artifact to identify the source or for the ambiguity to clear.
 
 ### Historical Project assignment
 

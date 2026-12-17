@@ -22,6 +22,7 @@ import {
 import {
   discoverPiTranscriptSignals,
   piSessionIdentity,
+  piSourceFingerprint,
   readPiTranscriptBaselines,
   readPiWatcherActivation,
   verifiedPiSessionPath,
@@ -212,11 +213,7 @@ export const registerPiHistoricalTranscriptSource = async (
     throw new Error("pi_historical_frontier_unavailable");
   }
   const boundary = newlineTerminatedTranscriptBoundary(target, savedBoundary);
-  const fingerprint = hash({
-    adapter: "pi-session-v1",
-    sessionId: identity.id,
-    path: target
-  });
+  const fingerprint = piSourceFingerprint(identity.id, target);
 
   const liveStartLine =
     boundary === savedBoundary &&
@@ -835,7 +832,13 @@ export const createPiHistoricalProviderAdapter = (input: {
         aiClient: "pi",
         candidates,
         now,
-        adapterState: (candidate) => ({ projectId: candidate.cwd })
+        adapterState: (candidate) => ({
+          projectId: candidate.cwd,
+          sourceFingerprint: piSourceFingerprint(
+            candidate.sourceSessionId,
+            candidate.transcriptPath
+          )
+        })
       }),
     async processNextBatch({ candidate, selection, runId }) {
       if (!candidate) {
