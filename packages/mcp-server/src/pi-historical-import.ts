@@ -787,6 +787,15 @@ export const discoverPiHistoricalCandidates = async (
   return candidates;
 };
 
+const matchesFrozenPiSource = (
+  candidate: PiHistoricalCandidate,
+  selection: HistoricalCandidateSelection
+) =>
+  selection.candidateId === candidate.sourceSessionId &&
+  selection.adapterState?.projectId === candidate.cwd &&
+  selection.adapterState.sourceFingerprint ===
+    piSourceFingerprint(candidate.sourceSessionId, candidate.transcriptPath);
+
 export const createPiHistoricalProviderAdapter = (input: {
   client: MemoryApiClient;
   env?: NodeJS.ProcessEnv;
@@ -845,6 +854,7 @@ export const createPiHistoricalProviderAdapter = (input: {
         anchorAt ? { anchorAt, client: input.client } : undefined
       ),
     candidateId: (candidate) => candidate.sourceSessionId,
+    matchesFrozenSource: matchesFrozenPiSource,
     selectCandidates: (candidates, now) =>
       selectHistoricalCandidates({
         aiClient: "pi",
@@ -865,13 +875,7 @@ export const createPiHistoricalProviderAdapter = (input: {
       const fingerprint = selection.adapterState?.sourceFingerprint;
       if (
         fingerprint !== undefined &&
-        (selection.candidateId !== candidate.sourceSessionId ||
-          selection.adapterState?.projectId !== candidate.cwd ||
-          fingerprint !==
-            piSourceFingerprint(
-              candidate.sourceSessionId,
-              candidate.transcriptPath
-            ))
+        !matchesFrozenPiSource(candidate, selection)
       ) {
         return {
           state: "skipped",

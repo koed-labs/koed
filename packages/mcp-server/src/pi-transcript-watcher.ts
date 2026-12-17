@@ -425,7 +425,8 @@ export const processPiTranscriptSignal = async (
       selected.adapterState?.projectId === identity.cwd &&
       (selected.terminalState !== "skipped" ||
         (selected.terminalReason === PI_HISTORY_IDENTITY_CHANGED &&
-          artifact?.sourceFingerprint))
+          (artifact?.sourceFingerprint ||
+            selected.adapterState.sourceFingerprint)))
     ) {
       // Existing selections predate source fingerprints. With multiple copies
       // wait for the registered artifact to identify the selected file.

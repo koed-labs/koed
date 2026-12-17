@@ -118,6 +118,45 @@ describe("Pi historical transcript registration", () => {
   );
 
   it.each([false, true])(
+    "keeps the frozen Pi source when a second copy is discovered (reverse %s)",
+    async (reverse) => {
+      const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-copy-"));
+      temporaryDirectories.push(koedHome);
+      const original = {
+        sourceSessionId: randomUUID(),
+        cwd: "/project",
+        transcriptPath: "/original.jsonl",
+        latestActivityAt: new Date(Date.now() - 5000).toISOString(),
+        frontierOffset: 100,
+        frontierLine: 1
+      };
+      const copy = { ...original, transcriptPath: "/copy.jsonl" };
+      const adapter = createPiHistoricalProviderAdapter({
+        client: {} as MemoryApiClient,
+        env: {}
+      });
+      delete adapter.discoverCandidates;
+      const seen: string[] = [];
+      adapter.processNextBatch = async ({ candidate, selection }) => {
+        if (candidate) seen.push(candidate.transcriptPath);
+        return { state: "waiting", selection };
+      };
+      const options = { adapter, koedHome, retryMs: 1000 };
+      const first = startHistoricalIngestionCoordinator(options);
+      first.offerCandidates([original]);
+      await first.stop();
+      const resumed = startHistoricalIngestionCoordinator(options);
+      try {
+        resumed.offerCandidates(reverse ? [copy, original] : [original, copy]);
+        await vi.waitFor(() => expect(seen).toHaveLength(1));
+        expect(seen).toEqual([original.transcriptPath]);
+      } finally {
+        await resumed.stop();
+      }
+    }
+  );
+
+  it.each([false, true])(
     "rediscovers older Pi history at the saved anchor after live activity (registered: %s)",
     async (registered) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-widen-"));

@@ -62,6 +62,7 @@ describe("Pi transcript watcher", () => {
     { checkout: "root", futureOnly: false, first: "registered copy" },
     { checkout: "root", futureOnly: false, first: "not selected" },
     { checkout: "root", futureOnly: false, first: "live" },
+    { checkout: "root", futureOnly: false, first: "skipped duplicate" },
     { checkout: "root", futureOnly: false, newOnly: true },
     { checkout: "root", futureOnly: false, pendingFork: true }
   ])(
@@ -315,7 +316,8 @@ describe("Pi transcript watcher", () => {
           new Date(state.activatedAt)
         );
         expect(selected).toBeDefined();
-        if (first === "live") {
+        let liveSelection = selected;
+        if (first === "live" || first === "skipped duplicate") {
           // A copy under the second root has the same Session header, but
           // must not claim the selected transcript's immutable artifact.
           const duplicate = path.join(
@@ -349,24 +351,40 @@ describe("Pi transcript watcher", () => {
             () => selected,
             true
           );
-          await expect(
-            createPiHistoricalProviderAdapter({ client, env }).processNextBatch(
-              {
-                candidate: {
-                  sourceSessionId,
-                  transcriptPath: fs.realpathSync(duplicate),
-                  cwd,
-                  latestActivityAt: state.activatedAt,
-                  frontierOffset,
-                  frontierLine: 1
-                },
-                selection: selected!
-              }
-            )
-          ).resolves.toMatchObject({
+          const skipped = await createPiHistoricalProviderAdapter({
+            client,
+            env
+          }).processNextBatch({
+            candidate: {
+              sourceSessionId,
+              transcriptPath: fs.realpathSync(duplicate),
+              cwd,
+              latestActivityAt: state.activatedAt,
+              frontierOffset,
+              frontierLine: 1
+            },
+            selection: selected!
+          });
+          expect(skipped).toMatchObject({
             state: "skipped",
             diagnosticCode: "pi_historical_source_identity_changed"
           });
+          if (first === "skipped duplicate") {
+            liveSelection = {
+              ...skipped.selection,
+              terminalState: "skipped",
+              terminalReason: skipped.diagnosticCode
+            };
+            await processPiTranscriptSignal(
+              client,
+              state,
+              { ...signal, transcriptPath: duplicate },
+              env,
+              () => liveSelection,
+              true
+            );
+            expect(state.baselines[fs.realpathSync(duplicate)]).toBeUndefined();
+          }
           const replacement = structuredClone(state);
           await processPiTranscriptSignal(
             client,
@@ -502,8 +520,8 @@ describe("Pi transcript watcher", () => {
                 },
                 frontierOffset: fs.statSync(transcriptPath).size
               })
-            : first === "live"
-              ? () => selected
+            : first === "live" || first === "skipped duplicate"
+              ? () => liveSelection
               : first === "history"
                 ? selectionFor
                 : recovering
