@@ -339,10 +339,6 @@
   margin: 0 0 23px;
   max-width: 380px;
 }
-.lp-grok-cursor-notice {
-  margin: 12px 0 0;
-}
-.lp-grok-cursor-notice,
 .lp-client-intro,
 .lp-profile-dialog [data-slot="dialog-description"] {
   color: var(--lp-secondary);
@@ -529,19 +525,12 @@
   .lp-client-intro {
     margin-bottom: 17px;
   }
-  .lp-grok-cursor-notice,
   .lp-client-intro,
   .lp-profile-dialog [data-slot="dialog-description"] {
     font-size: 11px;
   }
   .lp-client-card {
     padding: 16px 13px;
-  }
-}
-@media (min-width: 701px) and (max-height: 700px) {
-  .lp-client-list:has([data-provider="grok-build"].is-detected)
-    .lp-client-card {
-    padding-block: 11px;
   }
 }
 @media (max-width: 700px) {

@@ -128,12 +128,9 @@ and both screens with the JSON results from `setup`, `check`, `repair` and `remo
 Check the shared icon on the onboarding card, Home square, AI Clients row
 and Import status. For a product with two installations, try each one alone
 and then both. For shared controls, check that one action covers both
-installations and still works when only one is present. Explain
-any shared profile and whose history Koed can read before Connect. For
-example, [Grok Build Desktop](grok-build-integration.md)
-shares settings with Cursor. Check that the notice appears near **Connect**
-when Desktop is selected, disappears when deselected and stays hidden for
-a CLI-only installation. Include the notice in the button’s accessible description.
+installations and still works when only one is present. Document shared
+settings and whose history Koed can read in the client’s integration guide.
+Keep the onboarding screen focused on choosing AI Clients.
 
 Test a configuration conflict in each installation in turn. With a shared
 onboarding control, show which installation connected. Let the User continue

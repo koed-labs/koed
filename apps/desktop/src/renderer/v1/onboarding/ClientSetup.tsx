@@ -297,10 +297,6 @@ export function ClientSetup({
                 ? "Koed will save new conversations from the clients you connect. You can choose how much history to import next."
                 : "Choose at least one AI Client to continue.";
   const chosen = selected.filter((id) => detected.some((c) => c.id === id));
-  const showCursorNotice =
-    phase === "choose" &&
-    chosen.includes("grok-build") &&
-    grok.some((entry) => entry.installation === "desktop");
   return (
     <div className="lp-client-panel">
       <h1 ref={heading} tabIndex={-1}>
@@ -433,12 +429,6 @@ export function ClientSetup({
         })}
       </div>
 
-      {showCursorNotice && (
-        <p id="grok-cursor-notice" className="lp-grok-cursor-notice">
-          Grok Build Desktop shares settings with Cursor. If you import history,
-          Koed also imports compatible Cursor conversations.
-        </p>
-      )}
       <div className="lp-client-actions">
         {phase === "choose" ? (
           <>
@@ -453,9 +443,6 @@ export function ClientSetup({
             <button
               type="button"
               className="lp-primary-button lp-connect-button"
-              aria-describedby={
-                showCursorNotice ? "grok-cursor-notice" : undefined
-              }
               disabled={busy || !scanned || !!scanError || !chosen.length}
               onClick={() => {
                 setResults({});

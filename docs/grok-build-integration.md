@@ -86,8 +86,6 @@ files after each turn.
 3. Sign in to Grok Build.
 4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
 5. During onboarding, select **Grok Build** to connect all detected installations.
-   When Desktop is selected, a notice above **Connect** explains that Cursor
-   shares its settings and that your import choice covers compatible Cursor history.
 6. Choose **Connect** and review the results. If one installation fails,
    choose **Retry failed** or **Continue** with the working installation.
    Confirm your history range.

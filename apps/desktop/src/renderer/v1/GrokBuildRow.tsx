@@ -55,7 +55,6 @@ function confirmation(operation: Mutation, entries: Entry[]) {
         " " +
         range +
         " that were last active before you connected each installation. " +
-        (desktop ? "This includes compatible Cursor Conversations. " : "") +
         "Changing your history range later can include more Conversations."
       );
     }
@@ -78,7 +77,7 @@ function confirmation(operation: Mutation, entries: Entry[]) {
             ? "Koed imports earlier conversations within your history range. "
             : "Historical Import is off. ") +
         (desktop
-          ? "Desktop shares settings with Cursor. History includes compatible Cursor conversations. Use editor chat for Capture. The Agents Window has no local transcript."
+          ? "Use editor chat for Capture. The Agents Window has no local transcript."
           : "This changes only the selected CLI profile.")
       );
   }

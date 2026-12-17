@@ -166,7 +166,8 @@ it("connects only the missing installation from the shared button", async () => 
     "CLI 2.0.21 · Desktop 3.35.4"
   );
   await click(host, "Connect Grok Build");
-  expect(document.body.textContent).toContain("compatible Cursor");
+  expect(document.body.textContent).toContain("Use editor chat for Capture");
+  expect(document.body.textContent).not.toContain("Cursor");
   expect(run).not.toHaveBeenCalled();
   await confirm();
   expect(run).toHaveBeenCalledWith("setup_grok_build", {
@@ -195,6 +196,7 @@ it.each([
       "Disconnect"
     ]);
     await click(host, label);
+    expect(document.body.textContent).not.toContain("Cursor");
     expect(run).not.toHaveBeenCalled();
     await confirm();
     expect(run).toHaveBeenCalledExactlyOnceWith(command, {
