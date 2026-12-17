@@ -105,6 +105,23 @@ const run = async () => {
     })()`);
     const projectColumns = await sidebarColumns("projects");
     assert.ok(projectColumns, "an expanded Project has a conversation");
+    for (const section of ["projects", "anchors"]) {
+      const scrollbar = await evaluate(`(() => {
+        const list = document.querySelector(".v1-nav-${section}");
+        const thumb = getComputedStyle(list, "::-webkit-scrollbar-thumb");
+        return {
+          mode: getComputedStyle(list).scrollbarWidth,
+          width: getComputedStyle(list, "::-webkit-scrollbar").width,
+          border: thumb.borderLeftWidth,
+          minHeight: thumb.minHeight
+        };
+      })()`);
+      assert.deepEqual(
+        scrollbar,
+        { mode: "auto", width: "10px", border: "3px", minHeight: "32px" },
+        `${section} uses the shared scrollbar style`
+      );
+    }
     const sectionSizes = () =>
       evaluate(`(() => {
         const rect = name => document.querySelector(".v1-nav-" + name).getBoundingClientRect();

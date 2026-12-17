@@ -253,13 +253,12 @@
   margin: 10px 10px 0;
   padding: 0;
 }
-.v1-nav-scroll .v1-nav-projects,
-.v1-nav-scroll .v1-nav-anchors {
+.v1-nav-scroll > [data-slot="sidebar-group"] {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  padding: 0;
 }
 .v1-nav-divider {
   display: grid;
@@ -290,9 +289,6 @@
   top: 0;
   z-index: 1;
   background: var(--v1-rail);
-}
-.v1-nav-scroll [data-slot="sidebar-group"] {
-  padding: 0;
 }
 .v1-nav-heading {
   display: flex;
