@@ -1824,10 +1824,11 @@ class FakeHistoricalSourceClient {
     );
   }
 
+  // HTTP responses cannot observe later mutations of the stored source.
   async lookupHistoricalImportSource(artifactId: string) {
     const source = this.sourcesByArtifact.get(artifactId);
     if (!source) throw new MemoryApiError("not found", { status: 404 });
-    return { source };
+    return { source: { ...source } };
   }
 
   async effectiveCapturePolicy() {
@@ -1851,7 +1852,7 @@ class FakeHistoricalSourceClient {
     }
     source.state = input.state;
     source.failureReason = input.failureReason ?? null;
-    return { source };
+    return { source: { ...source } };
   }
 
   async transitionHistoricalImportRun(runId: string, input: { state: string }) {
@@ -1958,10 +1959,10 @@ describe("restarting Codex historical import between journal pages", () => {
       "eligible"
     ]);
     await expect(step()).resolves.toMatchObject({ state: "progress" });
-    expect(client.transitionCalls.map((call) => call.state)).toEqual([
-      "eligible",
-      "queued",
-      "importing"
+    expect(client.transitionCalls).toEqual([
+      { sourceId: "source", expectedState: "discovered", state: "eligible" },
+      { sourceId: "source", expectedState: "eligible", state: "queued" },
+      { sourceId: "source", expectedState: "queued", state: "importing" }
     ]);
     vi.spyOn(client, "historicalImportAdmission").mockResolvedValueOnce({
       admitted: false,
