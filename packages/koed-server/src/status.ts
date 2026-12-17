@@ -1,4 +1,5 @@
 import { manageGrokBuild } from "./grok-build-product.js";
+import { supportsGrokBuild } from "./grok-build-platform.js";
 import type { KoedAppRuntime } from "./app-runtime.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -3417,12 +3418,11 @@ export const collectKoedServerStatus = async (
       }),
     { state: "needs_attention", configured: false, detected: false }
   );
-  const grokBuild =
-    process.platform === "darwin" && process.arch === "arm64"
-      ? await manageGrokBuild("check", [], runtimeEnvironment).catch(
-          () => undefined
-        )
-      : undefined;
+  const grokBuild = supportsGrokBuild("cli")
+    ? await manageGrokBuild("check", [], runtimeEnvironment).catch(
+        () => undefined
+      )
+    : undefined;
   const antigravity = await inspectSafely<
     NonNullable<KoedServerStatus["antigravity"]>
   >(

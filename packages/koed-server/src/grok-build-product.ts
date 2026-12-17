@@ -1,5 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, existsSync, lstatSync, realpathSync } from "node:fs";
+import {
+  isGrokBuildCliPath,
+  resolveGrokBuildExecutable,
+  supportsGrokBuild
+} from "./grok-build-platform.js";
 import { readMacAppVersion } from "./mac-app-version.js";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -47,17 +52,12 @@ type Operation =
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const label = (id: GrokBuildInstallation) => (id === "cli" ? "CLI" : "Desktop");
 const permissions =
-  "Connect allows local Capture and Personal Project Recall. For Desktop Capture, use the editor chat. The Agents Window does not provide the required transcript. Desktop shares the .cursor profile with Cursor. New connections import eligible history using your Koed history settings. Desktop history includes compatible Cursor Conversations.";
+  "Connect allows local Capture and Personal Project Recall. New connections import eligible history using your Koed history settings." +
+  (supportsGrokBuild("desktop")
+    ? " For Desktop Capture, use the editor chat. The Agents Window does not provide the required transcript. Desktop shares the .cursor profile with Cursor. Desktop history includes compatible Cursor Conversations."
+    : "");
 const reload =
   "Restart the selected Grok Build client and review its Koed MCP and hook permissions.";
-
-export function resolveGrokBuildExecutable(environment: NodeJS.ProcessEnv) {
-  return realpathSync(
-    resolveExecutablePath("grok", environment, {}, [
-      path.join(environment.HOME ?? homedir(), ".local", "bin")
-    ])
-  );
-}
 
 function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
   const home = realpathSync(environment.HOME ?? homedir());
@@ -68,6 +68,8 @@ function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
   if (!path.isAbsolute(configured) || !lstatSync(configured).isDirectory())
     throw new Error("Missing profile");
   const profile = realpathSync(configured);
+  if (cli && !isGrokBuildCliPath(environment, profile))
+    throw new Error("Use a Grok Build profile inside WSL.");
   const executable = cli
     ? resolveGrokBuildExecutable(environment)
     : resolveExecutablePath(
@@ -119,7 +121,7 @@ function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
 }
 
 function discover(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
-  if (process.platform !== "darwin" || process.arch !== "arm64") return null;
+  if (!supportsGrokBuild(id)) return null;
   try {
     return probe(environment, id);
   } catch {
@@ -379,6 +381,10 @@ export async function manageGrokBuild(
     for (const installation of targets) {
       const native = detected.get(installation);
       if (!native && onboarding) continue;
+      if (!native && installation === "desktop" && process.platform === "linux")
+        return report(
+          "Use --cli on Linux or WSL. Grok Build Desktop requires an Apple silicon Mac."
+        );
       if (!native)
         return report(
           "Open Grok Build " +
