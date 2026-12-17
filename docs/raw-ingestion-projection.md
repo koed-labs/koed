@@ -300,9 +300,13 @@ Koed never reconstructs a Folder from a directory name.
 The coordinator records the file identity, size and change time in a digest.
 The local API verifies the grant, Capture Policy, recorded Folder and file
 again before saving the transcript. Each transcript must fit in one 4 MiB
-segment with at most 500 complete turns. The parser requires UTC timestamps
-and the same message structure as live Capture. It rejects the entire
-snapshot on a malformed or incomplete turn. Koed leaves historical Git
+segment with at most 500 complete turns. The parser requires the same
+message structure as live Capture. It converts each recorded time to UTC
+using the turn’s own offset, including fractional hours. It checks the
+order and session bounds at the transcript’s one-minute precision.
+It rejects the entire snapshot on a malformed or incomplete turn.
+A missing, unsupported or inconsistent timestamp gives the skip reason
+`grok_history_invalid_timestamp`. Koed leaves historical Git
 identity unresolved when the native record supplies only a Folder.
 
 An explicit `disabled` or `ask` rule for one Conversation skips that

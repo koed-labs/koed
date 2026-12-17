@@ -330,6 +330,11 @@ Test an import that overlaps live Capture. Restart the import halfway through
 a page of results. Test malformed records, a page of skipped entries and an
 empty range. Koed must still import later eligible records.
 
+If the client records local time, test positive, negative and fractional-hour
+offsets, midnight rollover and a clock change within one Conversation.
+Check the stored UTC times and the order of turns on a machine in another
+time zone. For an unsupported timestamp, check the reason in **Import status**.
+
 Give the newest Conversation a Capture Policy of `disabled` or `ask`.
 Keep an older Conversation eligible. Check that Koed skips the restricted
 Conversation without reading its transcript and continues to the older one.

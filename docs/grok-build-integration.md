@@ -182,10 +182,20 @@ while permission remains active.
 Koed selects local transcripts last active before the original connection.
 It skips files that changed since the connection, including Conversations
 you resumed later. Each file needs one recorded local Folder, complete
-turns with UTC timestamps and a supported transcript format. Koed
-accepts up to 4 MiB and 500 turns per Conversation. Desktop needs a matching
+turns and a supported transcript format. Koed accepts up to 4 MiB and
+500 turns per Conversation. Desktop needs a matching
 local workspace header. A Conversation visible only in the Agents Window
 cannot supply the missing transcript. See [how Koed checks the files](raw-ingestion-projection.md#grok-build-historical-import).
+
+Koed accepts UTC timestamps and local times with a numeric UTC offset,
+such as `(UTC+1)` or `(UTC-3:30)`. It converts each turn to UTC before
+checking the order and the Conversation’s start and end times. If a
+timestamp is missing, unsupported or inconsistent, Koed skips the entire
+Conversation. Open **Import status** and choose **View reasons** for details.
+
+If an earlier version skipped local times, choose **Stop import** and then
+**Import history** to scan eligible Conversations again. This keeps the
+original connection date.
 
 ### Check Project membership
 
