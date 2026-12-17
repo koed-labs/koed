@@ -19,14 +19,25 @@ A [Supported AI Client Integration](../CONTEXT.md) needs all three features.
 The MCP Server provides access to Koed tools. An MCP connection alone covers
 only Recall. The examples below link to the current code for each step.
 
+## Golden sample for a new AI Client
+
+[Grok Build PR #652](https://github.com/koed-labs/koed/pull/652) shows how
+one connection can cover the CLI and Desktop while Koed tracks their
+permissions and sources separately. Start with the
+[offline Project Recall test](#run-the-offline-project-recall-test).
+Follow one turn from the Capture Hook through the Transcript Watcher,
+then check which Project can recall it.
+
+Use the [Grok Build test results](grok-build-integration.md#evidence-and-open-tests)
+as a template for reporting what you verified with the installed client,
+what you simulated and what remains untested.
+
+## 1. Find out what the client supports
+
 A preview lets Users test a limited integration. Document where it appears
 by default, which installations work and which tests remain open.
 Before you claim support, run the [installed client tests](#test-the-installed-client)
-for each platform and installation. Report the results separately from tests
-that simulate client behavior. See the [Grok Build guide](grok-build-integration.md)
-for an example with two installations. The Desktop editor shares a profile with Cursor.
-
-## 1. Find out what the client supports
+for each platform and installation.
 
 Use a separate test profile with made-up Conversations. Keep temporary files
 under `scratch/`. Never commit real transcripts, credentials or private
