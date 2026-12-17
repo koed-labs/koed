@@ -19,7 +19,7 @@ A [Supported AI Client Integration](../CONTEXT.md) needs all three features.
 The MCP Server provides access to Koed tools. An MCP connection alone covers
 only Recall. The examples below link to the current code for each step.
 
-## Golden sample for a new AI Client
+## Reference implementation
 
 [Grok Build PR #652](https://github.com/koed-labs/koed/pull/652) shows how
 one connection can cover the CLI and Desktop while Koed tracks their
