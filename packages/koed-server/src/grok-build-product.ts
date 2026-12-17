@@ -166,6 +166,34 @@ async function runtime(
   };
 }
 
+function registrationSpec(
+  koedHome: string,
+  installation: GrokBuildInstallation,
+  profile: string,
+  files: Awaited<ReturnType<typeof runtime>>
+): GrokBuildRegistrationSpec {
+  const env = {
+    KOED_HOME: koedHome,
+    KOED_GROK: installation,
+    ...(files.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {})
+  };
+  const command = [
+    files.node,
+    files.hook,
+    "--source=grok-build-" + installation,
+    "--koed-home",
+    koedHome
+  ]
+    .map(quote)
+    .join(" ");
+  return {
+    installation,
+    profile,
+    mcp: { command: files.node, args: [files.mcp], env },
+    hookCommand: (files.electron ? "ELECTRON_RUN_AS_NODE=1 " : "") + command
+  };
+}
+
 function historyRange(environment: NodeJS.ProcessEnv) {
   try {
     const paths = resolveKoedServerPaths(environment);
@@ -257,17 +285,32 @@ export async function manageGrokBuild(
     operation === "enableHistory" || operation === "disableHistory";
   const historyLookbackDays = historyRange(environment);
   const historyAllowed = historyLookbackDays !== "none";
-  const report = (error?: string) => {
+  let runtimeFiles: ReturnType<typeof runtime> | undefined;
+  const currentRuntime = () =>
+    (runtimeFiles ??= dependencies.runtime(environment, capability));
+  const report = async (error?: string) => {
     const grants = connections();
+    const files = installations.some((id) => grants?.[id])
+      ? await currentRuntime().catch(() => null)
+      : null;
     const entries = installations.map((installation) => {
       const installed = dependencies.discover(environment, installation);
       const connected = Boolean(grants?.[installation]);
       let configured = false;
       try {
         const registered = readGrokBuildRegistration(koedHome, installation);
-        const spec =
-          registered && readOwnedGrokBuildSpec(koedHome, installation);
-        configured = Boolean(spec && installed?.verify(spec));
+        if (registered && installed && files) {
+          const expected = registrationSpec(
+            koedHome,
+            installation,
+            installed.profile,
+            files
+          );
+          configured =
+            registered.fingerprint ===
+              grokBuildRegistrationFingerprint(koedHome, expected) &&
+            installed.verify(expected);
+        }
       } catch {
         /* A missing or disabled entry needs Repair. */
       }
@@ -319,7 +362,7 @@ export async function manageGrokBuild(
     if (enable) {
       if (!historyAllowed)
         return report("Enable Historical Import in Koed settings first.");
-      if (!report().ok)
+      if (!(await report()).ok)
         return report("Repair Grok Build before importing history.");
     }
     if (!setGrokBuildHistory(koedHome, wanted, current.revision, enable))
@@ -373,7 +416,7 @@ export async function manageGrokBuild(
     return report("Use setup to connect a new installation.");
   try {
     const onboarding = environment.KOED_ONBOARDING_DEFER_HISTORY === "1";
-    const files = await dependencies.runtime(environment, capability);
+    const files = await currentRuntime();
     const detected = new Map(
       targets.map((id) => [id, dependencies.discover(environment, id)])
     );
@@ -391,26 +434,9 @@ export async function manageGrokBuild(
             label(installation) +
             " and check its profile before setup."
         );
-      const env = {
-        KOED_HOME: koedHome,
-        KOED_GROK: installation,
-        ...(files.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {})
-      };
-      const command = [
-        files.node,
-        files.hook,
-        "--source=grok-build-" + installation,
-        "--koed-home",
-        koedHome
-      ]
-        .map(quote)
-        .join(" ");
-      specs.push({
-        installation,
-        profile: native.profile,
-        mcp: { command: files.node, args: [files.mcp], env },
-        hookCommand: (files.electron ? "ELECTRON_RUN_AS_NODE=1 " : "") + command
-      });
+      specs.push(
+        registrationSpec(koedHome, installation, native.profile, files)
+      );
     }
     const verify = (spec: GrokBuildRegistrationSpec) =>
       Promise.resolve(detected.get(spec.installation)?.verify(spec) === true);
@@ -435,7 +461,7 @@ export async function manageGrokBuild(
         )
           revision++;
       }
-      const checked = report();
+      const checked = await report();
       return checked.ok ? checked : { ...checked, error: conflict };
     }
     const result = await installGrokBuildRegistrations(

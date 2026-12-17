@@ -586,17 +586,10 @@ export type GrokBuildHistoryChoice =
   | "awaitRange"
   | "off";
 
-function grokHistoryChoice(
-  previous: GrokBuildConnection["cli"],
-  initial: GrokBuildHistoryChoice
-) {
-  if (previous?.historyPending || (!previous && initial === "pending"))
-    return { historyPending: true as const };
-  if (previous?.historyAwaitingRange || (!previous && initial === "awaitRange"))
-    return { historyAwaitingRange: true as const };
-  if (previous?.historyId || (!previous && initial === "enabled"))
-    return { historyId: randomUUID() };
-  // Existing grants without a history choice may be explicit opt-outs.
+function grokHistoryChoice(initial: GrokBuildHistoryChoice) {
+  if (initial === "pending") return { historyPending: true as const };
+  if (initial === "awaitRange") return { historyAwaitingRange: true as const };
+  if (initial === "enabled") return { historyId: randomUUID() };
   return {};
 }
 
@@ -623,17 +616,19 @@ function updateGrokBuild(
     for (const installation of installations) {
       const fingerprint = changes[installation];
       if (fingerprint === undefined) continue;
+      const existing = prior?.[installation];
       // Even removal of an absent entry must invalidate setup in flight.
       if (fingerprint === null) delete next[installation];
-      else if (prior?.[installation]?.fingerprint === fingerprint) continue;
+      else if (existing?.fingerprint === fingerprint) continue;
+      // The installer verifies the previous grant and profile before a
+      // runtime upgrade. Keep queued turns and the original history cutoff.
+      else if (existing) next[installation] = { ...existing, fingerprint };
       else
         next[installation] = {
           fingerprint,
           updatedAt,
           revision: next.revision,
-          // Only a new connection gets the default. A repaired registration
-          // retains the previous choice, with a fresh scope for changed files.
-          ...grokHistoryChoice(prior?.[installation], history)
+          ...grokHistoryChoice(history)
         };
       changed = true;
     }

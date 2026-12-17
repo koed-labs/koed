@@ -179,3 +179,29 @@ it("rechecks the exact registered hooks, MCP entry and live grant without readin
     expect(read()).toBeNull();
   }
 });
+
+it("restores both registrations when native verification fails after a runtime upgrade", async () => {
+  const { home, cli, desktop, consent } = fixture();
+  const original = [cli, desktop];
+  expect(
+    (await installGrokBuildRegistrations(home, original, verified)).ok
+  ).toBe(true);
+  const grants = original.map(consent);
+  const upgraded = original.map((spec) => ({
+    ...spec,
+    hookCommand: "/new/hook " + spec.installation,
+    mcp: { ...spec.mcp, args: ["/new/cli.js"] }
+  }));
+  const result = await installGrokBuildRegistrations(
+    home,
+    upgraded,
+    async (spec) => spec.installation === "cli"
+  );
+  expect(result.ok).toBe(false);
+  expect(original.map(consent)).toEqual(grants);
+  for (const spec of original) {
+    expect(
+      readGrokBuildRegistration(home, spec.installation)?.fingerprint
+    ).toBe(grokBuildRegistrationFingerprint(home, spec));
+  }
+});

@@ -16,7 +16,11 @@ import {
   readAiClientConnections
 } from "@koed-labs/shared/ai-client-connections";
 import { manageGrokBuild } from "./grok-build-product.js";
-import { readGrokBuildRegistration } from "./grok-build-integration.js";
+import { grokBuildFiles } from "./grok-build-registration.js";
+import {
+  readGrokBuildRegistration,
+  readOwnedGrokBuildSpec
+} from "./grok-build-integration.js";
 
 function fixture(environment: NodeJS.ProcessEnv = {}) {
   const root = realpathSync(
@@ -30,6 +34,12 @@ function fixture(environment: NodeJS.ProcessEnv = {}) {
   for (const profile of Object.values(profiles)) mkdirSync(profile);
   const home = path.join(root, "Koed home");
   const installed = new Set(["cli", "desktop"]);
+  const files = {
+    node: "/bin/node",
+    hook: "/test's hook",
+    mcp: "/test mcp",
+    electron: true
+  };
   const run = (
     operation: Parameters<typeof manageGrokBuild>[0],
     selected: ("cli" | "desktop")[] = []
@@ -40,12 +50,7 @@ function fixture(environment: NodeJS.ProcessEnv = {}) {
       { ...environment, KOED_HOME: home },
       undefined,
       {
-        runtime: async () => ({
-          node: "/bin/node",
-          hook: "/test's hook",
-          mcp: "/test mcp",
-          electron: true
-        }),
+        runtime: async () => ({ ...files }),
         discover: (_, id) =>
           installed.has(id)
             ? {
@@ -61,7 +66,7 @@ function fixture(environment: NodeJS.ProcessEnv = {}) {
             : null
       }
     );
-  return { run, root, installed, home, profiles };
+  return { run, root, installed, home, profiles, files };
 }
 it.each(["cli", "desktop"] as const)(
   "never adds the sibling of %s on discovery or Repair",
@@ -322,4 +327,72 @@ it("only shows import progress for the current installation and history grant", 
   expect(status()["grok-build-cli"]).toBeUndefined();
   await run("enableHistory", ["cli"]);
   expect(status()["grok-build-cli"]).toBeUndefined();
+});
+
+it("repairs both runtime paths without renewing consent or moving the history cutoff", async () => {
+  const { run, files, home, profiles } = fixture();
+  const both = ["cli", "desktop"] as const;
+  const grants = () => readAiClientConnections(home)!.clients["grok-build"]!;
+  writeFileSync(path.join(profiles.cli, "config.toml"), "# retain me");
+  writeFileSync(
+    path.join(profiles.desktop, "mcp.json"),
+    '{"mcpServers":{"other":{"command":"keep"}}}'
+  );
+  expect((await run("setup", [...both])).ok).toBe(true);
+  await run("disableHistory", ["desktop"]);
+  const original = grants();
+  files.mcp = "/generation-b/cli.js";
+  files.hook = "/generation-b/capture-hook.js";
+  files.node = "/generation-b/node";
+  const check = await run("check");
+  expect(check.ok).toBe(false);
+  expect(
+    check.installations.every((row) => row.connected && !row.configured)
+  ).toBe(true);
+  expect(grants()).toEqual(original);
+  expect((await run("repair")).ok).toBe(true);
+  expect((await run("check")).ok).toBe(true);
+  expect(grants().revision).toBe(original.revision + 1);
+  for (const id of both) {
+    const spec = readOwnedGrokBuildSpec(home, id)!;
+    const native = grokBuildFiles(spec);
+    expect(spec.mcp.args).toEqual([files.mcp]);
+    expect(readFileSync(native.mcp, "utf8")).toContain(files.mcp);
+    expect(readFileSync(native.hooks, "utf8")).toContain(files.hook);
+    expect(readFileSync(native.hooks, "utf8")).not.toContain("test's hook");
+    const current = grants()[id]!;
+    expect(current.fingerprint).not.toBe(original[id]!.fingerprint);
+    expect(current).toEqual({
+      ...original[id],
+      fingerprint: current.fingerprint
+    });
+  }
+  expect(
+    readFileSync(path.join(profiles.cli, "config.toml"), "utf8")
+  ).toContain("# retain me");
+  expect(
+    JSON.parse(readFileSync(path.join(profiles.desktop, "mcp.json"), "utf8"))
+      .mcpServers.other.command
+  ).toBe("keep");
+});
+it("does not overwrite user changes or migrate a grant to a different profile", async () => {
+  const { run, files, home, profiles, root } = fixture();
+  expect((await run("setup", ["cli", "desktop"])).ok).toBe(true);
+  const original = readAiClientConnections(home);
+  const cli = path.join(profiles.cli, "config.toml");
+  const desktop = path.join(profiles.desktop, "mcp.json");
+  const before = readFileSync(cli, "utf8");
+  const saved = readFileSync(desktop, "utf8");
+  const edited = saved.replace(files.mcp, "/other");
+  writeFileSync(desktop, edited);
+  files.mcp = "/new/cli.js";
+  expect((await run("repair")).ok).toBe(false);
+  expect(readFileSync(desktop, "utf8")).toBe(edited);
+  expect(readFileSync(cli, "utf8")).toBe(before);
+  writeFileSync(desktop, saved);
+  profiles.desktop = path.join(root, "different");
+  mkdirSync(profiles.desktop);
+  expect((await run("repair")).ok).toBe(false);
+  expect(existsSync(path.join(profiles.desktop, "mcp.json"))).toBe(false);
+  expect(readAiClientConnections(home)).toEqual(original);
 });

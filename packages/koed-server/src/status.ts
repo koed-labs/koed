@@ -3419,9 +3419,12 @@ export const collectKoedServerStatus = async (
     { state: "needs_attention", configured: false, detected: false }
   );
   const grokBuild = supportsGrokBuild("cli")
-    ? await manageGrokBuild("check", [], runtimeEnvironment).catch(
-        () => undefined
-      )
+    ? await manageGrokBuild(
+        "check",
+        [],
+        runtimeEnvironment,
+        deps.desktopRuntimeCapability ?? undefined
+      ).catch(() => undefined)
     : undefined;
   const antigravity = await inspectSafely<
     NonNullable<KoedServerStatus["antigravity"]>

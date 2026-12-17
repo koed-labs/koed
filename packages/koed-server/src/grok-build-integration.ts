@@ -17,6 +17,7 @@ import lockfile from "proper-lockfile";
 import { z } from "zod";
 import {
   grokBuildRevision,
+  readAiClientConnections,
   readGrokBuildConsent,
   type GrokBuildInstallation,
   type GrokBuildHistoryChoice
@@ -170,11 +171,34 @@ function preflight(
     throw conflict();
   const edits: Edit[] = [];
   for (const spec of specs) {
-    grokBuildRegistrationFingerprint(koedHome, spec);
+    const fingerprint = grokBuildRegistrationFingerprint(koedHome, spec);
     const file = registrationFile(koedHome, spec.installation);
     const owned = snapshot(file);
     const saved = JSON.stringify(registrationSchema.parse(spec));
-    if (owned !== null && owned !== saved) throw conflict();
+    const grant =
+      readAiClientConnections(koedHome)?.clients["grok-build"]?.[
+        spec.installation
+      ];
+    let previous: GrokBuildRegistrationSpec | undefined;
+    if (owned !== null && owned !== saved) {
+      // Runtime generations can move. Only migrate a still-authorized spec
+      // for this exact installation and profile, never a different profile.
+      if (operation !== "install" || !grant) throw conflict();
+      previous = registrationSchema.parse(JSON.parse(owned));
+      if (
+        previous.installation !== spec.installation ||
+        previous.profile !== spec.profile ||
+        grokBuildRegistrationFingerprint(koedHome, previous) !==
+          grant.fingerprint
+      )
+        throw conflict();
+    } else if (
+      operation === "install" &&
+      grant &&
+      grant.fingerprint !== fingerprint
+    ) {
+      throw conflict();
+    }
     edits.push({
       file,
       before: owned,
@@ -187,7 +211,12 @@ function preflight(
       throw conflict();
     const paths = grokBuildFiles(spec);
     const before = { hooks: snapshot(paths.hooks), mcp: snapshot(paths.mcp) };
-    const after = planGrokBuildRegistration(spec, before, operation);
+    // Compose both plans in memory so the existing transaction can roll
+    // back the entire upgrade if any native entry conflicts or fails verification.
+    const base = previous
+      ? planGrokBuildRegistration(previous, before, "remove")
+      : before;
+    const after = planGrokBuildRegistration(spec, base, operation);
     for (const key of ["hooks", "mcp"] as const)
       edits.push({ file: paths[key], before: before[key], after: after[key] });
   }
