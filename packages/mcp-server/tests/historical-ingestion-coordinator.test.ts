@@ -427,6 +427,134 @@ describe("historical window configuration", () => {
 });
 
 describe("provider-owned historical discovery", () => {
+  it("holds malformed and differently scoped repairs until the matching grant returns", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const file = path.join(directory, "scoped-historical-ingestion.json");
+    writeFileSync(file, "{");
+    const discoverCandidates = vi.fn(async () => [] as string[]);
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "scoped",
+      candidateId: (id) => id,
+      discoverCandidates,
+      selectCandidates: () => [],
+      processNextBatch: async ({ selection }) => ({
+        state: "completed",
+        selection
+      })
+    };
+    const checkpoint = {
+      version: 1,
+      fullInventory: true,
+      selectionFrozen: true,
+      runCompleted: true,
+      selections: []
+    };
+    vi.useFakeTimers();
+    const options = {
+      adapter,
+      koedHome,
+      selectionScope: "active",
+      retryMs: 1000
+    };
+    const coordinator = startHistoricalIngestionCoordinator(options);
+    try {
+      for (const invalid of [{}, { ...checkpoint, selectionScope: "prior" }]) {
+        const bytes = JSON.stringify(invalid);
+        writeFileSync(file, bytes);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(readFileSync(file, "utf8")).toBe(bytes);
+        expect(discoverCandidates).not.toHaveBeenCalled();
+      }
+      writeFileSync(
+        file,
+        JSON.stringify({ ...checkpoint, selectionScope: "active" })
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(coordinator.snapshot().runCompleted).toBe(true);
+      await coordinator.stop();
+      const next = startHistoricalIngestionCoordinator({
+        ...options,
+        selectionScope: "next"
+      });
+      try {
+        expect(discoverCandidates).toHaveBeenCalledTimes(1);
+      } finally {
+        await next.stop();
+      }
+    } finally {
+      await coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a buffered inventory after the checkpoint becomes readable before it is writable", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const file = path.join(directory, "buffered-historical-ingestion.json");
+    writeFileSync(file, "{");
+    const seen: string[] = [];
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "buffered",
+      candidateId: (id) => id,
+      selectCandidates: (ids, now) =>
+        ids.map((candidateId) => ({
+          candidateId,
+          aiClient: "buffered",
+          frontierOffset: 123,
+          frontierLine: 1,
+          latestActivityAt: now.toISOString()
+        })),
+      async processNextBatch({ selection }) {
+        seen.push(selection.candidateId);
+        return { state: "completed", selection };
+      }
+    };
+    vi.useFakeTimers();
+    const scheduler = createHistoricalBatchScheduler(60_000);
+    const onError = vi.fn();
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter,
+      koedHome,
+      retryMs: 1000,
+      onError,
+      batchScheduler: scheduler
+    });
+    try {
+      coordinator.offerCandidates(["stale"]);
+      coordinator.offerCandidates(["saved"]);
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: false,
+          runCompleted: false,
+          selections: []
+        })
+      );
+      const blocked = file + "." + process.pid + ".tmp";
+      mkdirSync(blocked);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(onError).toHaveBeenCalledWith(
+        "historical_ingestion_state_persist_failed"
+      );
+      expect(seen).toEqual([]);
+      rmSync(blocked, { recursive: true });
+      const otherClient = vi.fn(async () => undefined);
+      const other = scheduler.runExclusive(otherClient);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(otherClient).toHaveBeenCalledTimes(1);
+      await other;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(seen).toEqual(["saved"]);
+    } finally {
+      await coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["repair", "disconnect"])(
     "holds a damaged checkpoint until %s",
     async (mode) => {
