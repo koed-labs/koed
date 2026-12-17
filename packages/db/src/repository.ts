@@ -3724,9 +3724,38 @@ const lcmClaimError = (
   message: string
 ): Error => Object.assign(new Error(message), { name });
 
+class RetryProjectionItems extends Error {}
+
+// A database interruption is not evidence that the source item is malformed.
+const throwIfProjectionInterrupted = (error: unknown): void => {
+  while (error instanceof RetryProjectionItems) error = error.cause;
+  // node-postgres can report a socket close without a SQLSTATE.
+  if (
+    error instanceof Error &&
+    error.message === "Connection terminated unexpectedly"
+  ) {
+    throw error;
+  }
+  if (!isRecord(error)) return;
+  const code = stringField(error, "code");
+  if (
+    code &&
+    /^(?:08...|40...|53...|55P03|57P0[123]|57014|ECONNRESET|EPIPE|ETIMEDOUT)$/.test(
+      code
+    )
+  )
+    throw error;
+};
+
 export const createMemorySourceRepository = (
   pool: pg.Pool,
   options: MemorySourceRepositoryOptions = {}
+): MemorySourceRepository => buildMemorySourceRepository(pool, options);
+
+const buildMemorySourceRepository = (
+  pool: pg.Pool,
+  options: MemorySourceRepositoryOptions,
+  historicalBatch?: { deadlineAt: number | null }
 ): MemorySourceRepository => {
   const db = createDb(pool);
   const encryptedPayloadRepository = createEncryptedPayloadRepository(pool);
@@ -4632,9 +4661,11 @@ export const createMemorySourceRepository = (
       const visibility = input.visibility ?? null;
       const workClass = input.workClass ?? null;
       const maxBytes = input.maxBytes ?? null;
-      const deadlineAt = input.maxRuntimeMs
-        ? Date.now() + input.maxRuntimeMs
-        : null;
+      const deadlineAt = historicalBatch
+        ? historicalBatch.deadlineAt
+        : input.maxRuntimeMs
+          ? Date.now() + input.maxRuntimeMs
+          : null;
       if (conversationItemIds && conversationItemIds.length === 0) {
         return {
           rawItemsScanned: 0,
@@ -4678,7 +4709,7 @@ export const createMemorySourceRepository = (
           "Envelope encryption provider is required when plaintext display row storage is disabled"
         );
       }
-      if (!presentationOnly && !conversationItemIds) {
+      if (!historicalBatch && !presentationOnly && !conversationItemIds) {
         await pool.query(
           `
             update conversation_items ci
@@ -4715,12 +4746,53 @@ export const createMemorySourceRepository = (
           `,
           [actor.userId]
         );
+        if (workClass === "historical_import_backfill") {
+          const client = await pool.connect();
+          let discard = false;
+          try {
+            await client.query("begin");
+            // Correction takes this lock exclusively, then updates raw rows
+            // before their counters. A page can take those locks in reverse.
+            await client.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended('approval-activity-remediation',0))"
+            );
+            const repository = buildMemorySourceRepository(
+              createSavepointPool(client, "historical_projection"),
+              options,
+              { deadlineAt }
+            );
+            const projected = await repository.projectPendingConversationItems(
+              actor,
+              input
+            );
+            const committed = await client.query("commit");
+            if (committed.command !== "COMMIT") {
+              throw new Error(
+                "Historical Projection transaction did not commit"
+              );
+            }
+            return projected;
+          } catch (error) {
+            try {
+              await client.query("rollback");
+            } catch (rollbackError) {
+              discard = true;
+              throw rollbackError;
+            }
+            // Reselect after rollback; the ordinary path isolates individual errors.
+            throwIfProjectionInterrupted(error);
+            if (!(error instanceof RetryProjectionItems)) throw error;
+          } finally {
+            client.release(discard);
+          }
+        }
       }
       const selectRows = (usePrefix: boolean) =>
         pool.query<
           ConversationProjectionRawRow & {
             selection_unit_id: string;
             selection_unit_seal_parked: boolean;
+            previously_failed: boolean;
           }
         >(
           `
@@ -4985,6 +5057,7 @@ export const createMemorySourceRepository = (
           ) as session_project_id,
           s.cwd as session_cwd,
           s.metadata as session_metadata,
+          ci.projection_status = 'error' as previously_failed,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
         from unit_items pi
@@ -5032,6 +5105,13 @@ export const createMemorySourceRepository = (
       if (usePrefix && rows.rows.length === 0) {
         rows = await selectRows(false);
       }
+      // Do not spend the same deadline twice on a known failure every pass.
+      // Reselect through the isolated path before attempting any item writes.
+      if (historicalBatch && rows.rows.some((row) => row.previously_failed)) {
+        throw new RetryProjectionItems(
+          "Retry previously failed items individually"
+        );
+      }
       const projectionCoordinatorClient = await pool.connect();
       const projectionSessionLockKeys = uniqueOrderedStrings(
         rows.rows.flatMap((row) =>
@@ -5058,23 +5138,61 @@ export const createMemorySourceRepository = (
       let projectionPolicyLockAcquired = false;
       let presentationPolicyLockAcquired = false;
       try {
-        for (const lockKey of projectionResourceLockKeys) {
+        if (historicalBatch) {
+          // Retain both resource and policy locks until the outer commit.
           await projectionCoordinatorClient.query(
-            "select pg_advisory_lock(hashtextextended($1, 0))",
-            [lockKey]
+            `select pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+             from unnest($1::text[]) with ordinality as locks(lock_key, ord)
+             order by ord`,
+            [projectionResourceLockKeys]
           );
-          acquiredProjectionResourceLocks.push(lockKey);
+          for (const key of [
+            projectionPolicyLockKey,
+            presentationPolicyLockKey
+          ]) {
+            await projectionCoordinatorClient.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+              [key]
+            );
+          }
+        } else {
+          for (const lockKey of projectionResourceLockKeys) {
+            await projectionCoordinatorClient.query(
+              "select pg_advisory_lock(hashtextextended($1, 0))",
+              [lockKey]
+            );
+            acquiredProjectionResourceLocks.push(lockKey);
+          }
+          await projectionCoordinatorClient.query(
+            "select pg_advisory_lock_shared(hashtextextended($1, 0))",
+            [projectionPolicyLockKey]
+          );
+          projectionPolicyLockAcquired = true;
+          await projectionCoordinatorClient.query(
+            "select pg_advisory_lock_shared(hashtextextended($1, 0))",
+            [presentationPolicyLockKey]
+          );
+          presentationPolicyLockAcquired = true;
         }
-        await projectionCoordinatorClient.query(
-          "select pg_advisory_lock_shared(hashtextextended($1, 0))",
-          [projectionPolicyLockKey]
-        );
-        projectionPolicyLockAcquired = true;
-        await projectionCoordinatorClient.query(
-          "select pg_advisory_lock_shared(hashtextextended($1, 0))",
-          [presentationPolicyLockKey]
-        );
-        presentationPolicyLockAcquired = true;
+        // The backlog trigger orders locks per statement. Across statements
+        // the page's chronological order can be the reverse of that order.
+        if (historicalBatch && projectionSessionLockKeys.length > 1) {
+          await projectionCoordinatorClient.query(
+            `select session_id from historical_projection_backlog
+             where owner_user_id = $1 and session_id = any($2::uuid[])
+             order by session_id, visibility for update`,
+            [
+              actor.userId,
+              [
+                ...new Set(
+                  rows.rows.flatMap((row) =>
+                    row.session_id ? [row.session_id] : []
+                  )
+                )
+              ]
+            ]
+          );
+        }
         const projectionPolicySnapshot =
           await loadConversationProjectionPolicyRules(
             projectionCoordinatorClient
@@ -5114,13 +5232,14 @@ export const createMemorySourceRepository = (
         }
 
         const projectedStatusSourceIds = new Set<string>();
-        const markProjected = async (sourceIds: string[]) => {
-          const pendingIds = sourceIds.filter(
-            (sourceId) => !projectedStatusSourceIds.has(sourceId)
-          );
-          if (pendingIds.length === 0) {
-            return;
-          }
+        // Only plain historical rows can wait until the end of the pass.
+        // Logical chunks need immediate supersession before the next freshness check.
+        const batchStatuses =
+          historicalBatch !== undefined &&
+          workClass === "historical_import_backfill" &&
+          !conversationItemIds &&
+          rows.rows.every((row) => row.logical_source_id === null);
+        const writeProjected = async (pendingIds: string[]) => {
           await pool.query(
             `
           update conversation_items
@@ -5138,6 +5257,19 @@ export const createMemorySourceRepository = (
               projectionPolicySnapshot.revision
             ]
           );
+        };
+        const markProjected = async (sourceIds: string[]) => {
+          const pendingIds = sourceIds.filter(
+            (sourceId) => !projectedStatusSourceIds.has(sourceId)
+          );
+          if (pendingIds.length === 0) {
+            return;
+          }
+          if (batchStatuses) {
+            for (const id of pendingIds) projectedStatusSourceIds.add(id);
+            return;
+          }
+          await writeProjected(pendingIds);
           const superseded = await pool.query<{ id: string }>(
             `
             with projected_groups as (
@@ -5179,6 +5311,12 @@ export const createMemorySourceRepository = (
           sourceIds: string[],
           error: unknown
         ) => {
+          if (workClass === "historical_import_backfill")
+            throwIfProjectionInterrupted(error);
+          if (historicalBatch)
+            throw new RetryProjectionItems("Retry individual items", {
+              cause: error
+            });
           const pendingIds = sourceIds.filter(
             (sourceId) => !projectedStatusSourceIds.has(sourceId)
           );
@@ -6390,6 +6528,16 @@ export const createMemorySourceRepository = (
           }
         }
         if (!presentationOnly) await flushStaleAgentBundles();
+        if (batchStatuses && projectedStatusSourceIds.size > 0) {
+          const sourceIds = [...projectedStatusSourceIds];
+          try {
+            await writeProjected(sourceIds);
+            result.rawItemsProjected = sourceIds.length;
+          } catch (error) {
+            // Preserve the same interruption and isolation rules as immediate writes.
+            await markProjectionError(sourceIds, error);
+          }
+        }
         const waitingSourceIds = [...waitingForAgentSealSourceIds].filter(
           (sourceId) => !projectedStatusSourceIds.has(sourceId)
         );

@@ -12,6 +12,7 @@ import {
   type KoedQueueBackend,
   type WorkerQueueName
 } from "@koed-labs/shared";
+import { settleAll } from "./settle-all.js";
 import type { EmbeddingQueueJobData } from "./job-workflows.js";
 
 interface WorkerQueueLogger {
@@ -382,6 +383,14 @@ export const createWorkerQueueRuntime = async ({
   leaseMs = 10 * 60 * 1000,
   recordTelemetry
 }: WorkerQueueRuntimeOptions): Promise<WorkerQueueRuntime> => {
+  const closeWorkers = async (workers: WorkerQueueRuntime["workers"]) => {
+    try {
+      await settleAll(workers.map(async (worker) => worker.close()));
+    } finally {
+      await lcmEmbedQueue.close();
+    }
+  };
+
   if (backend === "local") {
     const repository =
       localQueueRepository ??
@@ -431,13 +440,9 @@ export const createWorkerQueueRuntime = async ({
       workers,
       close: async () => {
         try {
-          await Promise.all(workers.map((worker) => worker.close()));
+          await closeWorkers(workers);
         } finally {
-          try {
-            await lcmEmbedQueue.close();
-          } finally {
-            await runtimeLease.release();
-          }
+          await runtimeLease.release();
         }
       }
     };
@@ -585,9 +590,6 @@ export const createWorkerQueueRuntime = async ({
   return {
     lcmEmbedQueue,
     workers,
-    close: async () => {
-      await Promise.all(workers.map((worker) => worker.close()));
-      await lcmEmbedQueue.close();
-    }
+    close: () => closeWorkers(workers)
   };
 };

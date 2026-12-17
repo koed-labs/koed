@@ -358,4 +358,57 @@ describe("createWorkerQueueRuntime", () => {
     });
     expect(bullQueue.getJobs).toHaveBeenCalledTimes(6);
   });
+
+  it.each(["local", "bullmq"] as const)(
+    "drains all %s workers before cleanup when a worker close fails",
+    async (backend) => {
+      bullQueue.getJobs.mockResolvedValue([]);
+      const repository = createRepository();
+      const release = vi.fn().mockResolvedValue(undefined);
+      repository.tryAcquireRuntimeLease.mockResolvedValue({
+        requeueAbandonedJobs: vi.fn().mockResolvedValue(0),
+        release
+      });
+      const close = vi.fn().mockResolvedValue(undefined);
+      const runtime = await createWorkerQueueRuntime({
+        backend,
+        redisUrl: "redis://localhost:6379",
+        localQueueRepository: repository,
+        logger,
+        lcmEmbedQueue: { add: vi.fn(), getJobCounts: vi.fn(), close },
+        handleJob: vi.fn(),
+        isTransientError: () => false
+      });
+      const [first, second] = runtime.workers;
+      if (!first || !second) throw new Error("Expected at least two workers");
+      const closeFirst = first.close.bind(first);
+      const closeSecond = second.close.bind(second);
+      let unblock!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        unblock = resolve;
+      });
+      first.close = async () => {
+        await closeFirst();
+        throw new Error("worker close failed");
+      };
+      second.close = async () => {
+        await closeSecond();
+        await blocked;
+      };
+      const finished = vi.fn();
+      const closing = runtime.close().catch(finished);
+      await new Promise((resolve) => setImmediate(resolve));
+      try {
+        expect(finished).not.toHaveBeenCalled();
+        expect(close).not.toHaveBeenCalled();
+        expect(release).not.toHaveBeenCalled();
+      } finally {
+        unblock();
+        await closing;
+      }
+      expect(finished).toHaveBeenCalledWith(new Error("worker close failed"));
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledTimes(backend === "local" ? 1 : 0);
+    }
+  );
 });

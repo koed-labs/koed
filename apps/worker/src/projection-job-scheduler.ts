@@ -1,6 +1,13 @@
+import { settleAll } from "./settle-all.js";
 import type { Visibility } from "@koed-labs/core";
-import type { MemorySourceRepository } from "@koed-labs/db";
 import {
+  dispatchLocalProjectionJobs,
+  type DbPool,
+  type MemorySourceRepository
+} from "@koed-labs/db";
+import {
+  memoryEmbedQueueName,
+  lcmCompactQueueName,
   workClassPriority,
   type KoedJobQueue,
   type KoedWorkClass
@@ -14,6 +21,7 @@ export interface ProjectionCompactionJobData {
 }
 
 interface ProjectionJobSchedulerConfig {
+  localPool?: DbPool | null;
   compactionQueue: KoedJobQueue<ProjectionCompactionJobData>;
   embeddingQueue: KoedJobQueue<EmbeddingQueueJobData>;
   repository: MemorySourceRepository;
@@ -63,7 +71,7 @@ const mapWithConcurrency = async <T>(
       if (item !== undefined) await task(item);
     }
   };
-  await Promise.all(
+  await settleAll(
     Array.from({ length: Math.min(concurrency, items.length) }, worker)
   );
 };
@@ -86,27 +94,23 @@ const compactionGroups = (scopes: ProjectionScope[]) => {
   return [...groups.values()];
 };
 
-const enqueueEmbedding = async (
-  config: ProjectionJobSchedulerConfig,
-  scope: ProjectionScope
-): Promise<void> => {
-  await config.embeddingQueue.add(
-    "embed-source",
-    {
-      sourceType: "memory_event",
-      sourceId: scope.eventId,
-      workClass: scope.workClass
-    },
-    queueOptions(scope.workClass, `projection-embed-${scope.eventId}`)
-  );
-};
+const embeddingJob = (scope: ProjectionScope) => ({
+  queueName: memoryEmbedQueueName,
+  jobName: "embed-source",
+  data: {
+    sourceType: "memory_event" as const,
+    sourceId: scope.eventId,
+    workClass: scope.workClass
+  },
+  options: queueOptions(scope.workClass, `projection-embed-${scope.eventId}`)
+});
 
-const enqueueCompactions = async (
+const compactionJobs = async (
   config: ProjectionJobSchedulerConfig,
   actor: { userId: string },
   scopes: ProjectionScope[]
-): Promise<void> => {
-  await Promise.all(
+) => {
+  const jobs = await settleAll(
     compactionGroups(scopes).map(async (group) => {
       const [dispatchScope] =
         await config.repository.listPendingLcmDispatchScopes({
@@ -117,17 +121,19 @@ const enqueueCompactions = async (
       if (!dispatchScope || dispatchScope.visibility !== group.visibility) {
         return;
       }
-      await config.compactionQueue.add(
-        "compact-scope",
-        {
+      return {
+        queueName: lcmCompactQueueName,
+        jobName: "compact-scope",
+        data: {
           userId: actor.userId,
           visibility: group.visibility,
           workClass: group.workClass
         },
-        queueOptions(group.workClass, dispatchScope.jobId)
-      );
+        options: queueOptions(group.workClass, dispatchScope.jobId)
+      };
     })
   );
+  return jobs.filter((job) => job !== undefined);
 };
 
 const scheduleScopes = async (
@@ -152,12 +158,41 @@ const scheduleScopes = async (
         (Number.isNaN(leftTime) ? 0 : leftTime)
       );
     });
-  await mapWithConcurrency(embeddingScopes, 10, (scope) =>
-    enqueueEmbedding(config, scope)
+  const eventIds = scopes.map((scope) => scope.eventId);
+  const embeddings = embeddingScopes.map(embeddingJob);
+  if (
+    config.localPool &&
+    scopes.every((scope) => scope.workClass === "historical_import_backfill")
+  ) {
+    const jobs = [
+      ...embeddings,
+      ...(await compactionJobs(config, actor, scopes))
+    ];
+    return dispatchLocalProjectionJobs(
+      config.localPool,
+      eventIds,
+      jobs.map(({ queueName, jobName, data, options }) => ({
+        queueName,
+        jobName,
+        data,
+        jobKey: options.jobId,
+        priority: options.priority,
+        maxAttempts: options.attempts,
+        backoffMs: options.backoff.delay
+      }))
+    );
+  }
+  await mapWithConcurrency(embeddings, 10, async (job) => {
+    await config.embeddingQueue.add(job.jobName, job.data, job.options);
+  });
+  const compactions = await compactionJobs(config, actor, scopes);
+  await settleAll(
+    compactions.map(async (job) =>
+      config.compactionQueue.add(job.jobName, job.data, job.options)
+    )
   );
-  await enqueueCompactions(config, actor, scopes);
   await config.repository.markConversationProjectionProcessingDispatched(
-    scopes.map((scope) => scope.eventId)
+    eventIds
   );
 };
 

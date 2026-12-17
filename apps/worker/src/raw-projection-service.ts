@@ -9,6 +9,8 @@ import {
   type KoedWorkClass
 } from "@koed-labs/shared";
 import type { Logger } from "pino";
+import { settleAll } from "./settle-all.js";
+import { createHistoricalFollowUp } from "./historical-follow-up.js";
 import {
   decideHistoricalAdmission,
   type HistoricalAdmissionDecision,
@@ -148,11 +150,13 @@ const projectActors = async (
 };
 
 const processRebuildActors = async (
-  config: RawProjectionServiceConfig
+  config: RawProjectionServiceConfig,
+  beforeRebuild: () => Promise<void>
 ): Promise<{ jobs: number; events: number }> => {
   const actors = await config.repository.listSemanticMemoryRebuildActors({
     limit: config.actorLimit
   });
+  if (actors.length) await beforeRebuild();
   let events = 0;
   let jobs = 0;
   for (const actor of actors) {
@@ -205,8 +209,8 @@ const enqueueHistoricalFinalizations = async (
     ReturnType<MemorySourceRepository["reconcileHistoricalImportProgress"]>
   >["finalizations"]
 ): Promise<void> => {
-  await Promise.all(
-    sources.map((source) =>
+  await settleAll(
+    sources.map(async (source) =>
       config.enqueueLcmCompaction(
         { userId: source.ownerUserId },
         "personal",
@@ -403,16 +407,20 @@ export const createRawProjectionService = (
   let recoveryAttempt = 0;
 
   const historySessions = new Set<string>();
+  const followUp = createHistoricalFollowUp();
   let historicalRecoveryCursor: string | null = null;
   let nextHistoricalRecoveryAt = 0;
   let lastDownstreamRecoveryAt: number | undefined;
   let historicalRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const reconcileHistoricalProgress = async () => {
+  const reconcileHistoricalProgress = async (
+    dispatch?: () => Promise<unknown>
+  ) => {
     const sessionIds = [...historySessions].slice(0, 32);
     for (const session of sessionIds) historySessions.delete(session);
     const recover = Date.now() >= nextHistoricalRecoveryAt;
     try {
+      if (dispatch) await dispatch();
       const progress =
         await config.repository.reconcileHistoricalImportProgress({
           sessionIds,
@@ -433,7 +441,7 @@ export const createRawProjectionService = (
 
   let lastPassFinishedAt: number | undefined;
 
-  const runOnce = async (recoveryOnly = false) => {
+  const runOnce = async (recoveryOnly = false, automatic = false) => {
     const startedAt = config.logPassTimings ? performance.now() : undefined;
     const stages: Record<string, number> = {};
     const timed = <T>(name: string, work: () => Promise<T>): Promise<T> => {
@@ -458,9 +466,21 @@ export const createRawProjectionService = (
           historySessions
         )
       );
-      await timed("projectedEventRecovery", () =>
-        config.recoverProjectedMemoryEventProcessing()
-      );
+      // Recovery must not race a dispatch for the same outbox rows.
+      // Keep the first pass, periodic sweeps and live work synchronous.
+      const overlap =
+        automatic &&
+        !recoveryOnly &&
+        live.scanned === 0 &&
+        lastDownstreamRecoveryAt !== undefined &&
+        Date.now() - lastDownstreamRecoveryAt < 30_000 &&
+        Date.now() < nextHistoricalRecoveryAt;
+      if (!overlap || !followUp.active) {
+        await followUp.finish();
+        await timed("projectedEventRecovery", () =>
+          config.recoverProjectedMemoryEventProcessing()
+        );
+      }
       const backlog = await timed("backlog", () =>
         config.repository.getConversationProjectionBacklog()
       );
@@ -471,9 +491,22 @@ export const createRawProjectionService = (
         { ...backlog, ...health, activeHistoricalBatches },
         config.historicalImport
       );
+      // Each Projection transaction has already committed its outbox. Take
+      // the progress snapshot before the next pass adds more sessions.
+      const historicalConfig: RawProjectionServiceConfig = overlap
+        ? {
+            ...config,
+            enqueueProjectedMemoryEventProcessing: (actor, scopes) =>
+              followUp.submit(async () => {
+                await reconcileHistoricalProgress(() =>
+                  config.enqueueProjectedMemoryEventProcessing(actor, scopes)
+                );
+              })
+          }
+        : config;
       historical = await timed("historicalProjection", () =>
         runHistoricalBatch(
-          config,
+          historicalConfig,
           decision,
           () => {
             activeHistoricalBatches += 1;
@@ -484,8 +517,9 @@ export const createRawProjectionService = (
           historySessions
         )
       );
+      if (!historical.report.projected || stopped) await followUp.finish();
       const rebuild = await timed("semanticRebuild", () =>
-        processRebuildActors(config)
+        processRebuildActors(config, followUp.finish)
       );
       // The outbox above dispatches newly projected events on every pass.
       // Coalesce the broader recovery scans during active historical draining.
@@ -496,14 +530,17 @@ export const createRawProjectionService = (
           (historical.report.projected === 0 ||
             lastDownstreamRecoveryAt === undefined ||
             now - lastDownstreamRecoveryAt >= 30_000));
+      if (recoverDownstream) await followUp.finish();
       const embeddingAdmissionFailed =
         recoverDownstream &&
         (await timed("embeddingReconciliation", () =>
           reconcileEmbeddingJobs(config)
         ));
-      const historicalCompletion = await timed("historicalCompletion", () =>
-        reconcileHistoricalProgress()
-      );
+      const historicalCompletion = followUp.active
+        ? undefined
+        : await timed("historicalCompletion", () =>
+            reconcileHistoricalProgress()
+          );
       const lcmAdmissionFailed =
         recoverDownstream &&
         (await timed("lcmReconciliation", () =>
@@ -532,8 +569,8 @@ export const createRawProjectionService = (
           historical.report.projected > 0 ||
           historical.report.newlyWaitingForAgentSeal > 0 ||
           rebuild.jobs > 0 ||
-          historicalCompletion.sourcesCompleted > 0 ||
-          historicalCompletion.runsCompleted > 0,
+          (historicalCompletion?.sourcesCompleted ?? 0) > 0 ||
+          (historicalCompletion?.runsCompleted ?? 0) > 0,
         nextRebuildDueAt,
         nextAgentSealAtMs: Math.min(
           live.nextAgentSealAtMs ?? Infinity,
@@ -545,6 +582,20 @@ export const createRawProjectionService = (
           (backlog.historicalImportRows > 0 && !historical.decision.admitted)
       };
     } catch (error) {
+      try {
+        await followUp.finish();
+      } catch (err) {
+        config.logger.warn(
+          {
+            event: {
+              name: "worker.raw_projection.follow_up.failed",
+              category: "projection"
+            },
+            err
+          },
+          "historical follow-up also failed during projection catch-up"
+        );
+      }
       config.logger.warn(
         {
           event: {
@@ -606,6 +657,9 @@ export const createRawProjectionService = (
 
   const requestProcessing = (recoveryOnly = false): void => {
     if (stopped) return;
+    // Failed passes can emit their own notifications. Keep the scheduled
+    // retry authoritative; the next pass rereads the durable backlog.
+    if (recoveryTimer && recoveryAttempt > 0) return;
     if (currentRun) {
       runAgain = true;
       return;
@@ -624,10 +678,13 @@ export const createRawProjectionService = (
         if (currentRun) runAgain = true;
         return;
       }
-      currentRun = runOnce(recoveryPass)
+      const joiningFollowUp = followUp.active;
+      currentRun = runOnce(recoveryPass, true)
         .then((result) => {
           if (stopped) return;
-          recoveryAttempt = 0;
+          // A successful pass joins any prior dispatch. Merely starting
+          // the first one after a failure does not confirm recovery.
+          if (joiningFollowUp || !followUp.active) recoveryAttempt = 0;
           if (!result.recoveryNeeded && recoveryTimer) {
             clearTimeout(recoveryTimer);
             recoveryTimer = null;
@@ -675,7 +732,8 @@ export const createRawProjectionService = (
           if (result.continueImmediately) runAgain = true;
         })
         .catch(() => {
-          if (stopped || recoveryTimer) return;
+          if (stopped) return;
+          if (recoveryTimer) clearTimeout(recoveryTimer);
           const delayMs = Math.min(250 * 2 ** recoveryAttempt, 10_000);
           recoveryAttempt += 1;
           recoveryTimer = setTimeout(() => {
@@ -779,6 +837,21 @@ export const createRawProjectionService = (
         client.release();
       }
       await currentRun;
+      try {
+        await followUp.finish();
+      } catch (err) {
+        // The committed outbox will retry this dispatch on the next start.
+        config.logger.warn(
+          {
+            event: {
+              name: "worker.raw_projection.shutdown.dispatch_failed",
+              category: "projection"
+            },
+            err
+          },
+          "historical follow-up failed during shutdown"
+        );
+      }
     }
   };
 };

@@ -925,6 +925,22 @@ its first complete record. The coordinator persists that explicit
 classification on each raw row. Projection selection never infers it from
 source event time, insertion order, source path, or metadata.
 
+The Worker commits a bounded Historical Import Projection pass in one
+transaction. It holds session, item and shared policy locks until commit.
+Dispatch and progress reporting use the committed result. If an item fails,
+Koed rolls back the pass and selects again using the usual per-item error
+handling and the original deadline. A page containing a previously failed
+item goes straight to per-item handling so a slow rejection cannot consume
+the same budget twice on every pass. Lock timeouts, deadlocks, cancellations
+and unexpected connection loss leave unfinished work available for retry.
+
+The transaction shares a lock with other historical passes. Approval Activity
+correction takes that lock exclusively before touching source rows, preventing
+a conflict with the order in which Projection locks backlog counters. A
+multi-session pass locks those counters in session and visibility order.
+Projection waits for all encrypted chunk reads before releasing the connection.
+Live and targeted Projection keep their per-item behaviour.
+
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
 capacity, or dynamic dispatch priority. KOE-355 owns those guarantees.
@@ -944,6 +960,17 @@ Rows that Projection has not scanned yet still count, including user, system
 and raw-only rows, and turns are scoped to their owning User. Without this exclusion, continuous agent activity
 would pause history indefinitely. When the turn completes or goes stale, its
 rows count again, and the live pass still runs before every historical batch.
+
+During automatic catch-up, dispatch and progress reconciliation for one
+committed historical batch can overlap the next Projection pass. The Worker
+still rechecks live work, health and the historical lease for every batch.
+It waits for the previous dispatch and progress before submitting another,
+before recovery scans or rebuilds, and when stopping. A failed dispatch
+leaves committed work recoverable from the processing outbox; the progress
+scan can also rediscover affected sources after a restart. Manual one-pass
+runs wait for all their work. After a failed pass, notifications do not
+bypass the retry delay (250 ms initially, capped at 10 seconds). The retry
+reads the durable backlog and checks live work first.
 
 Before producing each raw historical batch, the Local AI Runtime calls the
 authenticated, local-only `GET /v1/historical-import-admission` contract. Its
@@ -1052,11 +1079,27 @@ and uses it to estimate each source's position. Source readiness still checks
 the current Projection, Embedding, and LCM state.
 
 Projection writes durable processing-outbox rows before marking raw rows
-projected. Policy-eligible embedding and compaction jobs use deterministic ids
-and acknowledge that outbox only after every required job is admitted. Worker startup and each catch-up
-pass replay unacknowledged rows, so a queue failure or process restart cannot
-strand a projected Memory Event. Graceful Worker shutdown stops new catch-up
-passes and waits for the active pass before closing queues or Postgres. A stopped
+projected. For untargeted historical batches without logical chunks, Koed
+marks successful rows together only in the transaction that writes their
+events and outbox. If a source row rejects that update, Koed rolls back the
+page and retries with immediate per-item status writes so other rows can
+progress. A database interruption leaves the page pending for retry. Chunked
+sources still update immediately so lower-priority copies are superseded
+before processing continues.
+
+Policy-eligible embedding and compaction jobs use deterministic ids. For
+historical work on the local PostgreSQL queue, job admission and outbox
+acknowledgement commit in one statement. Queue IDs preserve admission order;
+conflict locks use queue name and job key order. A failed statement leaves the batch
+available for retry. Other dispatch paths acknowledge the outbox only after
+every required job is admitted. The Worker replays unacknowledged rows at startup
+and on catch-up passes after the previous dispatch has settled. While Historical
+Import dispatch overlaps Projection, the Worker defers replay to avoid racing
+the active dispatch. Periodic recovery joins that dispatch before replay.
+Graceful Worker shutdown stops new catch-up
+passes and waits for all started queue writes to settle, even if one fails.
+A failed dispatch is logged and remains recoverable. Shutdown still closes
+the queues and then the database connections. A stopped
 worker leaves unprojected historical rows pending; its next pass reevaluates
 pressure and resumes safely. Historical Projection propagates its work class to
 embedding and LCM queue jobs. Compaction selection is also class-scoped: a live
