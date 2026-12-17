@@ -1049,6 +1049,9 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         }
       }
       await this.processDiscoveryPage(discovery);
+      // An interrupted discovery starts over. Publish the complete baseline
+      // atomically before offering history or letting live Capture proceed.
+      if (this.stopped) return;
       if (discovery.directoryError) {
         if (this.discoverySweepActive) {
           if (discovery.cycleComplete) {
@@ -1064,9 +1067,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         }
         throw discovery.directoryError;
       }
-      // An interrupted discovery starts over. Publish the complete baseline
-      // atomically before offering history or letting live Capture proceed.
-      if (this.stopped) return;
       if (this.activatedAt === null) {
         if (discovery.cycleComplete) {
           this.activatedAt = activate(this.config, {
