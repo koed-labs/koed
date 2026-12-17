@@ -1,6 +1,9 @@
 import { claudeAgentSdkTokenUsage } from "./claude-token-usage.js";
 export { claudeAgentSdkTokenUsage } from "./claude-token-usage.js";
 import fs from "node:fs";
+import { currentProcessExecutionBackend } from "./process-execution.js";
+import { claudeAgentSdkEnvironment } from "./claude-agent-sdk-environment.js";
+export { claudeAgentSdkEnvironment } from "./claude-agent-sdk-environment.js";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn as nodeSpawn } from "node:child_process";
@@ -636,48 +639,6 @@ export const checkClaudeCodeAvailability = async (
   }
 };
 
-export const claudeAgentSdkEnvironment = (
-  env: NodeJS.ProcessEnv,
-  clientName: string
-): Record<string, string | undefined> => {
-  const allowedNames = [
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "PATH",
-    "SHELL",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "LANG",
-    "LC_ALL",
-    "TERM",
-    "COLORTERM",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "NODE_EXTRA_CA_CERTS"
-  ];
-  return Object.fromEntries([
-    ...allowedNames
-      .map((name) => [name, env[name]] as const)
-      .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
-    ["CLAUDE_AGENT_SDK_CLIENT_APP", `koed/${clientName}`],
-    // SessionStore resume relocates CLAUDE_CONFIG_DIR. Keep the CLI's original
-    // secure-storage identity, including its empty/default Keychain namespace.
-    [
-      "CLAUDE_SECURESTORAGE_CONFIG_DIR",
-      env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR ?? ""
-    ]
-  ]);
-};
-
 export const claudeAgentSdkProcessEnvironment = (
   executablePath: string,
   env: NodeJS.ProcessEnv,
@@ -789,6 +750,9 @@ export const runClaudeAgentSdkTask = async (
 ): Promise<AiClientRunResult> => {
   config.signal?.throwIfAborted();
   if (config.isolatedSummary) rejectUnverifiedClaudeSummary();
+  if (currentProcessExecutionBackend()) {
+    throw new Error("Controlled Claude Agent SDK execution is not supported");
+  }
   const abortController = new AbortController();
   let stream: ReturnType<typeof query> | undefined;
   const abort = () => {
@@ -861,6 +825,7 @@ export const runClaudeAgentSdkTask = async (
     clearTimeout(timer);
     config.signal?.removeEventListener("abort", abort);
   }
+  config.signal?.throwIfAborted();
   if (!resultMessage) {
     throw new Error("Claude Agent SDK completed without a result message");
   }
@@ -1123,6 +1088,7 @@ const codexDriver: AiClientDriver = {
       prompt,
       {
         appServerBinary: config.executablePath,
+        signal: config.signal,
         model: config.model,
         reasoningEffort: config.reasoningEffort,
         cwd: config.cwd,
@@ -1594,6 +1560,7 @@ export const runAiClientJsonTask = async (
   const result = config.isolatedSummary
     ? await runIsolatedSummary(driver, prompt, config, timeoutMs)
     : await driver.runJsonTask(prompt, config, timeoutMs);
+  config.signal?.throwIfAborted();
   return {
     ...result,
     ...aiClientExecutionIdentity(

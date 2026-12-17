@@ -1,6 +1,6 @@
 {
   "name": "koed",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -47,6 +47,7 @@
     "assets:embedding": "pnpm --filter @koed-labs/server exec koed models install --kind embedding",
     "assets:privacy": "pnpm --filter @koed-labs/server exec koed models install --kind privacy",
     "eval": "pnpm --filter @koed-labs/evals eval",
+    "benchmark": "pnpm --filter @koed-labs/evals build && node packages/evals/dist/benchmark/cli.js",
     "eval:lcm-summary": "pnpm --filter @koed-labs/evals eval:lcm-summary:live",
     "changeset": "changeset",
     "release:version": "changeset version && node scripts/sync-product-release.mjs --consume-changesets && pnpm source-runtime:refresh",

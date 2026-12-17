@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { redactPublicationReport } from "./core/report.js";
+import { collectMemoryAnswerDiagnostics } from "./core/memory-answer-diagnostics.js";
 import {
   assertCompleteReplayTelemetry,
   mergeReplayTelemetry,
@@ -100,6 +101,76 @@ const completeInput = (): ReplayTelemetryMergeInput => ({
 });
 
 describe("experience replay telemetry merge", () => {
+  it("persists the helper ledger and recomputes API-equivalent cost from it", () => {
+    const input = completeInput();
+    const workflows = input.modelWorkflows!.metrics as Record<string, unknown>;
+    const memoryAnswer = workflows.memoryAnswer as Record<string, unknown>;
+    input.modelWorkflows = available({
+      ...workflows,
+      memoryAnswer: {
+        ...memoryAnswer,
+        helperUsage: {
+          schemaVersion: "koed-memory-answer-helper-ledger-v1",
+          expectedCalls: 2,
+          observedCalls: 0,
+          attempts: []
+        }
+      }
+    });
+    const result = mergeReplayTelemetry(input);
+    expect(result.outcome.workers!.memoryAnswer.helperUsage).toMatchObject({
+      expectedCalls: 2,
+      observedCalls: 0,
+      attempts: []
+    });
+    expect(
+      result.outcome.workers!.memoryAnswer.costs.apiEquivalentUsd
+    ).toBeNull();
+    expect(result.outcome.costUsd).toBeNull();
+    expect(result.apiEquivalentCostLowerBoundUsd).toBe(1);
+  });
+
+  it.each([true, false])(
+    "retains bounded Memory Answer failures without changing native passed=%s",
+    (passed) => {
+      const input = completeInput();
+      input.harbor = available({
+        ...(input.harbor!.metrics as Record<string, unknown>),
+        reward: passed ? 1 : 0,
+        passed
+      });
+      const diagnostics = collectMemoryAnswerDiagnostics(
+        [
+          {
+            question_status: "error",
+            used_fallback: true,
+            failure_kind: "validation",
+            attempt_errors: ["ValidationError"],
+            attempt_error_count: 1
+          }
+        ],
+        1,
+        1
+      );
+      input.koedRecall = available({
+        ...(input.koedRecall!.metrics as Record<string, unknown>),
+        memoryAnswerDiagnostics: diagnostics,
+        uncollectedMemoryAnswers: 1
+      });
+      const result = mergeReplayTelemetry(input).outcome;
+      expect(result).toMatchObject({
+        reward: passed ? 1 : 0,
+        passed,
+        failureCategory: null,
+        recall: {
+          memoryAnswerDiagnostics: diagnostics,
+          uncollectedMemoryAnswers: 1
+        }
+      });
+      expect(result.costUsd).toBe(1.2);
+    }
+  );
+
   it("requires every observer and distinguishes zero activity from missing telemetry", () => {
     const complete = completeInput();
     expect(() => assertCompleteReplayTelemetry(complete)).not.toThrow();
@@ -204,6 +275,44 @@ describe("experience replay telemetry merge", () => {
     });
     expect(merged.preparation.costUsd).toBeNull();
   });
+
+  it.each([true, false])(
+    "preserves native passed=%s with known coding cost and unknown helper pricing",
+    (passed) => {
+      const input = completeInput();
+      input.harbor = available({
+        ...(input.harbor!.metrics as Record<string, unknown>),
+        reward: passed ? 1 : 0,
+        passed
+      });
+      input.modelWorkflows = available({
+        ...(input.modelWorkflows!.metrics as Record<string, unknown>),
+        memoryAnswer: {
+          calls: 1,
+          failures: 0,
+          durationMs: 5,
+          tokens: { uncachedInput: 5, cachedInput: 2, output: 3, reasoning: 1 },
+          costs: {
+            providerBilledUsd: null,
+            apiEquivalentUsd: null,
+            subscriptionUsd: null
+          }
+        }
+      });
+      const merged = mergeReplayTelemetry(input);
+      expect(merged.apiEquivalentCostLowerBoundUsd).toBe(1);
+      expect(merged.outcome).toMatchObject({
+        reward: passed ? 1 : 0,
+        passed,
+        failureCategory: null,
+        costUsd: null,
+        costs: { apiEquivalentUsd: null },
+        workers: {
+          memoryAnswer: { calls: 1, costs: { apiEquivalentUsd: null } }
+        }
+      });
+    }
+  );
 
   it("requires every source fragment to bind to the exact task/condition/repeat", () => {
     for (const changed of [

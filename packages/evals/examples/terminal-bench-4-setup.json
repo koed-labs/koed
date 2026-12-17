@@ -1,0 +1,40 @@
+{
+  "schema_version": "koed-terminal-bench-setup-v1",
+  "task_hardware": "cpu-only",
+  "benchmark_version": "4.0.0",
+  "mode": "baseline",
+  "protocol_version": "koed-terminal-bench-4-foundation-v1",
+  "source": {
+    "version": "v4.0.0",
+    "repository": "https://github.com/harbor-framework/terminal-bench.git",
+    "commit": "452bf305c6daa62fc59061d22133a7cbc7c1572e",
+    "dataset": {
+      "kind": "published_hub",
+      "name": "terminal-bench/terminal-bench",
+      "ref": "sha256:39d9f44b40420cde8fdcc087579c0d72a7e14fa3656d603c3f0d22fb35e27732"
+    },
+    "public_reference_job_id": "ddf13529-2897-5989-a666-54f10698907f",
+    "release_notes": "https://www.tbench.ai/news/terminal-bench-4-0"
+  },
+  "evaluation": {
+    "model": { "id": "gpt-6-luna", "reasoning_effort": "max" },
+    "budget": { "max_model_sessions": 2, "max_cost_usd": 1 }
+  },
+  "source_generation": {
+    "model": { "id": "gpt-6-luna", "reasoning_effort": "high" },
+    "budget": { "max_model_sessions": 10, "max_cost_usd": 20 },
+    "attempts_per_task": 5,
+    "retain_failed_attempts": true,
+    "paid_generation_approved": false
+  },
+  "pins": {
+    "corpus_manifest_path": null,
+    "task_manifest_sha256": null,
+    "image_attestation_sha256": null,
+    "harbor_commit": null,
+    "harbor_lock_sha256": null,
+    "approved_task_and_image_pins": false,
+    "source_corpus_sha256": null,
+    "qualified_corpus_sha256": null
+  }
+}

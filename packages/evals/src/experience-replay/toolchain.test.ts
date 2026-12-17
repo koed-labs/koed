@@ -4,10 +4,36 @@ import { describe, expect, it, vi } from "vitest";
 import {
   attestExactModels,
   attestExecutable,
+  attestClaudeToolchain,
+  assertExactVersionOutput,
   executeBoundedCommand
 } from "./toolchain.js";
 
 describe("toolchain attestations", () => {
+  it("attests Claude executable pins without claiming offline model availability", async () => {
+    expect(() =>
+      assertExactVersionOutput("2.1.118 (Claude Code)", "2.1.118", "claude")
+    ).not.toThrow();
+    expect(() =>
+      assertExactVersionOutput("2.1.118 (Claude Code)", "2.1.119", "claude")
+    ).toThrow("version mismatch");
+    const expectedSha256 = createHash("sha256")
+      .update(await readFile(process.execPath))
+      .digest("hex");
+    const executor = vi.fn(async () => ({
+      stdout: "2.1.118 (Claude Code)\n",
+      stderr: ""
+    }));
+    const result = await attestClaudeToolchain({
+      binary: process.execPath,
+      expectedSha256,
+      expectedVersion: "2.1.118",
+      requestedModel: "claude-haiku-pinned",
+      executor
+    });
+    expect(result.modelVerification).toBe("requested_only");
+    expect(executor.mock.calls).toHaveLength(1);
+  });
   it("hashes and versions a real executable", async () => {
     const expectedSha256 = createHash("sha256")
       .update(await readFile(process.execPath))

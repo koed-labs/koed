@@ -1,7 +1,13 @@
 import os from "node:os";
 import path from "node:path";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
-import { resolveExperienceReplayConfig } from "./core/index.js";
+import { resolveExperienceReplayConfig, sha256 } from "./core/index.js";
+import {
+  TERMINAL_BENCH_4_DATASET_NAME,
+  TERMINAL_BENCH_4_DATASET_REF,
+  TERMINAL_BENCH_4_PUBLIC_REFERENCE_JOB_ID
+} from "./core/terminal-bench-reference.js";
 import {
   freezeTaskImages,
   type TaskImageBuildInput
@@ -10,7 +16,9 @@ import {
   attestPinnedInputs,
   createRecordedRunPreflightAdapters,
   preflightExperienceReplay,
-  ProductPathPrerequisiteError
+  ProductPathPrerequisiteError,
+  EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
+  TERMINAL_BENCH_4_COMMIT
 } from "./preflight.js";
 
 const config = (profile: "smoke" | "quick") =>
@@ -91,6 +99,429 @@ const config = (profile: "smoke" | "quick") =>
   });
 
 describe("experience replay strict preflight", () => {
+  it("plans a cold subset with no source or helper attempt budget", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "koed-cold-preflight-")
+    );
+    try {
+      const pins = await attestPinnedInputs("full");
+      const digests = pins.selectedTasks
+        .slice(0, 2)
+        .map((task) => task.task_digest);
+      const cold = await preflightExperienceReplay({
+        config: { ...config("quick"), output_dir: path.join(directory, "run") },
+        executionKind: "cold_baseline",
+        baselineTaskDigests: digests,
+        baselineRepeats: 3,
+        confirmPaidRun: true,
+        requireRunnable: false
+      });
+      expect(cold.runPlan).toMatchObject({
+        kind: "cold_baseline",
+        sourceTaskDigests: [],
+        replayTargetTaskDigests: digests,
+        replayAttemptsPerCondition: 3,
+        codingAgentAttemptCount: 6
+      });
+      expect(cold.pins.taskCohort).toMatchObject({
+        universeTaskCount: 74,
+        selectedTaskCount: 2
+      });
+      expect(cold.recordedRunAttestation).toBeNull();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  it("reinspects both published agent and verifier image pins before admitting a task", async () => {
+    const source = (await attestPinnedInputs("quick")).selectedTasks[0]!;
+    const agentImage = `registry.example/agent@sha256:${"a".repeat(64)}`;
+    const verifierImage = `registry.example/verifier@sha256:${"b".repeat(64)}`;
+    const published = {
+      ...source,
+      source_path: null,
+      package: { name: source.name, ref: source.task_digest },
+      environment_image: agentImage,
+      verifier_image: verifierImage
+    };
+    const inspectImage = vi.fn(
+      async ({ immutableReference }: { immutableReference: string }) => ({
+        immutableReference,
+        imageId: `sha256:${"c".repeat(64)}`,
+        contentDigest: immutableReference.split("@")[1]!
+      })
+    );
+    const provisionTaskImage = vi.fn(async () => ({
+      immutableReference: agentImage,
+      imageId: `sha256:${"c".repeat(64)}`,
+      contentDigest: `sha256:${"a".repeat(64)}`,
+      resolvedBaseImageDigests: [],
+      dockerfileSha256: `sha256:${"d".repeat(64)}`,
+      dockerVersion: "Docker test",
+      buildkitVersion: "BuildKit test",
+      provenanceSha256: null
+    }));
+    const adapters = createRecordedRunPreflightAdapters({
+      config: config("quick"),
+      hostCodex: { binary: "/host-codex", cwd: "/workspace", environment: {} },
+      containerCodex: {
+        binary: "/container-codex",
+        cwd: "/workspace",
+        environment: {}
+      },
+      provisionTaskImage,
+      executor: async () => ({ stdout: "", stderr: "" }),
+      operations: { inspectImage }
+    });
+    await expect(adapters.attestTaskImages([published])).resolves.toHaveLength(
+      1
+    );
+    expect(inspectImage).toHaveBeenCalledWith(
+      expect.objectContaining({ immutableReference: verifierImage })
+    );
+    expect(inspectImage).toHaveBeenCalledWith(
+      expect.objectContaining({ immutableReference: agentImage })
+    );
+    inspectImage.mockImplementation(async () => ({
+      immutableReference: agentImage,
+      imageId: `sha256:${"c".repeat(64)}`,
+      contentDigest: `sha256:${"a".repeat(64)}`
+    }));
+    await expect(adapters.attestTaskImages([published])).rejects.toThrow(
+      "verifier image differs"
+    );
+  });
+  it("attests Claude coding separately from Codex worker model availability", async () => {
+    const base = config("quick");
+    const unresolved = Object.fromEntries(
+      Object.entries(base).filter(
+        ([key]) =>
+          ![
+            "task_count",
+            "replay_attempts_per_condition",
+            "coding_agent_attempt_count",
+            "maximum_top_level_attempt_cost_usd",
+            "maximum_judge_call_cost_usd",
+            "maximum_concurrent_overshoot_usd",
+            "semantic_config_hash"
+          ].includes(key)
+      )
+    );
+    const exactConfig = resolveExperienceReplayConfig({
+      ...unresolved,
+      profile: "full",
+      concurrency: 1,
+      coding_agent: {
+        id: "claude-haiku-pinned",
+        reasoning_effort: "low",
+        harness: "claude"
+      },
+      claude_cli: {
+        version: "2.1.118",
+        host_sha256: "c".repeat(64),
+        container_sha256: "d".repeat(64)
+      },
+      price_table: {
+        ...base.price_table,
+        models: {
+          ...base.price_table.models,
+          "claude-haiku-pinned": base.price_table.models["gpt-5.6-luna"]
+        }
+      }
+    });
+    const attestCodex = vi.fn(async () => ({
+      executable: {} as never,
+      models: []
+    }));
+    const attestClaude = vi.fn(
+      async (input: {
+        binary: string;
+        expectedSha256: string;
+        expectedVersion: string;
+        requestedModel: string;
+      }) => ({
+        executable: {
+          path: input.binary,
+          sha256: input.expectedSha256,
+          sizeBytes: 1,
+          version: input.expectedVersion,
+          versionOutput: input.expectedVersion
+        },
+        requestedModel: input.requestedModel,
+        modelVerification: "requested_only" as const
+      })
+    );
+    const adapters = createRecordedRunPreflightAdapters({
+      config: exactConfig,
+      provisionTaskImage: vi.fn(),
+      hostCodex: { binary: "/codex", cwd: "/workspace", environment: {} },
+      hostClaude: {
+        binary: "/host-claude",
+        cwd: "/workspace",
+        environment: {}
+      },
+      containerClaude: {
+        binary: "/container-claude",
+        cwd: "/workspace",
+        environment: {}
+      },
+      executor: async () => ({ stdout: "", stderr: "" }),
+      operations: { attestCodex, attestClaude }
+    });
+    await adapters.attestHostCodex();
+    const coding = await adapters.attestClaude!();
+    expect(coding.containerClaude.modelVerification).toBe("requested_only");
+    expect(attestCodex).toHaveBeenCalledWith(
+      expect.objectContaining({ requiredModelIds: ["gpt-5.6-luna"] })
+    );
+    expect(attestClaude).toHaveBeenCalledTimes(2);
+    expect(() => adapters.attestContainerCodex()).toThrow(
+      "context is required"
+    );
+  });
+  it("attests an explicitly hashed TB4 inventory and rejects changed manifest bytes", async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "koed-tb4-preflight-")
+    );
+    try {
+      const corpus = JSON.parse(
+        await readFile(
+          path.join(
+            EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
+            "fixtures/tb3-v3.0.0.json"
+          ),
+          "utf8"
+        )
+      ) as {
+        schema_version: string;
+        task_count: number;
+        tasks: unknown[];
+        terminal_bench: Record<string, unknown>;
+        published_dataset?: {
+          version: string;
+          content_hash: string;
+          revision: number;
+        };
+        public_reference_job_id?: string;
+      };
+      corpus.schema_version = "koed-terminal-bench-corpus-v4";
+      corpus.task_count = 66;
+      corpus.tasks = corpus.tasks.slice(0, 66).map((value, index) => {
+        const task = value as Record<string, unknown>;
+        return {
+          ...task,
+          resource_class: index >= 63 ? "gpu" : "cpu",
+          agent_gpus: index >= 63 ? 1 : 0,
+          verifier_gpus: 0,
+          source_path: null,
+          package: { name: task.name, ref: task.task_digest },
+          environment_image: `registry.example/environment@sha256:${"a".repeat(64)}`,
+          verifier_image: `registry.example/verifier@sha256:${"b".repeat(64)}`
+        };
+      });
+      corpus.terminal_bench = {
+        version: "v4.0.0",
+        commit: TERMINAL_BENCH_4_COMMIT,
+        dataset: {
+          kind: "published_hub",
+          name: TERMINAL_BENCH_4_DATASET_NAME,
+          ref: TERMINAL_BENCH_4_DATASET_REF
+        }
+      };
+      corpus.published_dataset = {
+        version: "3.0.1",
+        revision: 4,
+        content_hash: TERMINAL_BENCH_4_DATASET_REF
+      };
+      corpus.public_reference_job_id = TERMINAL_BENCH_4_PUBLIC_REFERENCE_JOB_ID;
+      const text = JSON.stringify(corpus);
+      const filename = path.join(directory, "tb4.json");
+      await writeFile(filename, text);
+      const dataset = {
+        version: "v4.0.0" as const,
+        corpus_manifest: filename,
+        corpus_sha256: sha256(text)
+      };
+      const pins = await attestPinnedInputs(
+        "full",
+        "benchmark_profile",
+        undefined,
+        undefined,
+        dataset
+      );
+      expect(pins.selectedTasks).toHaveLength(63);
+      expect(pins.taskCohort).toMatchObject({
+        universeTaskCount: 66,
+        selectedTaskCount: 63,
+        policy: "cpu-only"
+      });
+      expect(pins.taskCohort?.exclusions).toHaveLength(3);
+      const baselineDigests = pins.selectedTasks
+        .slice(0, 2)
+        .map((task) => task.task_digest);
+      const configuredCampaign = await preflightExperienceReplay({
+        config: {
+          ...config("quick"),
+          profile: "full",
+          model_policy: "configured-v1",
+          dataset,
+          output_dir: path.join(directory, "configured-campaign")
+        },
+        executionKind: "oracle_seeded_campaign",
+        confirmPaidRun: true,
+        requireRunnable: false,
+        campaignTaskDigests: baselineDigests,
+        campaignTaskUniverseDigests: baselineDigests,
+        campaignId: "tb4-configured",
+        campaignShardId: "pilot",
+        oracleCorpusCollectionManifestSha256: "c".repeat(64),
+        oracleCampaignDefinitionSha256: "d".repeat(64)
+      });
+      expect(
+        configuredCampaign.campaignProtocol?.pins.terminalBenchCommit
+      ).toBe(TERMINAL_BENCH_4_COMMIT);
+      expect(configuredCampaign.runPlan.modelPolicy).toBe("configured-v1");
+      const baseline = await attestPinnedInputs(
+        "full",
+        "cold_baseline",
+        undefined,
+        undefined,
+        dataset,
+        "cpu-only",
+        baselineDigests
+      );
+      expect(baseline.taskCohort).toMatchObject({
+        universeTaskCount: 66,
+        selectedTaskCount: 2,
+        selectedTaskDigests: baselineDigests
+      });
+      expect(baseline.corpusHash).toBe(dataset.corpus_sha256);
+      await expect(
+        attestPinnedInputs(
+          "full",
+          "cold_baseline",
+          undefined,
+          undefined,
+          dataset,
+          "cpu-only",
+          [pins.taskCohort!.exclusions[0]!.taskDigest]
+        )
+      ).rejects.toThrow("hardware-excluded");
+      await expect(
+        attestPinnedInputs(
+          "full",
+          "oracle_corpus_qualification",
+          [pins.taskCohort!.exclusions[0]!.taskDigest],
+          undefined,
+          dataset
+        )
+      ).rejects.toThrow("regenerate a CPU-only campaign");
+      expect(
+        (
+          await attestPinnedInputs(
+            "full",
+            "benchmark_profile",
+            undefined,
+            undefined,
+            dataset,
+            "all"
+          )
+        ).selectedTasks
+      ).toHaveLength(66);
+      expect(pins.corpusHash).toBe(dataset.corpus_sha256);
+      expect(pins.subsetHash).toBeNull();
+      const shard = pins.selectedTasks
+        .slice(0, 2)
+        .map((task) => task.task_digest);
+      const qualified = await attestPinnedInputs(
+        "full",
+        "oracle_corpus_qualification",
+        shard,
+        undefined,
+        dataset
+      );
+      const campaign = await attestPinnedInputs(
+        "full",
+        "oracle_seeded_campaign",
+        shard,
+        shard,
+        dataset
+      );
+      expect(qualified.selectedTasks.map((task) => task.task_digest)).toEqual(
+        shard
+      );
+      expect(campaign.selectedTasks.map((task) => task.task_digest)).toEqual(
+        shard
+      );
+      await expect(
+        attestPinnedInputs(
+          "full",
+          "product_path_proof",
+          undefined,
+          undefined,
+          dataset
+        )
+      ).rejects.toThrow("Explicit datasets");
+      await writeFile(filename, `${text}\n`);
+      await expect(
+        attestPinnedInputs(
+          "full",
+          "benchmark_profile",
+          undefined,
+          undefined,
+          dataset
+        )
+      ).rejects.toThrow("SHA-256 mismatch");
+      for (const patch of [
+        {
+          package: {
+            name: "terminal-bench/wrong-package",
+            ref: `sha256:${"e".repeat(64)}`
+          }
+        },
+        { verifier_image: "registry.example/verifier:mutable" }
+      ]) {
+        const invalid = JSON.stringify({
+          ...corpus,
+          tasks: corpus.tasks.map((task, index) =>
+            index === 0
+              ? { ...(task as Record<string, unknown>), ...patch }
+              : task
+          )
+        });
+        await writeFile(filename, invalid);
+        await expect(
+          attestPinnedInputs(
+            "full",
+            "benchmark_profile",
+            undefined,
+            undefined,
+            { ...dataset, corpus_sha256: sha256(invalid) }
+          )
+        ).rejects.toThrow("package or image contract");
+      }
+      const legacyGit = JSON.stringify({
+        ...corpus,
+        schema_version: "koed-terminal-bench-corpus-v3",
+        terminal_bench: {
+          ...corpus.terminal_bench,
+          dataset: {
+            kind: "implicit_git",
+            path: "tasks",
+            repo: `harbor-framework/terminal-bench@${TERMINAL_BENCH_4_COMMIT}`
+          }
+        }
+      });
+      await writeFile(filename, legacyGit);
+      await expect(
+        attestPinnedInputs("full", "benchmark_profile", undefined, undefined, {
+          ...dataset,
+          corpus_sha256: sha256(legacyGit)
+        })
+      ).rejects.toThrow("identity mismatch");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
   it("attests the committed corpus, subset, Harbor lock, and immutable digests", async () => {
     const pins = await attestPinnedInputs("quick");
     expect(pins.selectedTasks).toHaveLength(12);

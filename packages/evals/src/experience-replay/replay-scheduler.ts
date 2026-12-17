@@ -2,6 +2,7 @@ import {
   CostAdmissionController,
   type CostAdmissionSnapshot
 } from "./cost-admission.js";
+import { subscriptionQuotaSignalFromError } from "./subscription-pause.js";
 
 export interface ReplaySchedulerExecution<T> {
   value: T;
@@ -11,6 +12,8 @@ export interface ReplaySchedulerExecution<T> {
 
 export interface ReplaySchedulerContext {
   signal: AbortSignal;
+  /** Close admission immediately on cleanup uncertainty, before local cleanup finishes. */
+  reportError(error: unknown): void;
   /** Report provider cost while a job is running so the paid stop closes immediately. */
   observeCost(incrementalCostUsd: number): void;
 }
@@ -27,6 +30,8 @@ export type ReplaySchedulerStopReason =
   | "paid_cost_stop"
   | "provider_cap"
   | "cancelled"
+  | "cleanup_unconfirmed"
+  | "subscription_exhausted"
   | null;
 
 export type ReplaySchedulerJobResult<T> =
@@ -121,6 +126,27 @@ const errorMessage = (error: unknown): string =>
 const isProviderAdmissionError = (error: unknown): boolean =>
   errorMessage(error).includes("Provider spending limit");
 
+/** Cleanup uncertainty remains fatal when wrapped by execution or teardown. */
+export const isCleanupUnconfirmedError = (error: unknown): boolean => {
+  const seen = new Set<object>();
+  const visit = (candidate: unknown): boolean => {
+    if (
+      typeof candidate !== "object" ||
+      candidate === null ||
+      seen.has(candidate)
+    )
+      return false;
+    seen.add(candidate);
+    const wrapped = candidate as { category?: unknown; cause?: unknown };
+    return (
+      wrapped.category === "cleanup-unconfirmed" ||
+      visit(wrapped.cause) ||
+      (candidate instanceof AggregateError && candidate.errors.some(visit))
+    );
+  };
+  return visit(error);
+};
+
 /**
  * Run replay jobs with bounded concurrency and deterministic, input-aligned output.
  * Paid mode reserves every job's maximum cost before invoking it. Subscription
@@ -132,6 +158,7 @@ export const scheduleReplayJobs = async <T>(
 ): Promise<ReplaySchedulerResult<T>> => {
   assertConcurrency(options.concurrency);
   validateJobs(options.jobs);
+  const controller = new AbortController();
 
   const gate =
     options.mode === "paid"
@@ -177,7 +204,10 @@ export const scheduleReplayJobs = async <T>(
       }
     };
     const stop = (reason: Exclude<ReplaySchedulerStopReason, null>): void => {
-      if (stopReason === null) stopReason = reason;
+      if (stopReason === null || reason === "cleanup_unconfirmed")
+        stopReason = reason;
+      if (reason === "cancelled" || reason === "cleanup_unconfirmed")
+        controller.abort();
       markRemaining(stopReason ?? reason);
       finishIfDone();
     };
@@ -204,7 +234,12 @@ export const scheduleReplayJobs = async <T>(
 
       void job
         .run({
-          signal: options.signal ?? new AbortController().signal,
+          signal: controller.signal,
+          reportError: (error) => {
+            if (isCleanupUnconfirmedError(error)) stop("cleanup_unconfirmed");
+            else if (subscriptionQuotaSignalFromError(error))
+              stop("subscription_exhausted");
+          },
           observeCost
         })
         .then((execution) => {
@@ -233,19 +268,27 @@ export const scheduleReplayJobs = async <T>(
           };
         })
         .catch((error: unknown) => {
+          if (isCleanupUnconfirmedError(error)) stop("cleanup_unconfirmed");
+          else if (subscriptionQuotaSignalFromError(error))
+            stop("subscription_exhausted");
           let accountingError: unknown;
           finalObservedCostUsd = Math.max(
             finalObservedCostUsd,
-            incrementallyObservedCostUsd
+            incrementallyObservedCostUsd,
+            // A failed running job may have spent money without final telemetry.
+            stopReason === "cleanup_unconfirmed" && options.mode !== "smoke"
+              ? job.maximumCostUsd
+              : 0
           );
           if (gate && !reservationSettled) {
             try {
-              gate.settle(job.id, incrementallyObservedCostUsd);
+              gate.settle(job.id, finalObservedCostUsd);
             } catch (settleError) {
               accountingError = settleError;
             }
           }
-          const cancelled = options.signal?.aborted === true;
+          const cancelled =
+            controller.signal.aborted && !isCleanupUnconfirmedError(error);
           results[index] = {
             id: job.id,
             index,

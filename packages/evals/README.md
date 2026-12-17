@@ -1,5 +1,58 @@
 # Koed evaluations
 
+## Benchmark entry point and result catalog
+
+`pnpm --filter @koed-labs/evals benchmark -- list` lists supported suites and their
+execution limitations. The common entry point supports `plan`, `run`, `resume`,
+and `report` for admitted suites. The BEAM pilot uses the same entry point but a
+separate configuration-driven runner:
+
+```bash
+pnpm --filter @koed-labs/evals benchmark -- beam --config /private/beam-pilot.json
+pnpm --filter @koed-labs/evals benchmark -- results --root /private/benchmark-runs --json
+pnpm --filter @koed-labs/evals benchmark -- results --index ./catalog.json --roots ./roots.private.json --json
+```
+
+LongMemEval-S and MemoryAgentBench also have direct `longmemeval` and
+`memoryagentbench` pilot commands. LongMemEval additionally selects `--mode qa`
+or `--mode retrieval`; retrieval reports any/all evidence recall separately from
+QA accuracy, and accepts verified session-ranking imports without model calls.
+The default reference QA judge is Luna high; explicit overrides stay recorded.
+Both subcommands support `--config`, no-model `--plan` and durable `--resume`.
+Native execution uses Luna profiles and the real Koed pipeline. See
+[reference pilots](../../docs/benchmark-reference-pilots.md) for
+source selection, scoring adaptations and limitations. LoCoMo is not enabled.
+
+BEAM currently supports Codex pilot execution only. It is not admitted to the
+generic plan/run Docker scheduler. Read the BEAM runner's configuration and
+explicit paid-run safeguards before execution; listing and cataloging do not
+start AI Clients or Docker.
+
+For frozen instruction baselines and explicit hash-verified historical result
+registration, see [Benchmark Baselines](../../docs/benchmark-baselines.md).
+Index mode keeps structural validation separate from declared review, preserves
+failed/partial observations and selects latest results within explicit setup
+tracks. It never adds composite and constituent scores together.
+
+`results` is read-only. It inspects a canonical run directory or its immediate
+child run directories, retaining every recognized attempt including failed,
+interrupted, and invalid artifacts. It recognizes unified `plan.json`,
+`manifest.json`, and authoritative `journal.jsonl` runs, and BEAM
+`beam-run.json` manifests with schema `koed-beam-pilot-run-v1`. Each entry links
+the saved exact setup/provenance and available canonical report files. Those
+private links may contain sensitive configurations; do not publish the catalog
+or linked artifacts without review. Symlink roots and artifacts are rejected;
+symlink child directories are skipped.
+
+Per-suite pointers distinguish the latest attempt (by recorded start time) from
+the latest successful completed result with a report (by recorded end time).
+This is not an aggregate
+leaderboard or a compatibility claim between runs, datasets, models, or setups.
+Malformed runs remain visible but may lack suite or timestamp identity. Custom
+report output directories are not searched. Existing ad hoc Terminal-Bench 4 and
+other private native artifacts are not automatically imported or normalized;
+full historical catalog consolidation remains future work.
+
 ## Submit/collect Memory Answer
 
 The [async recall suite](src/async-recall/README.md) scores observable traces for

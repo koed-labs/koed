@@ -156,6 +156,7 @@ You can also connect a client from the command line:
 | Teams      | [Team collaboration](docs/team-collaboration.md) · [Shared memory owner workflow](docs/shared-memory-owner-workflow.md)                                                                                                               |
 | Operations | [Security](docs/security.md) · [Backup and restore](docs/backup-restore.md) · [Upgrades](docs/upgrades.md) · [Observability](docs/observability.md)                                                                                   |
 | Project    | [Glossary (`CONTEXT.md`)](CONTEXT.md) · [ADRs](docs/adr/) · [Release versioning](docs/release-versioning.md) · [Commercial feature boundary](docs/commercial-feature-boundary.md)                                                     |
+| Benchmarks | [Benchmark CLI](docs/benchmarks.md) · [Experience Replay](docs/experience-replay-benchmark.md)                                                                                                                                        |
 
 Personal Projects support direct inclusion, Git Anchor and exact Folder rules,
 and Project-only exclusions. **Add to Project** keeps recorded source context

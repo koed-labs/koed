@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createReplayRuntimeFetch } from "./runtime-fetch.js";
 import {
   LocalAiRuntimeClient,
   startLocalAiRuntime,
@@ -10,6 +11,7 @@ import {
 } from "@koed-labs/mcp-server/runtime-contracts";
 import {
   startBenchmarkBridge,
+  resolveDockerBridgeHost,
   type BenchmarkBridgeHandle,
   type TrialBridgeIdentity
 } from "./bridge.js";
@@ -25,6 +27,7 @@ import {
 } from "./resource-scope.js";
 import {
   startProductApiProcess,
+  PRODUCT_API_CLEANUP_TIMEOUT_MS,
   type ProductApiHandle
 } from "./product-api-process.js";
 
@@ -35,8 +38,14 @@ export interface ProductRuntimeAuxiliaryHandle {
   close(): Promise<void>;
 }
 
+export type ProductRuntimeRedisHandle = Pick<
+  TrialRedisHandle,
+  "url" | "socketPath" | "password" | "close"
+>;
+
 export interface ProductRuntimeDependencies {
-  startRedis(): Promise<TrialRedisHandle>;
+  usesControlledProcessBackend?: boolean;
+  startRedis(): Promise<ProductRuntimeRedisHandle>;
   startEmbeddingService(input: {
     root: string;
     environment: NodeJS.ProcessEnv;
@@ -54,7 +63,10 @@ export interface ProductRuntimeDependencies {
   startRuntime(
     options: StartLocalAiRuntimeOptions
   ): Promise<LocalAiRuntimeHandle>;
-  createRuntimeClient(environment: NodeJS.ProcessEnv): LocalAiRuntimeClient;
+  createRuntimeClient(
+    environment: NodeJS.ProcessEnv,
+    fetchImpl?: typeof fetch
+  ): LocalAiRuntimeClient;
   startBridge(
     input: Parameters<typeof startBenchmarkBridge>[0]
   ): Promise<BenchmarkBridgeHandle>;
@@ -65,6 +77,7 @@ export interface StartExperienceReplayProductRuntimeOptions {
   databaseUrl: string;
   apiToken: string;
   projectCwd: string;
+  callerConversation?: { sessionId: string };
   trialWorkspaceRoot: string;
   identity: TrialBridgeIdentity;
   scope?: AsyncResourceScope;
@@ -72,7 +85,9 @@ export interface StartExperienceReplayProductRuntimeOptions {
   codexAuthJsonPath?: string;
   dependencies?: Partial<ProductRuntimeDependencies>;
   bridgeCredentialLifetimeMs?: number;
+  bridgeRequestTimeoutMs?: number;
   dockerAccessibleBridge?: boolean;
+  dockerBridgeHost?: string;
 }
 
 export interface ExperienceReplayProductRuntimeHandle {
@@ -81,7 +96,7 @@ export interface ExperienceReplayProductRuntimeHandle {
   koedHome: string;
   codexHome: string;
   environment: NodeJS.ProcessEnv;
-  redis: TrialRedisHandle;
+  redis: ProductRuntimeRedisHandle;
   api: ProductApiHandle;
   runtime: LocalAiRuntimeHandle;
   runtimeClient: LocalAiRuntimeClient;
@@ -136,7 +151,8 @@ const defaultDependencies: ProductRuntimeDependencies = {
   startAppServer: () => Promise.resolve(undefined),
   startApi: defaultStartApi,
   startRuntime: (options) => startLocalAiRuntime(options),
-  createRuntimeClient: (environment) => new LocalAiRuntimeClient(environment),
+  createRuntimeClient: (environment, fetchImpl) =>
+    new LocalAiRuntimeClient(environment, fetchImpl),
   startBridge: (input) => startBenchmarkBridge(input)
 };
 
@@ -151,8 +167,15 @@ export const startExperienceReplayProductRuntime = async (
 ): Promise<ExperienceReplayProductRuntimeHandle> => {
   assertEvalDatabaseUrl(options.databaseUrl);
   assertApiToken(options.apiToken);
+  if (options.dockerBridgeHost !== undefined) {
+    resolveDockerBridgeHost(options.dockerBridgeHost);
+    if (!options.dockerAccessibleBridge)
+      throw new Error("Docker bridge host requires Docker-accessible bridge");
+  }
   const credentialLifetimeMs = options.bridgeCredentialLifetimeMs ?? 300_000;
   positiveInteger(credentialLifetimeMs, "Bridge credential lifetime");
+  if (options.bridgeRequestTimeoutMs !== undefined)
+    positiveInteger(options.bridgeRequestTimeoutMs, "Bridge request timeout");
   const scope =
     options.scope ?? new AsyncResourceScope({ scopeId: options.scopeId });
   const dependencies = { ...defaultDependencies, ...options.dependencies };
@@ -167,7 +190,10 @@ export const startExperienceReplayProductRuntime = async (
       mkdir(koedHome, { recursive: true, mode: 0o700 }),
       mkdir(codexHome, { recursive: true, mode: 0o700 })
     ]);
-    if (options.codexAuthJsonPath) {
+    if (
+      options.codexAuthJsonPath &&
+      !dependencies.usesControlledProcessBackend
+    ) {
       const destination = path.join(codexHome, "auth.json");
       await copyFile(options.codexAuthJsonPath, destination);
       await chmod(destination, 0o600);
@@ -191,8 +217,16 @@ export const startExperienceReplayProductRuntime = async (
         options.environment?.API_TOKEN_PEPPER ??
         randomBytes(32).toString("hex"),
       KOED_HOME: koedHome,
+      KOED_AI_CLIENT_INSTANCE_REGISTRY: path.join(
+        koedHome,
+        "config",
+        "ai-client-instances.json"
+      ),
       CODEX_HOME: codexHome,
-      MEMORY_CODEX_TRANSCRIPT_WATCHER_ENABLED: "false"
+      MEMORY_CODEX_TRANSCRIPT_WATCHER_ENABLED: "false",
+      MEMORY_CLAUDE_TRANSCRIPT_WATCHER_ENABLED: "false",
+      MEMORY_PI_TRANSCRIPT_WATCHER_ENABLED: "false",
+      MEMORY_HISTORICAL_IMPORT_ENABLED: "false"
     };
 
     const embedding = await dependencies.startEmbeddingService({
@@ -216,24 +250,46 @@ export const startExperienceReplayProductRuntime = async (
       signal: scope.signal
     });
     assertLoopbackUrl(api.url, "Experience Replay Koed API");
-    scope.register(`${prefix}:api`, async () => {
-      await api.close();
-    });
+    scope.register(
+      `${prefix}:api`,
+      async () => {
+        await api.close();
+      },
+      { timeoutMs: PRODUCT_API_CLEANUP_TIMEOUT_MS }
+    );
     environment.MEMORY_API_URL = api.url;
     environment.MEMORY_API_TOKEN = options.apiToken;
 
     const runtime = await dependencies.startRuntime({ environment });
     assertLoopbackUrl(runtime.url, "Experience Replay Local AI Runtime");
     scope.register(`${prefix}:local-ai-runtime`, () => runtime.close());
-    const runtimeClient = dependencies.createRuntimeClient(environment);
+    const transport =
+      options.bridgeRequestTimeoutMs === undefined
+        ? undefined
+        : createReplayRuntimeFetch(options.bridgeRequestTimeoutMs);
+    if (transport)
+      scope.register(`${prefix}:runtime-http-transport`, () =>
+        transport.close()
+      );
+    const runtimeClient = dependencies.createRuntimeClient(
+      environment,
+      transport?.fetchImpl
+    );
     await runtimeClient.capabilities();
 
     const bridge = await dependencies.startBridge({
       runtimeClient,
       projectCwd: options.projectCwd,
+      callerConversation: options.callerConversation,
       trialWorkspaceRoot: options.trialWorkspaceRoot,
       identity: options.identity,
-      dockerAccess: options.dockerAccessibleBridge ?? false
+      dockerAccess: options.dockerAccessibleBridge ?? false,
+      ...(options.dockerBridgeHost !== undefined
+        ? { dockerHost: options.dockerBridgeHost }
+        : {}),
+      ...(options.bridgeRequestTimeoutMs !== undefined
+        ? { requestTimeoutMs: options.bridgeRequestTimeoutMs }
+        : {})
     });
     assertLoopbackUrl(bridge.url, "Experience Replay benchmark bridge");
     scope.registerCredentialRevocation(`${prefix}:bridge-credential`, () => {

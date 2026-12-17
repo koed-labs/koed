@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import {
   chunkTextForModel,
@@ -42,6 +43,7 @@ import {
 import {
   lcmSummaryPromptIds,
   loadPrompt,
+  renderPromptTemplate,
   type PromptId
 } from "./prompt-loader.js";
 
@@ -65,6 +67,11 @@ const nativeLcmAnchorRepairOutputSchema = {
   required: ["lexical_anchors"],
   additionalProperties: false
 };
+
+const leafAttributionGuidance =
+  "Preserve `user:` and `agent:` attribution, discussion order, decisions, revisions and open questions. Do not turn `agent:` suggestions or examples into `user:` requests, decisions or actions. Do not infer a final decision from an incomplete discussion. Keep plans, decisions and reported outcomes distinct.";
+const rollupAttributionGuidance =
+  "Carry forward `user:` and `agent:` attribution, discussion order, decisions, revisions and open questions from child summaries. Do not infer missing speakers, treat later statements as automatic overrides, or assume the discussion is complete. Compress repetition, not meaningful changes or uncertainty. Keep plans, decisions and reported outcomes distinct.";
 export {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   parseStructuredLcmSummary,
@@ -73,6 +80,7 @@ export {
 } from "@koed-labs/core";
 
 export interface LcmSummaryWorkerConfig {
+  signal?: AbortSignal;
   provider: AiClientProvider;
   aiClientInstanceId: string;
   model: string;
@@ -362,9 +370,6 @@ export const resolveLcmSummaryWorkerConfig = (
   };
 };
 
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
 const lcmSummaryLockPath = (env: NodeJS.ProcessEnv): string =>
   resolveEnvValue(env, "MEMORY_LCM_SUMMARY_LOCK_PATH") ??
   path.join(
@@ -625,7 +630,13 @@ const buildVersionedLcmSummaryPrompt = (
       ...contextItems.flatMap(itemGroundingPayloads)
     ],
     text: [
-      loadedPrompt.body,
+      mode === "partial"
+        ? renderPromptTemplate(loadedPrompt.body, {
+            attribution_guidance: isRollup
+              ? rollupAttributionGuidance
+              : leafAttributionGuidance
+          })
+        : loadedPrompt.body,
       "",
       `LCM node: ${node.id}`,
       `Kind: ${node.kind}`,
@@ -813,6 +824,7 @@ export const runLcmSummary: LcmSummaryRunner = (
     prompt,
     {
       provider: config.provider,
+      signal: config.signal,
       aiClientInstanceId: config.aiClientInstanceId,
       executablePath: config.executablePath,
       model: config.model,
@@ -846,8 +858,10 @@ export const runLcmSummaryPromptWithRetries = async (
 ): Promise<VersionedLcmSummaryPromptResult> => {
   let lastError: unknown;
   for (let attempt = 1; attempt <= config.maxAttempts; attempt += 1) {
+    config.signal?.throwIfAborted();
     try {
       const result = await runner(prompt, config, config.timeoutMs * attempt);
+      config.signal?.throwIfAborted();
       const candidate = parseStructuredLcmSummaryCandidate(result.text);
       const validation = validateLcmLexicalAnchors(
         candidate.lexical_anchors,
@@ -866,12 +880,14 @@ export const runLcmSummaryPromptWithRetries = async (
         );
         onRepairCall?.(repairPrompt);
         try {
+          config.signal?.throwIfAborted();
           const repairResult = await runner(
             repairPrompt,
             config,
             config.timeoutMs,
             "lexical_anchor_repair"
           );
+          config.signal?.throwIfAborted();
           const repairedAnchors = parseLexicalAnchorRepair(repairResult.text);
           const repairedValidation = validateLcmLexicalAnchors(
             repairedAnchors,
@@ -913,6 +929,7 @@ export const runLcmSummaryPromptWithRetries = async (
               errorMessage: repairError.message
             });
           }
+          config.signal?.throwIfAborted();
         }
       }
       const succeeded = {
@@ -941,8 +958,11 @@ export const runLcmSummaryPromptWithRetries = async (
           errorMessage: error.message
         });
       }
+      config.signal?.throwIfAborted();
       if (attempt < config.maxAttempts && config.retryDelayMs > 0) {
-        await sleep(config.retryDelayMs * 2 ** (attempt - 1));
+        await sleep(config.retryDelayMs * 2 ** (attempt - 1), undefined, {
+          signal: config.signal
+        });
       }
     }
   }

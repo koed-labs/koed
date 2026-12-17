@@ -127,12 +127,19 @@ export const startDeterministicEmbeddingService = async ({
       calls += 1;
       textCount += validatedTexts.length;
       measuredTokens += counted;
+      const chunks = validatedTexts.map((text, inputIndex) => ({
+        inputIndex,
+        chunkIndex: 0,
+        chunkCount: 1,
+        tokenCount: tokens(text).length,
+        text,
+        vector: deterministicEmbeddingVector(text, dimensions)
+      }));
       json(200, {
         model,
         dimensions,
-        vectors: validatedTexts.map((text) =>
-          deterministicEmbeddingVector(text, dimensions)
-        ),
+        vectors: chunks.map((chunk) => chunk.vector),
+        chunks,
         measuredTokens: counted
       });
     })().catch(() => {

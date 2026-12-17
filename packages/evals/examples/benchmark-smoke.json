@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "output_directory": "../../../.benchmark-runs",
+  "limits": { "max_tasks": 2, "max_total_model_sessions": 4 },
+  "profiles": {},
+  "benchmarks": [{ "suite": "general-memory", "repeats": 1 }]
+}

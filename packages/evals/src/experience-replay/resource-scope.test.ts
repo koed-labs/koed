@@ -45,71 +45,108 @@ describe("AsyncResourceScope", () => {
   });
 
   it("bounds each cleanup timeout and aborts its cleanup signal", async () => {
-    let observedSignal: AbortSignal | undefined;
-    const scope = new AsyncResourceScope({
-      scopeId: "trial-timeout",
-      defaultTimeoutMs: 20
-    });
-    scope.register("stuck-process", ({ signal }) => {
-      observedSignal = signal;
-      return new Promise<void>(() => undefined);
-    });
+    vi.useFakeTimers();
+    try {
+      let observedSignal: AbortSignal | undefined;
+      const scope = new AsyncResourceScope({
+        scopeId: "trial-timeout",
+        defaultTimeoutMs: 20,
+        monotonicNow: () => Date.now()
+      });
+      scope.register("stuck-process", ({ signal }) => {
+        observedSignal = signal;
+        return new Promise<void>(() => undefined);
+      });
 
-    const started = Date.now();
-    const failure = await scope.close().catch((error: unknown) => error);
+      const closing = scope.close().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(19);
+      expect(observedSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const failure = await closing;
 
-    expect(Date.now() - started).toBeLessThan(500);
-    expect(observedSignal?.aborted).toBe(true);
-    expect(failure).toBeInstanceOf(ResourceCleanupError);
-    expect(
-      (failure as ResourceCleanupError).attestation.cleanups[0]
-    ).toMatchObject({
-      cleanupName: "stuck-process",
-      status: "timed_out",
-      error: { kind: "timeout", timeoutMs: 20 }
-    });
+      expect(observedSignal?.aborted).toBe(true);
+      expect(observedSignal?.reason).toBe("handler-timeout");
+      expect(failure).toBeInstanceOf(ResourceCleanupError);
+      expect(
+        (failure as ResourceCleanupError).attestation.cleanups[0]
+      ).toMatchObject({
+        cleanupName: "stuck-process",
+        durationMs: 20,
+        status: "timed_out",
+        error: { kind: "timeout", timeoutMs: 20 }
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("enforces one global deadline across noncooperative handlers", async () => {
-    const calls: string[] = [];
-    const observedSignals: AbortSignal[] = [];
-    const scope = new AsyncResourceScope({
-      scopeId: "trial-global-deadline",
-      defaultTimeoutMs: 30,
-      cleanupDeadlineMs: 50
-    });
-    for (const name of ["first", "second", "third"]) {
-      scope.register(name, ({ signal }) => {
-        calls.push(name);
-        observedSignals.push(signal);
-        return new Promise<void>(() => undefined);
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const observedSignals: AbortSignal[] = [];
+      const scope = new AsyncResourceScope({
+        scopeId: "trial-global-deadline",
+        defaultTimeoutMs: 20,
+        cleanupDeadlineMs: 50,
+        monotonicNow: () => Date.now()
       });
+      for (const name of ["first", "second", "third", "fourth"]) {
+        scope.register(name, ({ signal }) => {
+          calls.push(name);
+          observedSignals.push(signal);
+          return new Promise<void>(() => undefined);
+        });
+      }
+
+      const closing = scope.close().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(19);
+      expect(calls).toEqual(["fourth"]);
+      expect(observedSignals[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toEqual(["fourth", "third"]);
+      expect(observedSignals[0]?.reason).toBe("handler-timeout");
+      await vi.advanceTimersByTimeAsync(20);
+      expect(calls).toEqual(["fourth", "third", "second"]);
+      expect(observedSignals[1]?.reason).toBe("handler-timeout");
+      await vi.advanceTimersByTimeAsync(9);
+      expect(observedSignals[2]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const failure = await closing;
+
+      expect(calls).toEqual(["fourth", "third", "second"]);
+      expect(observedSignals.every((signal) => signal.aborted)).toBe(true);
+      expect(observedSignals[2]?.reason).toBe("global-deadline");
+      expect(failure).toBeInstanceOf(ResourceCleanupError);
+      expect((failure as ResourceCleanupError).attestation).toMatchObject({
+        durationMs: 50,
+        cleanupCount: 4,
+        omittedCleanupCount: 1,
+        deadlineExceeded: true,
+        cleanups: [
+          {
+            cleanupName: "fourth",
+            durationMs: 20,
+            status: "timed_out",
+            error: { kind: "timeout", timeoutMs: 20 }
+          },
+          {
+            cleanupName: "third",
+            durationMs: 20,
+            status: "timed_out",
+            error: { kind: "timeout", timeoutMs: 20 }
+          },
+          {
+            cleanupName: "second",
+            durationMs: 10,
+            status: "deadline_exceeded",
+            error: { kind: "global_deadline", timeoutMs: 50 }
+          }
+        ]
+      });
+    } finally {
+      vi.useRealTimers();
     }
-
-    const started = Date.now();
-    const failure = await scope.close().catch((error: unknown) => error);
-
-    expect(Date.now() - started).toBeLessThan(300);
-    expect(calls).toEqual(["third", "second"]);
-    expect(observedSignals.every((signal) => signal.aborted)).toBe(true);
-    expect(failure).toBeInstanceOf(ResourceCleanupError);
-    expect((failure as ResourceCleanupError).attestation).toMatchObject({
-      cleanupCount: 3,
-      omittedCleanupCount: 1,
-      deadlineExceeded: true,
-      cleanups: [
-        {
-          cleanupName: "third",
-          status: "timed_out",
-          error: { kind: "timeout", timeoutMs: 30 }
-        },
-        {
-          cleanupName: "second",
-          status: "deadline_exceeded",
-          error: { kind: "global_deadline", timeoutMs: 50 }
-        }
-      ]
-    });
   });
 
   it("continues after failures and aggregates redacted attestations", async () => {

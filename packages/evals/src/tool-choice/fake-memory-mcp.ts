@@ -7,6 +7,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
+import { toolChoiceFixtureResult } from "./fixture-output.js";
 import { MEMORY_ANSWER_DELIVERY_MODES } from "@koed-labs/mcp-server/memory-answer-delivery-policy";
 
 const logPath = process.env.TOOL_CHOICE_LOG_PATH;
@@ -67,41 +68,27 @@ const createServer = (): McpServer => {
         (/billing dashboard|codename/.test(serializedInput)
           ? "not_found"
           : "found");
+      const returnedResult = toolChoiceFixtureResult({
+        memoryStatus,
+        markdown:
+          fakeMemoryAnswer?.markdown ??
+          (memoryStatus === "found"
+            ? "Memory contains relevant prior context for this question."
+            : "No matching memory found.")
+      });
       if (logPath) {
         await appendFile(
           logPath,
           `${JSON.stringify({
             toolName: "memory_answer",
             arguments: input,
+            returnedResult,
             observedAt: new Date().toISOString()
           })}\n`
         );
       }
 
-      const payload = {
-        markdown:
-          fakeMemoryAnswer?.markdown ??
-          (memoryStatus === "found"
-            ? "Memory contains relevant prior context for this question."
-            : "No matching memory found."),
-        localMemoryWorker: {
-          status: "completed",
-          memoryStatus
-        },
-        retrieval: {
-          evidenceCount: memoryStatus === "found" ? 1 : 0
-        }
-      };
-
-      return {
-        structuredContent: payload,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(payload)
-          }
-        ]
-      };
+      return returnedResult;
     }
   );
   return server;

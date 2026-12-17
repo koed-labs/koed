@@ -6,6 +6,7 @@ import {
   Client,
   StreamableHTTPClientTransport
 } from "@modelcontextprotocol/client";
+import { z } from "zod";
 import {
   startLocalAiRuntime,
   type LocalAiRuntimeServiceFactory,
@@ -94,6 +95,57 @@ const bridgeUrl = (request: HarborRunRequest): string | undefined => {
   return typeof servers?.koed?.url === "string" ? servers.koed.url : undefined;
 };
 
+const smokeCompletionSchema = z.object({
+  status: z.literal("completed"),
+  answer: z.object({ text: z.string(), next_offset: z.never().optional() }),
+  source_count: z.number().int().min(0).max(200),
+  memory_status: z.string().optional()
+});
+
+const evidencePageSchema = z.union([
+  z.object({ offset: z.literal(0), item: z.unknown() }),
+  z.object({
+    offset: z.number().int().nonnegative(),
+    text: z.string().min(1),
+    next_offset: z.number().int().positive().optional()
+  })
+]);
+
+const smokeToolOutput = (
+  response: Awaited<ReturnType<Client["callTool"]>>
+): unknown => {
+  const block = response.content[0];
+  if (response.isError || block?.type !== "text")
+    throw new Error("Deterministic smoke Memory Answer tool call failed");
+  return JSON.parse(block.text) as unknown;
+};
+
+const readSmokeSource = async (
+  client: Client,
+  taskId: string,
+  source: number
+): Promise<unknown> => {
+  let text = "";
+  for (;;) {
+    const response = await client.callTool({
+      name: "memory_answer_evidence",
+      arguments: { task_id: taskId, source, offset: text.length }
+    });
+    const page = evidencePageSchema.parse(smokeToolOutput(response));
+    if (page.offset !== text.length)
+      throw new Error(
+        "Deterministic smoke received an invalid evidence offset"
+      );
+    if ("item" in page) return page.item;
+    text += page.text;
+    if (page.next_offset === undefined) return JSON.parse(text) as unknown;
+    if (page.next_offset !== text.length)
+      throw new Error(
+        "Deterministic smoke received an invalid evidence cursor"
+      );
+  }
+};
+
 export const callSmokeMemoryAnswer = async (
   url: string,
   token: string,
@@ -113,23 +165,24 @@ export const callSmokeMemoryAnswer = async (
   try {
     const response = await client.callTool({
       name: "memory_answer",
-      // This check inspects evidence bodies to validate the recall boundary.
-      // Default recall supplies presentation text, not a structured envelope.
       arguments: {
         query: `smoke evidence for ${taskName}`,
-        response_detail: "with_evidence"
+        search_domain: "global"
       }
     });
-    if (response.isError)
-      throw new Error("Deterministic smoke Memory Answer failed");
-    if (
-      !response.structuredContent ||
-      typeof response.structuredContent !== "object"
-    )
-      throw new Error(
-        "Deterministic smoke Memory Answer lacked structured content"
-      );
-    return response.structuredContent as Record<string, unknown>;
+    const completion = smokeCompletionSchema.parse(smokeToolOutput(response));
+    const receipt = z
+      .object({ status: z.literal("completed"), task_id: z.uuid() })
+      .parse(response.structuredContent);
+    // Inspect every source because this check validates the trial's recall boundary.
+    const evidence: unknown[] = [];
+    for (let source = 1; source <= completion.source_count; source++)
+      evidence.push(await readSmokeSource(client, receipt.task_id, source));
+    return {
+      markdown: completion.answer.text,
+      relevant_memory_found: completion.memory_status === "found",
+      evidence
+    };
   } finally {
     await client.close();
   }
@@ -428,9 +481,11 @@ export const createDeterministicSmokeProductRuntimeDependencies =
         const executor: LocalAiRuntimeToolExecutor = {
           capabilities: () =>
             Promise.resolve({ curatedMemoryIntakeAvailable: false }),
-          execute: async (name, input) => {
-            if (name !== "memory_answer")
-              throw new Error(`Unsupported deterministic smoke tool: ${name}`);
+          execute: (name) =>
+            Promise.reject(
+              new Error(`Unsupported deterministic smoke tool: ${name}`)
+            ),
+          executeMemoryAnswerTask: async (input, _caller, taskId, signal) => {
             const query = typeof input.query === "string" ? input.query : "";
             const apiUrl = options.environment?.MEMORY_API_URL;
             const apiToken = options.environment?.MEMORY_API_TOKEN;
@@ -448,20 +503,39 @@ export const createDeterministicSmokeProductRuntimeDependencies =
                 search_domain: "global",
                 limit: 10,
                 strict_limit: true
-              })
+              }),
+              signal
             });
             if (!response.ok)
               throw new Error(
                 `Deterministic smoke Recall failed (${response.status})`
               );
-            const result = (await response.json()) as { hits?: unknown[] };
+            const { hits = [] } = (await response.json()) as {
+              hits?: unknown[];
+            };
+            const found = hits.length > 0;
+            const markdown = found
+              ? "Relevant smoke evidence was found."
+              : "No matching smoke evidence was found.";
+            const result = {
+              markdown,
+              evidence: hits,
+              retrieval: { evidenceCount: hits.length },
+              localMemoryWorker: { memoryStatus: found ? "found" : "not_found" }
+            };
             return {
-              markdown: result.hits?.length
-                ? "Relevant smoke evidence was found."
-                : "No matching smoke evidence was found.",
-              answer_status: result.hits?.length ? "found" : "not_found",
-              relevant_memory_found: Boolean(result.hits?.length),
-              evidence: result.hits ?? []
+              finalQuestion: {
+                idempotency_key: `memory-answer-task:${taskId}`,
+                query,
+                origin: "mcp_memory_answer",
+                retrieval_scope: "personal",
+                search_domain: "global",
+                status: "answered",
+                answer_markdown: markdown,
+                evidence: hits,
+                response: result
+              },
+              result
             };
           }
         };

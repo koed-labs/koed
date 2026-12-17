@@ -13,6 +13,14 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
+    "./claude-agent-sdk-environment": {
+      "types": "./dist/claude-agent-sdk-environment.d.ts",
+      "import": "./dist/claude-agent-sdk-environment.js"
+    },
+    "./process-execution": {
+      "types": "./dist/process-execution.d.ts",
+      "import": "./dist/process-execution.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -40,6 +48,10 @@
     "./memory-answer-delivery": {
       "types": "./integrations/pi/memory-answer-delivery.d.mts",
       "import": "./integrations/pi/memory-answer-delivery.mjs"
+    },
+    "./memory-answer-presentation": {
+      "types": "./integrations/pi/memory-answer-presentation.d.mts",
+      "import": "./integrations/pi/memory-answer-presentation.mjs"
     },
     "./memory-answer-delivery-policy": {
       "types": "./integrations/pi/memory-answer-delivery-policy.d.mts",

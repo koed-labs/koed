@@ -13,7 +13,6 @@ import {
   assertClaudeCodeVersionCompatibility,
   checkClaudeCodeAvailability,
   claudeAgentSdkEffort,
-  claudeAgentSdkEnvironment,
   claudeAgentSdkExecutableOptions,
   claudeSupportedReasoningEfforts,
   claudeExecutableInstallationIdentity,
@@ -23,6 +22,8 @@ import {
   resolveClaudeSdkExecutablePath,
   resolveClaudeCodeExecutable
 } from "../src/ai-client-runner.js";
+import { runClaudeAgentSdkTask } from "../src/ai-client-runner.js";
+import { withProcessExecutionBackend } from "../src/process-execution.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -40,6 +41,33 @@ afterEach(() => {
 });
 
 describe("Claude AI Client runner boundary", () => {
+  it("rejects an unsupported controlled SDK task before launching a worker", async () => {
+    await expect(
+      withProcessExecutionBackend(
+        {
+          spawn: () => {
+            throw new Error("unexpected launch");
+          }
+        },
+        () =>
+          runClaudeAgentSdkTask(
+            "evidence",
+            {
+              provider: "claude",
+              model: "haiku",
+              reasoningEffort: "low",
+              cwd: "/not-a-host-workspace",
+              executablePath: "/not-a-host-executable",
+              env: {},
+              clientName: "test",
+              systemPrompt: "test"
+            },
+            1000
+          )
+      )
+    ).rejects.toThrow("Controlled Claude Agent SDK execution is not supported");
+  });
+
   it("normalizes Claude model usage into the shared token usage shape", () => {
     const tokenUsage = claudeAgentSdkTokenUsage({
       type: "result",
@@ -589,28 +617,6 @@ exit 1
     // A system installation is allowed even with an empty PATH. The Project
     // executable must never become an implicit fallback.
     expect(resolved).not.toBe(fs.realpathSync(path.join(root, "claude")));
-  });
-
-  it("passes only the bounded environment and removes provider credentials", () => {
-    expect(
-      claudeAgentSdkEnvironment(
-        {
-          HOME: "/home/alice",
-          PATH: "/usr/bin",
-          CLAUDE_CONFIG_DIR: "/home/alice/.claude-work",
-          ANTHROPIC_API_KEY: "must-not-pass",
-          DATABASE_URL: "must-not-pass",
-          MEMORY_API_TOKEN: "must-not-pass"
-        },
-        "test"
-      )
-    ).toEqual({
-      HOME: "/home/alice",
-      PATH: "/usr/bin",
-      CLAUDE_CONFIG_DIR: "/home/alice/.claude-work",
-      CLAUDE_AGENT_SDK_CLIENT_APP: "koed/test",
-      CLAUDE_SECURESTORAGE_CONFIG_DIR: "/home/alice/.claude-work"
-    });
   });
 
   it("pins an SDK package that contains no bundled Claude executable", () => {

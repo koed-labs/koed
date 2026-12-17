@@ -35,16 +35,7 @@ For fresh and fallback Recall within a Conversation, PostgreSQL starts with
 that session's event and message embeddings. Curated Memory candidates still
 pass their source selection checks.
 
-An Evidence Bundle counts a complete summary once and charges its actual
-delivered tokens once. Complete summaries must not be silently shortened to an
-ordinary search preview. If one cannot fit the existing evidence budget, the
-Memory Answer worker reports the oversized evidence condition and retains a
-supported follow-up path without increasing the budget.
-
-Follow-up searches and explicit source expansions give their requested sources
-priority over earlier working-set summaries. Omitted-source navigation lets
-the helper narrow another authorized expansion. Unseen text remains ineligible
-for selection.
-Previously observed summaries retain their stable references for explicit final
-selection. See [evidence admission](durable-memory-answer.md#complete-evidence-admission)
-for serialization accounting, omission reporting and unchanged access limits.
+The worker can cite a complete summary after seeing its full body inline or
+reading all its pages. A summary and its underlying sources retain their own
+identities. Earlier complete observations keep their reference indexes while
+the worker searches or expands other sources. See [evidence admission](durable-memory-answer.md#complete-evidence-admission).

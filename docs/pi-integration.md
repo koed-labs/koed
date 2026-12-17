@@ -27,10 +27,16 @@ full Pi provider/model identity, such as `anthropic/claude-opus-4-6` or
 `openai/gpt-5.4`. The Desktop Memory Model picker shows the provider next to
 each Pi model, for example `gpt-5.4 [openai]`.
 
-Pi setup first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
-macOS it also searches `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
-`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` without loading
-interactive shell startup files. A status check that cannot find Pi does not
+The Koed CLI and Desktop first use `KOED_PI_EXECUTABLE`, then search absolute directories on the inherited `PATH`. On
+macOS it appends `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` to the `PATH` used
+for Pi discovery and subprocesses. This lets Pi launchers find dependencies
+such as Homebrew Node.js when Koed starts from Finder, without loading shell
+startup files. A fallback directory containing `:` can be searched directly for
+Pi but cannot be added to `PATH`. CLI setup, checks, and removal preserve
+explicit relative dependency paths; macOS workers use only absolute directories.
+
+A status check that cannot find Pi does not
 revoke its Capture connection: it has not verified the active Pi profile.
 Koed stores the stable absolute launcher or verified npm package entry in the
 AI Client registry and resolves
@@ -57,7 +63,10 @@ Koed-owned package and register `pi.default`. Setup reports partial success and
 does not affect Koed's local runtime health. Preferences can set up, check,
 repair, refresh, or remove Pi later.
 
-Contributor checkout alternative:
+Contributor checkout alternative: `pnpm pi:configure`, `pnpm pi:check`, and
+`pnpm pi:remove` use the shell's inherited `PATH` without Koed's macOS
+fallbacks. Make sure Pi and its dependencies are available in that shell, or
+use the Koed CLI instead.
 
 ```bash
 pnpm pi:configure
@@ -283,7 +292,10 @@ Structured-result bridge validates schema-constrained final tool arguments and t
 ```bash
 pi --version
 pi --list-models
+# Contributor script: uses the shell's PATH
 pnpm pi:check
+# Koed CLI: includes macOS fallback directories
+node packages/koed-server/dist/cli.js check pi --json
 node packages/koed-server/dist/cli.js doctor --json
 ```
 
@@ -298,6 +310,8 @@ Relevant environment:
 Common failures:
 
 - **Pi missing/incompatible**: install Pi `0.84.2+` and rerun setup.
+- **Pi version check failed**: Koed could not run `pi --version` successfully.
+  Check the launcher and its dependencies, such as Node.js, then retry.
 - **No models**: authenticate model through Pi, then use Desktop Refresh capabilities or refresh capability snapshot.
 - **Recall tool absent**: ensure package configured and extensions not disabled.
 - **Ephemeral session**: remove `--no-session` for automatic capture.

@@ -3,6 +3,7 @@ import { resolveExperienceReplayConfig } from "./config.js";
 import {
   createBenchmarkRunPlan,
   createOracleCorpusQualificationRunPlan,
+  createOracleSeededCampaignRunPlan,
   createOracleSeededProductProofRunPlan,
   createOracleSeededRepeatedStudyRunPlan,
   createProductPathProofRunPlan,
@@ -100,6 +101,92 @@ const config = (profile: "smoke" | "quick" | "full" = "quick") =>
   });
 
 describe("Experience Replay immutable run plans", () => {
+  it("explicitly admits independently configured full-profile evaluation models", () => {
+    const digest = `sha256:${"d".repeat(64)}`;
+    for (const coding of [
+      {
+        id: "gpt-6-luna",
+        reasoning_effort: "max" as const,
+        harness: "codex" as const
+      },
+      {
+        id: "claude-haiku-5-5",
+        reasoning_effort: "medium" as const,
+        harness: "claude" as const
+      }
+    ]) {
+      const modern = {
+        ...config("full"),
+        model_policy: "configured-v1" as const,
+        coding_agent: coding,
+        memory_answer: {
+          ...config("full").memory_answer,
+          model: { id: "gpt-6-luna", reasoning_effort: "low" as const }
+        }
+      };
+      const repeated = createOracleSeededRepeatedStudyRunPlan(
+        modern,
+        digest,
+        "b".repeat(64),
+        2
+      );
+      const campaign = createOracleSeededCampaignRunPlan(
+        modern,
+        [digest],
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64)
+      );
+      expect(repeated.modelPolicy).toBe("configured-v1");
+      expect(campaign.modelPolicy).toBe("configured-v1");
+      expect(() => verifyExperienceReplayRunPlan(repeated)).not.toThrow();
+      expect(() => verifyExperienceReplayRunPlan(campaign)).not.toThrow();
+      if (coding.harness === "codex") {
+        expect(
+          createOracleCorpusQualificationRunPlan(
+            modern,
+            [digest],
+            "b".repeat(64),
+            2
+          ).modelPolicy
+        ).toBe("configured-v1");
+      } else {
+        expect(() =>
+          createOracleCorpusQualificationRunPlan(
+            modern,
+            [digest],
+            "b".repeat(64),
+            2
+          )
+        ).toThrow("requires Codex source generation");
+      }
+      const { model_policy: _policy, ...legacy } = modern;
+      void _policy;
+      expect(() =>
+        createOracleSeededRepeatedStudyRunPlan(
+          legacy,
+          digest,
+          "b".repeat(64),
+          2
+        )
+      ).toThrow("Luna");
+    }
+    const legacy = createOracleSeededRepeatedStudyRunPlan(
+      config("full"),
+      digest,
+      "b".repeat(64),
+      2
+    );
+    expect(legacy).not.toHaveProperty("modelPolicy");
+    expect(
+      createOracleSeededRepeatedStudyRunPlan(
+        { ...config("full"), model_policy: "configured-v1" },
+        digest,
+        "b".repeat(64),
+        2
+      ).planHash
+    ).not.toBe(legacy.planHash);
+  });
   it("preserves the normal profile task and attempt contract", () => {
     const resolved = config();
     const tasks = Array.from(

@@ -1,6 +1,12 @@
 import { conditionUsesKoed, type ReplayCondition } from "./core/index.js";
 
 export const BENCHMARK_MCP_TOKEN_ENV = "KOED_BENCHMARK_MCP_TOKEN";
+const memoryTools = [
+  "memory_answer",
+  "memory_answer_result",
+  "memory_answer_cancel",
+  "memory_answer_evidence"
+];
 export const PRODUCT_PATH_MEMORY_INSTRUCTION =
   'This is a product-path validation run. Before making changes, call the available memory_answer tool exactly once with a concise project-scoped query asking for prior experience relevant to the task. Explicitly set search_domain to "project" and response_detail to "answer_only". Use the answer if useful, then complete the task normally. Do not call memory_answer again.';
 
@@ -20,18 +26,26 @@ export const createTrialCodexConfiguration = ({
   reasoningEffort,
   bridgeUrl,
   bridgeToken,
+  mcpToolTimeoutSeconds,
   requireMemoryAnswer = false,
   developerInstructions
 }: {
   condition: ReplayCondition;
   model: string;
-  reasoningEffort: "low" | "medium" | "high" | "xhigh";
+  reasoningEffort: "low" | "medium" | "high" | "xhigh" | "max";
   bridgeUrl?: string;
   bridgeToken?: string;
+  mcpToolTimeoutSeconds?: number;
   requireMemoryAnswer?: boolean;
   developerInstructions?: string;
 }): TrialCodexConfiguration => {
   const koedEnabled = conditionUsesKoed(condition);
+  if (
+    koedEnabled &&
+    mcpToolTimeoutSeconds !== undefined &&
+    (!Number.isSafeInteger(mcpToolTimeoutSeconds) || mcpToolTimeoutSeconds <= 0)
+  )
+    throw new Error("MCP tool timeout must be positive integer seconds");
   if (koedEnabled !== Boolean(bridgeUrl && bridgeToken)) {
     throw new Error(
       koedEnabled
@@ -82,7 +96,7 @@ export const createTrialCodexConfiguration = ({
   const lines = [
     `model = ${tomlString(model)}`,
     `model_reasoning_effort = ${tomlString(reasoningEffort)}`,
-    'model_reasoning_summary = "concise"',
+    'model_reasoning_summary = "none"',
     'approval_policy = "never"',
     "suppress_unstable_features_warning = true",
     ...(resolvedDeveloperInstructions
@@ -98,6 +112,8 @@ export const createTrialCodexConfiguration = ({
     'web_search = "disabled"',
     "",
     "[features]",
+    "apps = false",
+    "plugins = false",
     "mcp_2026_07_28 = true",
     "",
     "[agents]",
@@ -112,7 +128,10 @@ export const createTrialCodexConfiguration = ({
       "[mcp_servers.koed]",
       `url = ${tomlString(bridgeUrl!)}`,
       `bearer_token_env_var = ${tomlString(BENCHMARK_MCP_TOKEN_ENV)}`,
-      'enabled_tools = ["memory_answer"]',
+      ...(mcpToolTimeoutSeconds !== undefined
+        ? [`tool_timeout_sec = ${mcpToolTimeoutSeconds}`]
+        : []),
+      `enabled_tools = ${JSON.stringify(memoryTools)}`,
       "required = true",
       'default_tools_approval_mode = "approve"'
     );
@@ -120,7 +139,7 @@ export const createTrialCodexConfiguration = ({
   const inline: Record<string, unknown> = {
     model,
     model_reasoning_effort: reasoningEffort,
-    model_reasoning_summary: "concise",
+    model_reasoning_summary: "none",
     approval_policy: "never",
     suppress_unstable_features_warning: true,
     ...(resolvedDeveloperInstructions
@@ -132,7 +151,7 @@ export const createTrialCodexConfiguration = ({
     include_environment_context: false,
     project_doc_max_bytes: 4096,
     web_search: "disabled",
-    features: { mcp_2026_07_28: true },
+    features: { apps: false, plugins: false, mcp_2026_07_28: true },
     agents: { enabled: false },
     skills: { include_instructions: false },
     ...(koedEnabled
@@ -141,7 +160,10 @@ export const createTrialCodexConfiguration = ({
             koed: {
               url: bridgeUrl!,
               bearer_token_env_var: BENCHMARK_MCP_TOKEN_ENV,
-              enabled_tools: ["memory_answer"],
+              ...(mcpToolTimeoutSeconds !== undefined
+                ? { tool_timeout_sec: mcpToolTimeoutSeconds }
+                : {}),
+              enabled_tools: [...memoryTools],
               required: true,
               default_tools_approval_mode: "approve"
             }

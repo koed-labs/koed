@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import type {
   ExperienceReplayCodexAuthMode,
   ExperienceReplayRunPlan,
@@ -7,23 +6,21 @@ import type {
 } from "./core/index.js";
 import { createExperienceReplayCoordinatorDependencies } from "./coordinator-dependencies.js";
 import {
-  EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
+  experienceReplayCorpusManifest,
   ProductPathPrerequisiteError
 } from "./preflight.js";
 import {
   createDeterministicSmokeHarborExecutor,
   createDeterministicSmokeProductRuntimeDependencies
 } from "./deterministic-smoke-runtime.js";
-import { createRecordedCliExperienceReplayDependencies } from "./recorded-runtime.js";
+import {
+  createRecordedCliExperienceReplayDependencies,
+  type ExperienceReplayProcessExecution
+} from "./recorded-runtime.js";
 import {
   runTrajectoryJudge,
   TRAJECTORY_JUDGE_SCHEMA_VERSION
 } from "./trajectory-judge.js";
-
-const corpusManifest = path.join(
-  EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
-  "fixtures/tb3-v3.0.0.json"
-);
 
 export const requiresForcedMemoryAnswerProof = (
   kind: ExperienceReplayRunPlan["kind"]
@@ -65,16 +62,24 @@ export const createCliExperienceReplayDependencies = (
   runId: string = randomUUID(),
   frozenTaskImages: Readonly<Record<string, string>> = Object.freeze({}),
   codexAuthMode: ExperienceReplayCodexAuthMode = "api_key",
-  productPathProof = false
+  productPathProof = false,
+  executionKind?: ExperienceReplayRunPlan["kind"],
+  processExecution?: ExperienceReplayProcessExecution
 ) => {
+  const corpusManifest = experienceReplayCorpusManifest(config);
   if (config.profile !== "smoke") {
     return createRecordedCliExperienceReplayDependencies(config, environment, {
       runId,
       corpusManifest,
-      postgres: postgres(environment),
+      ...(executionKind === "cold_baseline" ||
+      executionKind === "oracle_corpus_qualification"
+        ? {}
+        : { postgres: postgres(environment) }),
+      executionKind,
       frozenTaskImages,
       codexAuthMode,
-      productPathProof
+      productPathProof,
+      ...processExecution
     });
   }
   return createExperienceReplayCoordinatorDependencies({
@@ -155,6 +160,7 @@ export const createCliExperienceReplayDependencies = (
     },
     judgeTrajectory: (input) =>
       runTrajectoryJudge(input, {
+        deterministicFixture: true,
         config: {
           appServerBinary: "deterministic-smoke",
           model: "deterministic-smoke",

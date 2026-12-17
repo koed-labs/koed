@@ -12,7 +12,10 @@ import {
   type ActorContext,
   type MemorySourceRepository
 } from "@koed-labs/db";
-import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
+import {
+  repositoryScopeId,
+  resolveSupportedEmbeddingModelConfig
+} from "@koed-labs/shared";
 import { createEmbeddingWorkflow } from "@koed-labs/worker/embedding-workflow";
 import type { MemorySearchResult, RetrievalMetadata } from "@koed-labs/core";
 import type { AtifSanitizationResult } from "./atif/index.js";
@@ -28,9 +31,14 @@ import { immutableHash } from "./core/hash.js";
 import type { MemoryReplayCondition } from "./core/schedule.js";
 import {
   importNormalizedAttempt,
+  normalizedImportRepositoryIdentity,
   type NormalizedProjectionAttestation
 } from "./ingestion.js";
 import { assertLoopbackUrl } from "./isolation.js";
+import {
+  bindReplayCallerToProject,
+  createReplayProjectMembership
+} from "./replay-project-membership.js";
 import {
   createProductionNormalizedImportClient,
   awaitExperienceReplayProductState,
@@ -59,6 +67,17 @@ export interface ScheduledLcmJobAttestation {
   promptVersion: string;
   inputTokens: number;
   outputTokens: number;
+  /** Native cumulative counters per actual prompt; missing cache categories stay null. */
+  nativePromptUsage?: {
+    scope: "cumulative-total" | "last-only";
+    inputTokens: number;
+    cachedInputTokens: number | null;
+    cacheWriteInputTokens: number | null;
+    outputTokens: number;
+    reasoningOutputTokens: number | null;
+  }[];
+  nativePromptAttemptCount?: number;
+  nativePromptUsageComplete?: boolean;
 }
 
 export interface LocalProductAdapterOptions {
@@ -71,6 +90,19 @@ export interface LocalProductAdapterOptions {
     password: string;
   };
   recordedEmbedding?: RecordedEmbeddingServiceOptions;
+  /** Private PG archive transport; credentials stay in the caller's executor. */
+  databaseArchive?: {
+    exportDatabase(input: {
+      databaseName: string;
+      path: string;
+      signal?: AbortSignal;
+    }): Promise<void>;
+    importDatabase(input: {
+      databaseName: string;
+      path: string;
+      signal?: AbortSignal;
+    }): Promise<void>;
+  };
   readinessTimeoutMs?: number;
   readinessIntervalMs?: number;
   preparationRequestTimeoutMs?: number;
@@ -80,6 +112,7 @@ export interface LocalProductAdapterOptions {
     repository: MemorySourceRepository;
     actor: ActorContext;
     scheduledEventIds: readonly string[];
+    signal?: AbortSignal;
   }) => Promise<ScheduledLcmJobAttestation>;
 }
 
@@ -148,6 +181,7 @@ export interface LocalProductProjectAttestation {
   projectId: string;
   project: {
     id: string;
+    canonicalProjectId?: string;
     cwd: string;
     anchorSessionId: string;
     ownerUserId: string;
@@ -168,6 +202,7 @@ export interface LocalProductTemplateAttestation {
   projectId: string;
   project: {
     id: string;
+    canonicalProjectId?: string;
     cwd: string;
     anchorSessionId: string;
     ownerUserId: string;
@@ -207,6 +242,7 @@ export interface LocalProductReplayProvision {
   taskDigest: string;
   projectId: string;
   project: LocalProductTemplateAttestation["project"];
+  callerConversation?: { sessionId: string };
   telemetry?(): {
     embeddings: { calls: number; tokens: number | null; durationMs: number };
   };
@@ -573,6 +609,9 @@ const apiBackedReadinessRepository = (
         search_domain: input.searchDomain ?? "global",
         ...(input.sessionId ? { session_id: input.sessionId } : {}),
         ...(input.projectId ? { project_id: input.projectId } : {}),
+        ...(input.personalSelection
+          ? { personal_selection: input.personalSelection }
+          : {}),
         limit: input.limit ?? 10,
         strict_limit: input.strictLimit ?? true
       }
@@ -778,6 +817,22 @@ export class LocalExperienceReplayProductAdapter {
       recallQuery: string;
     }>;
   }): Promise<LocalProductTemplateHandle> {
+    const preparationSignal = AbortSignal.any([
+      this.templates.failureSignal,
+      ...(input.signal ? [input.signal] : [])
+    ]);
+    preparationSignal.throwIfAborted();
+    if (
+      input.sources.some(
+        (source) =>
+          source.sanitizedSource &&
+          source.sanitizedSource.trajectory.agent.name !== "codex"
+      )
+    ) {
+      throw new Error(
+        "Claude source ingestion is not supported by the production normalized-import adapter; use a verified Codex source corpus"
+      );
+    }
     const runtime = await this.embeddingRuntime();
     const stageName = this.nextName("stage");
     const templateName = input.cachedContentIdentity
@@ -849,14 +904,13 @@ export class LocalExperienceReplayProductAdapter {
         projectId: string;
         projectCwd: string;
         anchorSessionId: string;
+        canonicalProjectId: string;
         authenticatedSessionRead: LocalProductIdentityAttestation["authenticatedSessionRead"];
         normalizedImport: LocalProductTemplateAttestation["normalizedImport"];
       }> = [];
       for (const source of input.sources) {
+        preparationSignal.throwIfAborted();
         const taskDigest = source.taskDigest ?? input.taskDigest;
-        const projectId = `eval://experience-replay/${this.runPart}/${safeRunPart(
-          taskDigest
-        )}/${input.condition}`;
         const projectCwd = path.join(
           os.tmpdir(),
           "koed-eval",
@@ -864,6 +918,11 @@ export class LocalExperienceReplayProductAdapter {
           safeRunPart(taskDigest),
           input.condition
         );
+        const repositoryIdentity = normalizedImportRepositoryIdentity(
+          `experience-replay:${this.runPart}`,
+          projectCwd
+        );
+        const projectId = repositoryScopeId(repositoryIdentity);
         let normalizedImport: LocalProductTemplateAttestation["normalizedImport"] =
           null;
         let anchorSessionId: string;
@@ -872,8 +931,10 @@ export class LocalExperienceReplayProductAdapter {
             client: importClient,
             projectId,
             projectCwd,
+            repositoryIdentity,
             taskDigest: source.taskDigest!,
             sourceAttemptId: source.sourceAttemptId!,
+            sourceAgent: source.sanitizedSource!.trajectory.agent,
             items: source.sanitizedSource!.normalizedItems,
             sanitizationManifest: source.sanitizedSource!.manifest
           });
@@ -896,20 +957,14 @@ export class LocalExperienceReplayProductAdapter {
         }
         const authenticatedSessionResponse = (await api.request({
           method: "GET",
-          path: `/v1/sessions/${anchorSessionId}?project_id=${encodeURIComponent(
-            projectId
-          )}`,
+          path: `/v1/sessions/${anchorSessionId}`,
           headers: { authorization }
         })) as { session?: Record<string, unknown> };
         const authenticatedSession = authenticatedSessionResponse.session;
-        const authenticatedProject = authenticatedSession?.project as
-          | Record<string, unknown>
-          | undefined;
         if (
           authenticatedSession?.id !== anchorSessionId ||
           authenticatedSession.ownerUserId !== user.id ||
-          authenticatedSession.visibility !== "personal" ||
-          authenticatedProject?.id !== projectId
+          authenticatedSession.visibility !== "personal"
         ) {
           throw new Error("Authenticated Project identity proof did not match");
         }
@@ -924,18 +979,30 @@ export class LocalExperienceReplayProductAdapter {
             client: importClient,
             projectId,
             projectCwd,
+            repositoryIdentity,
             taskDigest: source.taskDigest!,
             sourceAttemptId: source.sourceAttemptId!,
+            sourceAgent: source.sanitizedSource.trajectory.agent,
             items: source.sanitizedSource.normalizedItems,
             sanitizationManifest: source.sanitizedSource.manifest
           });
         }
+        const canonicalProjectId = await createReplayProjectMembership(
+          repository,
+          actor,
+          taskDigest,
+          [
+            anchorSessionId,
+            ...(normalizedImport ? [normalizedImport.sessionId] : [])
+          ]
+        );
         preparedProjects.push({
           source,
           taskDigest,
           projectId,
           projectCwd,
           anchorSessionId,
+          canonicalProjectId,
           authenticatedSessionRead,
           normalizedImport
         });
@@ -961,8 +1028,10 @@ export class LocalExperienceReplayProductAdapter {
         campaignScheduledLcmJobs = await this.options.runScheduledLcmJobs({
           repository,
           actor,
-          scheduledEventIds: campaignScheduledLcmEventIds
+          scheduledEventIds: campaignScheduledLcmEventIds,
+          signal: preparationSignal
         });
+        preparationSignal.throwIfAborted();
         if (
           campaignScheduledLcmJobs.nodeIds.length === 0 ||
           campaignScheduledLcmJobs.model !==
@@ -986,6 +1055,7 @@ export class LocalExperienceReplayProductAdapter {
         scheduledLcmJobs: ScheduledLcmJobAttestation | null;
       }> = [];
       for (const prepared of preparedProjects) {
+        preparationSignal.throwIfAborted();
         const scheduledLcmEventIds =
           prepared.normalizedImport?.projection.scheduledLcmEventIds ?? [];
         let scheduledLcmJobs: ScheduledLcmJobAttestation | null = null;
@@ -1001,8 +1071,10 @@ export class LocalExperienceReplayProductAdapter {
           scheduledLcmJobs = await this.options.runScheduledLcmJobs({
             repository,
             actor,
-            scheduledEventIds: scheduledLcmEventIds
+            scheduledEventIds: scheduledLcmEventIds,
+            signal: preparationSignal
           });
+          preparationSignal.throwIfAborted();
           if (
             scheduledLcmJobs.nodeIds.length === 0 ||
             scheduledLcmJobs.model !== this.options.lcmSummaryConfig.model ||
@@ -1030,6 +1102,21 @@ export class LocalExperienceReplayProductAdapter {
             condition: input.condition,
             actor,
             projectId: prepared.projectId,
+            personalSelection: {
+              version: 1,
+              ownerUserId: actor.userId,
+              target: {
+                kind: "projects",
+                callerSessionId: prepared.anchorSessionId,
+                projects: [
+                  {
+                    ownerUserId: actor.userId,
+                    projectId: prepared.canonicalProjectId
+                  }
+                ]
+              },
+              callerRepositoryContext: null
+            },
             ...(normalizedImport
               ? {
                   sessionId: normalizedImport.sessionId,
@@ -1085,6 +1172,7 @@ export class LocalExperienceReplayProductAdapter {
             projectId: prepared.projectId,
             project: {
               id: prepared.projectId,
+              canonicalProjectId: prepared.canonicalProjectId,
               cwd: prepared.projectCwd,
               anchorSessionId: prepared.anchorSessionId,
               ownerUserId: user.id,
@@ -1139,6 +1227,7 @@ export class LocalExperienceReplayProductAdapter {
         taskDigest: input.taskDigest,
         sourceTaskDigest: input.sourceTaskDigest,
         projectId,
+        canonicalProjectId: primary.canonicalProjectId,
         rows,
         conversationItemIds: normalizedImport?.conversationItemIds ?? [],
         projection: normalizedImport?.projection ?? null,
@@ -1199,6 +1288,7 @@ export class LocalExperienceReplayProductAdapter {
         projectId,
         project: {
           id: projectId,
+          canonicalProjectId: primary.canonicalProjectId,
           cwd: projectCwd,
           anchorSessionId: primary.anchorSessionId,
           ownerUserId: user.id,
@@ -1329,6 +1419,124 @@ export class LocalExperienceReplayProductAdapter {
     return this.templates.withContentIdentityLock(contentIdentity, operation);
   }
 
+  assertCampaignTemplateLockHealthy(): void {
+    this.templates.assertHealthy();
+  }
+
+  async exportCachedCampaignTemplate(
+    template: LocalProductTemplateHandle,
+    contentIdentity: string,
+    archivePath: string,
+    signal?: AbortSignal
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    if (!this.options.databaseArchive)
+      throw new Error("Portable template archive transport is not configured");
+    await this.adoptTemplate(template, contentIdentity);
+    const cloneName = this.nextName("stage");
+    await this.templates.cloneCachedTemplate({
+      templateName: template.templateId,
+      cloneName,
+      contentIdentity
+    });
+    const failures: unknown[] = [];
+    try {
+      await this.options.databaseArchive.exportDatabase({
+        databaseName: cloneName,
+        path: archivePath,
+        signal
+      });
+      signal?.throwIfAborted();
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      await this.templates.drop(cloneName);
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length > 1)
+      throw new AggregateError(
+        failures,
+        "Template archive export and cleanup failed",
+        { cause: failures[0] }
+      );
+    if (failures.length) throw failures[0];
+  }
+
+  async restoreCachedCampaignTemplate(
+    template: LocalProductTemplateHandle,
+    contentIdentity: string,
+    archivePath: string,
+    signal?: AbortSignal
+  ): Promise<LocalProductTemplateHandle> {
+    signal?.throwIfAborted();
+    if (await this.templates.databaseExists(template.templateId)) {
+      return this.adoptTemplate(template, contentIdentity);
+    }
+    if (!this.options.databaseArchive)
+      throw new Error("Portable template archive transport is not configured");
+    const stageName = this.nextName("stage");
+    await this.templates.createRunDatabase(stageName);
+    const url = databaseUrl(
+      this.options.postgres.adminUrl,
+      this.options.postgres.user,
+      this.options.postgres.password,
+      stageName
+    );
+    let pool: pg.Pool | undefined;
+    const failures: unknown[] = [];
+    let adopted = template;
+    try {
+      await this.options.databaseArchive.importDatabase({
+        databaseName: stageName,
+        path: archivePath,
+        signal
+      });
+      signal?.throwIfAborted();
+      pool = createDbPool({ connectionString: url });
+      await this.attestCloneState(pool, template);
+      const readiness = await inspectDatabaseReadiness(pool);
+      if (
+        !readiness.reachable ||
+        !readiness.migrationsCurrent ||
+        !readiness.postgresCompatible ||
+        !readiness.pgvectorInstalled
+      )
+        throw new Error("Restored template database migrations are not ready");
+      await pool.end();
+      pool = undefined;
+      signal?.throwIfAborted();
+      await this.templates.createCachedTemplate({
+        templateName: template.templateId,
+        sourceDatabaseName: stageName,
+        contentIdentity
+      });
+      adopted = await this.adoptTemplate(template, contentIdentity);
+      signal?.throwIfAborted();
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      await pool?.end();
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      await this.templates.drop(stageName);
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length > 1)
+      throw new AggregateError(
+        failures,
+        "Template archive restore cleanup failed",
+        { cause: failures[0] }
+      );
+    if (failures.length) throw failures[0];
+    return adopted;
+  }
+
   async evictCachedCampaignTemplate(
     template: LocalProductTemplateHandle,
     contentIdentity: string
@@ -1373,7 +1581,7 @@ export class LocalExperienceReplayProductAdapter {
          EXISTS (
            SELECT 1 FROM sessions
            WHERE id = $5 AND owner_user_id = $1
-             AND visibility = 'personal' AND cwd = $6
+             AND visibility = 'personal' AND cwd IS NOT DISTINCT FROM $6
              AND automatic_project_id = $7
          ) AS anchor_exists`,
       [
@@ -1382,7 +1590,7 @@ export class LocalExperienceReplayProductAdapter {
         expected.identity.user.email,
         expected.identity.apiToken.tokenPrefix,
         expected.project.anchorSessionId,
-        expected.project.cwd,
+        expected.campaignProjects ? null : expected.project.cwd,
         expected.project.id
       ]
     );
@@ -1398,13 +1606,13 @@ export class LocalExperienceReplayProductAdapter {
         `SELECT EXISTS (
            SELECT 1 FROM sessions
            WHERE id = $2 AND owner_user_id = $1
-             AND visibility = 'personal' AND cwd = $3
+             AND visibility = 'personal' AND cwd IS NOT DISTINCT FROM $3
              AND automatic_project_id = $4
          ) AS anchor_exists`,
         [
           expected.identity.user.id,
           campaignProject.project.anchorSessionId,
-          campaignProject.project.cwd,
+          null,
           campaignProject.project.id
         ]
       );
@@ -1449,6 +1657,11 @@ export class LocalExperienceReplayProductAdapter {
       selectedCampaignProject?.project ?? template.attestation.project;
     const selectedTaskDigest =
       selectedCampaignProject?.taskDigest ?? template.attestation.taskDigest;
+    if (!selectedProject.canonicalProjectId) {
+      throw new Error(
+        "Replay template requires canonical Project membership; prepare a fresh template"
+      );
+    }
     const runtime = await this.embeddingRuntime();
     const cloneId = this.nextName("clone");
     if (registration.cachedContentIdentity) {
@@ -1473,7 +1686,8 @@ export class LocalExperienceReplayProductAdapter {
     const pepper = randomBytes(32).toString("base64url");
     const actor = { userId: template.attestation.identity.user.id };
     const clonePool = createDbPool({ connectionString: url });
-    let api: ProductApiHandle;
+    let api: ProductApiHandle | undefined;
+    let callerConversation: { sessionId: string };
     try {
       await this.attestCloneState(clonePool, template);
       const repository = createMemorySourceRepository(clonePool);
@@ -1485,16 +1699,48 @@ export class LocalExperienceReplayProductAdapter {
         scopes: [],
         audit: { actorUserId: actor.userId, actorType: "user" }
       });
-      await clonePool.end();
       api = await startProductApiProcess({
         environment: this.apiEnvironment(
           url,
           runtime,
           pepper,
-          randomBytes(32).toString("base64")
+          this.options.productApiEnvironment?.API_DATA_ENCRYPTION_KEY ??
+            randomBytes(32).toString("base64")
         )
       });
+      const importClient = createProductionNormalizedImportClient({
+        api,
+        repository,
+        actor,
+        authorization: `Bearer ${token}`
+      });
+      const caller = await importClient.createSession({
+        projectId: selectedProject.id,
+        externalSessionId: `replay-caller-${cloneId}`,
+        sourceRuntime: "codex-cli",
+        captureMethod: "api",
+        cwd: selectedProject.cwd,
+        idempotencyKey: `experience-replay-caller:${cloneId}`,
+        sourceHash: `sha256:${createHash("sha256").update(cloneId).digest("hex")}`,
+        metadata: {
+          sourceKind: "benchmark_replay_caller",
+          benchmarkContextMapping: {
+            relation: "synthetic_replay_grouping",
+            historicalSourceFolderClaimed: false
+          }
+        }
+      });
+      if (caller.skipped || !caller.session?.id)
+        throw new Error("Replay caller Conversation was not admitted");
+      callerConversation = await bindReplayCallerToProject(
+        repository,
+        actor,
+        selectedProject.canonicalProjectId,
+        caller.session.id
+      );
+      await clonePool.end();
     } catch (error) {
+      await api?.close().catch(() => undefined);
       await clonePool.end().catch(() => undefined);
       await this.templates.drop(cloneId).catch(() => undefined);
       throw error;
@@ -1511,6 +1757,7 @@ export class LocalExperienceReplayProductAdapter {
       taskDigest: selectedTaskDigest,
       projectId: selectedProject.id,
       project: selectedProject,
+      callerConversation,
       telemetry: () => {
         const current = runtime.metrics();
         return {

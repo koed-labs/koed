@@ -29,6 +29,7 @@ export {
 export {
   isNonRepositorySelection,
   memoryAnswerInputSchema,
+  memoryIntakeProposeInputSchema,
   parsePinnedMemoryAnswerInput
 } from "./memory-tool-schemas.js";
 export {

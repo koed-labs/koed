@@ -1,4 +1,10 @@
 import type { ReplayCondition } from "./core/schedule.js";
+import { parseMemoryAnswerDiagnostics } from "./core/memory-answer-diagnostics.js";
+import { nativeUsageTotals, parseNativeUsage } from "./core/native-usage.js";
+import {
+  helperUsageSchema,
+  summarizeHelperUsage
+} from "./core/helper-usage.js";
 import type {
   CostTelemetry,
   EmbeddingTelemetry,
@@ -50,6 +56,8 @@ export interface PreparationTelemetry {
 export interface ReplayTelemetryMergeResult {
   outcome: ReplayOutcome;
   preparation: PreparationTelemetry;
+  /** Known priced replay components, not an estimate of an unknown total. */
+  apiEquivalentCostLowerBoundUsd: number;
 }
 
 const telemetrySources = [
@@ -385,19 +393,34 @@ const worker = (value: unknown, label: string): WorkerUsageTelemetry => {
       ? {}
       : record(
           value,
-          ["calls", "failures", "durationMs", "tokens", "costs"],
+          ["calls", "failures", "durationMs", "tokens", "costs", "helperUsage"],
           label
         );
   const calls = count(item.calls, `${label}.calls`);
   const failures = count(item.failures, `${label}.failures`);
   if (calls !== null && failures !== null && failures > calls)
     throw new Error(`${label}.failures cannot exceed calls`);
+  const helperUsage =
+    item.helperUsage === undefined
+      ? undefined
+      : helperUsageSchema.parse(item.helperUsage);
+  const native = helperUsage ? summarizeHelperUsage(helperUsage) : null;
+  if (helperUsage && calls !== helperUsage.expectedCalls)
+    throw new Error(
+      `${label}.helperUsage expected calls do not match worker calls`
+    );
+  const aggregateTokens = tokens(item.tokens, `${label}.tokens`);
   return {
+    ...(helperUsage ? { helperUsage } : {}),
     calls,
     failures,
-    durationMs: finite(item.durationMs, `${label}.durationMs`),
-    tokens: tokens(item.tokens, `${label}.tokens`),
-    costs: costs(item.costs, `${label}.costs`)
+    durationMs:
+      native?.durationMs ?? finite(item.durationMs, `${label}.durationMs`),
+    tokens: native?.complete ? native.tokens : aggregateTokens,
+    costs: {
+      ...costs(item.costs, `${label}.costs`),
+      ...(native ? { apiEquivalentUsd: native.apiEquivalentUsd } : {})
+    }
   };
 };
 
@@ -521,6 +544,7 @@ export const mergeReplayTelemetry = (
           [
             "tokens",
             "costs",
+            "codingUsage",
             "turns",
             "toolCalls",
             "toolFailures",
@@ -575,7 +599,9 @@ export const mergeReplayTelemetry = (
             "projectionMs",
             "lcmMs",
             "queueMs",
-            "memoryAnswerRequests"
+            "memoryAnswerRequests",
+            "uncollectedMemoryAnswers",
+            "memoryAnswerDiagnostics"
           ],
           "Koed Recall metrics"
         );
@@ -589,7 +615,22 @@ export const mergeReplayTelemetry = (
     evidenceCount: count(
       recallMetrics.evidenceCount,
       "Koed Recall metrics.evidenceCount"
-    )
+    ),
+    ...(recallMetrics.uncollectedMemoryAnswers === undefined
+      ? {}
+      : {
+          uncollectedMemoryAnswers: count(
+            recallMetrics.uncollectedMemoryAnswers,
+            "Koed Recall metrics.uncollectedMemoryAnswers"
+          )
+        }),
+    ...(recallMetrics.memoryAnswerDiagnostics !== undefined
+      ? {
+          memoryAnswerDiagnostics: parseMemoryAnswerDiagnostics(
+            recallMetrics.memoryAnswerDiagnostics
+          )
+        }
+      : {})
   };
   const pipeline: PipelineTelemetry = {
     projectionMs: finite(
@@ -677,12 +718,25 @@ export const mergeReplayTelemetry = (
     workers.lcmSummary.costs.apiEquivalentUsd,
     workers.sessionTitle.costs.apiEquivalentUsd
   ]);
+  const codingUsage =
+    codexMetrics.codingUsage === undefined
+      ? undefined
+      : parseNativeUsage(codexMetrics.codingUsage);
+  const nativeTotals = codingUsage ? nativeUsageTotals(codingUsage) : null;
   const outcome: ReplayOutcome = {
     ...identity,
     reward,
     passed,
     latencyMs: finite(harborMetrics.agentMs, "Harbor metrics.agentMs"),
-    tokens: sumTokens(agentTokens, workers.memoryAnswer.tokens),
+    tokens: nativeTotals
+      ? sumComplete([
+          nativeTotals.promptInput,
+          nativeTotals.output,
+          workers.memoryAnswer.tokens.uncachedInput,
+          workers.memoryAnswer.tokens.cachedInput,
+          workers.memoryAnswer.tokens.output
+        ])
+      : sumTokens(agentTokens, workers.memoryAnswer.tokens),
     costUsd: replayCosts.apiEquivalentUsd,
     durations: {
       setupMs: finite(harborMetrics.setupMs, "Harbor metrics.setupMs"),
@@ -690,6 +744,7 @@ export const mergeReplayTelemetry = (
       verifierMs: finite(harborMetrics.verifierMs, "Harbor metrics.verifierMs")
     },
     tokenUsage: sumTokenTelemetry(agentTokens, workers.memoryAnswer.tokens),
+    ...(codingUsage ? { codingUsage } : {}),
     costs: replayCosts,
     interactions,
     workers,
@@ -711,6 +766,9 @@ export const mergeReplayTelemetry = (
   };
   return {
     outcome,
+    apiEquivalentCostLowerBoundUsd:
+      (agentCosts.apiEquivalentUsd ?? 0) +
+      (workers.memoryAnswer.costs.apiEquivalentUsd ?? 0),
     preparation: {
       costUsd: preparationCostUsd,
       workers: {
