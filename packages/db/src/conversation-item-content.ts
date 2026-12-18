@@ -41,6 +41,7 @@ export type ConversationProjectionRawRow = {
   transport_chunk_encoding: string | null;
   source_hash: string;
   canonical_item_key: string;
+  historical_prefix_open?: boolean | null;
   canonical_source_priority?: number;
   projection_policy_revision: number | null;
   idempotency_key: string;

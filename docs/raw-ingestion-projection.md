@@ -1091,8 +1091,15 @@ prompt/interruption, a token-limit rollover, or the stale catch-up timeout.
 Session, thread, Project, and batch boundaries isolate pending queues but do not
 themselves seal an incomplete turn. Journal consumption may continue
 creating idempotent `messages` and `tool_events` while leaving an incomplete
-agent bundle pending until one of those seal conditions arrives. The stale
-catch-up timeout is based on the newest source item in the pending bundle, so an
+agent bundle pending until one of those seal conditions arrives. During Historical
+Import, old message timestamps cannot trigger the stale timeout while the source
+cursor is still short of the registered history boundary. Projection checks the
+cursor in the same database snapshot as the selected items. Explicit completion,
+new prompts and token limits still apply. Once the cursor reaches that boundary,
+the normal timeout can seal an old final response without another User message.
+Both legacy and paginated Codex transcripts use `task_complete` and `turn_aborted`
+as explicit turn boundaries during selection and Projection.
+The stale catch-up timeout is based on the newest source item in the pending bundle, so an
 active long turn does not seal merely because its first item is old. The Worker
 schedules a one-shot recheck for the earliest pending deadline so a quiet
 installation does not require another Conversation to finish this work. The

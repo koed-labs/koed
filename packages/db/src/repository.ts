@@ -1399,7 +1399,8 @@ const conversationItemTurnCompleteSealReason = (row: {
   if (
     (row.source_adapter_version === "codex-app-server-conversation-v1" &&
       row.source_event_type === "turn/completed") ||
-    (row.source_adapter_version === "codex-transcript-v1" &&
+    ((row.source_adapter_version === "codex-transcript-v1" ||
+      row.source_adapter_version === "codex-transcript-v2") &&
       (["task_complete", "turn_aborted"].includes(
         row.source_event_type ?? ""
       ) ||
@@ -1454,7 +1455,7 @@ const turnCompleteSignalSql = (alias: string): string => `
     (${alias}.source_adapter_version = 'codex-app-server-conversation-v1'
       and ${alias}.source_event_type = 'turn/completed')
     or
-    (${alias}.source_adapter_version = 'codex-transcript-v1'
+    (${alias}.source_adapter_version in ('codex-transcript-v1', 'codex-transcript-v2')
       and ${alias}.source_event_type in ('task_complete', 'turn_aborted'))
     or
     (${alias}.source_adapter_version = 'codex-hook-signal-v1'
@@ -4924,6 +4925,20 @@ export const createMemorySourceRepository = (
         )
         select
           'conversation_items'::text as projection_source_table,
+          -- Read the cursor in the same snapshot as the admitted items. A
+          -- concurrent final batch must not make a partial turn look complete.
+          case when ci.projection_work_class = 'historical_import_backfill' then
+            (ci.session_id, ci.metadata ->> 'historicalImportSourceId') in (
+              select artifact.session_id, source.id::text
+              from historical_import_sources source
+              join conversation_source_artifacts artifact
+                on artifact.id = source.artifact_id and artifact.owner_user_id = source.owner_user_id
+              left join conversation_source_consumer_cursors historical
+                on historical.artifact_id = artifact.id and historical.consumer_kind = 'canonical_historical'
+              where source.owner_user_id = $1 and source.state in ('importing', 'paused')
+                and coalesce(historical.source_offset, artifact.journal_start_offset) < artifact.live_start_offset
+            )
+          else false end as historical_prefix_open,
           ci.id, ci.owner_user_id, ci.visibility, ci.session_id,
           ci.turn_id, ci.source_kind, ci.source_adapter_version,
           ci.source_transport, ci.external_session_id, ci.external_thread_id,
@@ -5508,13 +5523,29 @@ export const createMemorySourceRepository = (
           }
         };
 
+        const incompleteHistory = new Set(
+          rows.rows
+            .filter((row) => row.historical_prefix_open)
+            .map((row) => row.id)
+        );
         const pendingAgentLatestActivityTime = (
           bundle: PendingAgentSemanticBundle
-        ): Date | null =>
-          bundle.items
-            .map((item) => item.row.event_time ?? item.row.observed_at)
-            .filter((value): value is Date => value instanceof Date)
-            .sort((left, right) => right.getTime() - left.getTime())[0] ?? null;
+        ): Date | null => {
+          // Old source timestamps say nothing about the rest of an import.
+          if (
+            bundle.items.some((item) =>
+              item.sourceIds.some((id) => incompleteHistory.has(id))
+            )
+          )
+            return null;
+          return (
+            bundle.items
+              .map((item) => item.row.event_time ?? item.row.observed_at)
+              .filter((value): value is Date => value instanceof Date)
+              .sort((left, right) => right.getTime() - left.getTime())[0] ??
+            null
+          );
+        };
 
         const pendingAgentBundleIsStale = (
           bundle: PendingAgentSemanticBundle
@@ -5523,14 +5554,13 @@ export const createMemorySourceRepository = (
             return false;
           }
           const staleMs = projectionAgentTurnStaleMs();
-          if (staleMs <= 0) {
-            return true;
-          }
           const latestActivityTime = pendingAgentLatestActivityTime(bundle);
           if (!latestActivityTime) {
             return false;
           }
-          return Date.now() - latestActivityTime.getTime() >= staleMs;
+          return (
+            staleMs <= 0 || Date.now() - latestActivityTime.getTime() >= staleMs
+          );
         };
 
         const flushStaleAgentBundles = async () => {
