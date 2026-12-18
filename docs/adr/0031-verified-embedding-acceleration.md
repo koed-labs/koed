@@ -9,9 +9,11 @@ Status: Accepted.
 > combined Linux artifact remains supported during the transition. The
 > release installer checks CUDA on the target host.
 
-> Revision (18 December 2026) — Native Swift MLX is the accepted default for
-> qualified Apple silicon installations. The current release still uses
-> llama-server. The [MLX candidate](../swift-mlx-qualification.md) is undergoing qualification.
+> Revision (18 December 2026) — New installations on qualified Apple silicon
+> Macs default to Swift MLX. Existing GGUF installations stay on GGUF unless
+> the Operator opts into a verified migration without re-embedding.
+> The current release still uses llama-server. The [MLX candidate](../swift-mlx-qualification.md)
+> is undergoing qualification and the migration is not yet implemented.
 
 Related decisions:
 
@@ -20,6 +22,7 @@ Related decisions:
 - [0021 Portable Semantic Work Ownership](./0021-portable-semantic-work-ownership.md)
 - [0026 Pre-launch Schema Reset and Processing Epochs](./0026-pre-launch-schema-reset-and-processing-epochs.md)
 - [0027 Embedding Capacity Calibration And Telemetry](./0027-embedding-capacity-telemetry.md)
+- [0051 Personal Semantic Work Is Computed Once And Replicated](./0051-single-personal-semantic-computation.md)
 
 ## Context
 
@@ -34,10 +37,10 @@ can avoid a Metal-specific failure, but it does not provide a separate pool
 of RAM. Keeping a second inference engine and model installed solely for
 automatic fallback would add about 640 MB of GGUF weights alone.
 
-In the [M2 benchmark](../../benchmarks/embedding-service/mlx/README.md), native
-Swift MLX processed 1,615 input tokens/s in four-document batches versus
-1,173 for llama-server Metal. Median single-query embedding took 40.2 ms
-versus 30.8 ms. We accept that measured latency cost for higher ingestion
+In the [staged M2 benchmark](../swift-mlx-qualification.md#staged-metal-comparison), native
+Swift MLX processed 1,505 input tokens/s in four-document batches versus
+1,066 for llama-server Metal. Median single-query embedding took 40.5 ms
+versus 35.6 ms. We accept that measured latency cost for higher ingestion
 throughput. The short run on one Mac leaves wider hardware qualification open.
 
 ## Decision
@@ -50,7 +53,7 @@ The Embedding Service retains its scheduling, chunking and HTTP contracts.
 Runtime selection is separate from the acceleration policy (`auto`, `cpu`,
 `metal` or `cuda`). The default policy is `auto`.
 
-On qualified Apple silicon Macs, `auto` selects native Swift MLX on Metal
+For new installations on qualified Apple silicon Macs, `auto` selects native Swift MLX on Metal
 with the pinned Qwen3-Embedding-0.6B 8-bit weights, configuration and tokenizer.
 The installer provisions the executable and matching Metal shader library
 without requiring Python or a local build. It does not provision llama-server
@@ -86,7 +89,8 @@ recoverable failure. Persistent failures appear in diagnostics.
 An explicit `cpu` selection uses the verified llama-server CPU path until
 MLX CPU execution is qualified. Switching from MLX to that path may require
 installing llama-server and the GGUF model. The installer must make that
-change visible before switching.
+change visible before switching. The migration rules below also apply to an
+explicit CPU request when it changes the model.
 
 For llama-server, `auto` prefers Metal on Apple silicon and CUDA on Linux or
 WSL when the binary reports a compatible device. Otherwise it uses CPU and
@@ -125,10 +129,58 @@ the bounded backend description. Raw device descriptions remain inside the
 authenticated capacity boundary.
 
 Changing acceleration with the same embedding contract preserves compatible
-vectors. Switching between GGUF and MLX changes artifact and tokenizer
-identity. Keep the compatibility checks in ADRs 0020 and 0026, including
-for upgrades and explicit CPU selection. The prototype's retrieval results
-do not authorize mixing vectors or importing mismatched artifacts.
+vectors. Switching from GGUF to MLX changes artifact and tokenizer identity.
+Keep both identities distinct even when local retrieval can use both.
+
+### Opt-in GGUF to MLX migration
+
+Upgrades, repairs and `auto` preserve the installed engine. Desktop and the
+headless installer use the same migration plan. On a qualified Mac, offer
+**Keep GGUF** by default and require an explicit **Switch to MLX** confirmation
+or equivalent headless opt-in. Show the download size and explain that stored
+memories are preserved. Desktop highlights faster processing and the lack of
+a switch back to GGUF in Settings. The CLI and technical documentation explain
+that MLX handles new memories and searches and that rankings may vary.
+Keep managed settings read-only and explain any eligibility failure.
+
+Allow local retrieval without re-embedding for one versioned, directional
+pair. Version 1 covers only the following Qwen3-Embedding-0.6B artifacts from
+the [staged comparison](../../benchmarks/embedding-service/mlx/m2-staged-results.json).
+
+| Role                                                             | Model key             | SHA-256                                                            |
+| ---------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------ |
+| Stored GGUF Q8_0 with embedded tokenizer                         | `qwen3-0.6b`          | `06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439` |
+| Swift MLX 8-bit checkpoint including configuration and tokenizer | `qwen3-0.6b-mlx-8bit` | `6d23a30d0397710cf9cd3ee1b087ffd5b7dcd58630e4fdba372152a79a5a2d29` |
+
+Verify source provenance for the entire affected index and the pinned target
+checkpoint. Require the tested tokenizer revisions, query and document
+transforms, chunking, EOS handling, last-token pooling, 1,024 dimensions,
+L2 normalization, serialization generation and processing epoch. Unknown,
+custom or mismatched contracts stay on GGUF. Matching dimensions alone
+never qualify a pair.
+
+1. After confirmation, stage and verify the MLX bundle and run a real Metal
+   inference while retaining the working GGUF installation. Drain in-flight
+   work and recheck the selection, index and policy before activation.
+2. Commit the runtime selection and the versioned local retrieval rule together.
+   Cancellation, interruption or failure before commit leaves GGUF active.
+   Resume pending work under the selected contract without duplicating completed work.
+3. Use MLX for new embeddings and queries. Search authorized GGUF and MLX
+   rows together, applying scope and access checks before scoring and returning
+   each logical result once. Preserve existing vector bytes, provenance and
+   work ownership. Do not relabel, rebuild or queue old rows for re-embedding.
+
+This exception is local to the migrated installation. Preserve the exact
+contract checks for Personal Device Sync, import, replication and semantic
+work claims in ADRs 0020, 0021, 0026 and 0051. A reverse switch after MLX
+writes requires separate qualification or an explicit rebuild. Never switch
+back automatically.
+
+In the staged fixture, MLX queries matched all 12 first results against both
+the GGUF and mixed indexes. Top-five overlap was 60/60 and 59/60 respectively.
+This small sample supports the specific pair and shows why rankings can change.
+Require [migration qualification](../swift-mlx-qualification.md#migration-qualification)
+before enabling the offer in a release.
 
 ### Packaging
 
