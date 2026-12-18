@@ -1,5 +1,22 @@
 # @koed/koed
 
+## 1.10.0
+
+### Minor Changes
+
+- 0d39432: Connect Grok Build CLI on Linux, WSL and Apple silicon Macs, or the Grok Build Desktop editor on Apple silicon Macs. Koed can save new Conversations, import eligible history and recall evidence from the current Project. The signed-in CLI can also run your Memory Model.
+- 2a9f891: Drag the divider between Projects and Anchors to resize the lists. Koed remembers the split. Settings and other Desktop pages use the same scrollbars as the sidebar.
+
+  Claude Code setup shows one notice before it replaces an existing MCP Server entry. Haiku 4.5 shows “Default” for reasoning.
+
+  With “New conversations only”, History shows idle AI Clients and excludes disconnected clients from Import status.
+
+- f470728: Run memory benchmarks from one CLI with reproducible plans, bounded concurrency, progress reporting and token usage. LCM summaries now ask the AI Client to preserve who said what, the order of decisions and unresolved questions.
+
+### Patch Changes
+
+- 09ee8e5: Keep the setup message and Next button visible when the onboarding Kin loses its WebGL context.
+
 ## 1.9.0
 
 ### Minor Changes
