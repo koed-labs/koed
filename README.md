@@ -84,6 +84,11 @@ KOED_HOME=~/.koed-dev pnpm desktop:start
 On first launch, choose **Set up Koed** and confirm. Desktop installs the
 runtime and models it needs, then starts the local services.
 
+Apple silicon installations currently use llama-server and GGUF.
+The [Swift MLX candidate](docs/swift-mlx-qualification.md) runs through
+the same installer in qualification tests. Existing homes keep their
+embedding format.
+
 The reviewed catalog in this checkout lists the approved runtime downloads.
 Linux/WSL installs its CPU runtime. Compatible NVIDIA devices can also use the
 CUDA download. Koed still requires archive and file checksums, values calculated

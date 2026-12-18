@@ -9,8 +9,13 @@ Status: Accepted.
 > combined Linux artifact remains supported during the transition. The
 > release installer checks CUDA on the target host.
 
+> Revision (18 December 2026) — Native Swift MLX is the accepted default for
+> qualified Apple silicon installations. The current release still uses
+> llama-server. The [MLX candidate](../swift-mlx-qualification.md) is undergoing qualification.
+
 Related decisions:
 
+- [0005 Bundled Local Runtime Asset Provisioning](./0005-bundled-local-runtime-asset-provisioning.md)
 - [0020 Portable Personal Derived Artifact Replication](./0020-portable-personal-derived-artifact-replication.md)
 - [0021 Portable Semantic Work Ownership](./0021-portable-semantic-work-ownership.md)
 - [0026 Pre-launch Schema Reset and Processing Epochs](./0026-pre-launch-schema-reset-and-processing-epochs.md)
@@ -18,24 +23,45 @@ Related decisions:
 
 ## Context
 
-Koed supervises `llama-server` for embedding and reranking. The service formerly
+Koed currently supervises `llama-server` for embedding. The service formerly
 launched every model with zero GPU layers while accepting an independent
 backend-class label. That could report CUDA or Metal capacity without using the
 accelerator. It also prevented the bundled runtime from taking advantage of
 supported local hardware.
 
-Acceleration changes throughput and resource pressure, but does not change the
-model artifact, tokenizer, input transform, pooling, normalization, dimensions,
-or resulting semantic generation. Existing compatible vectors must remain
-portable between CPU, Metal, and CUDA runtimes.
+Apple silicon shares physical memory between CPU and GPU. Switching to CPU
+can avoid a Metal-specific failure, but it does not provide a separate pool
+of RAM. Keeping a second inference engine and model installed solely for
+automatic fallback would add about 640 MB of GGUF weights alone.
+
+In the [M2 benchmark](../../benchmarks/embedding-service/mlx/README.md), native
+Swift MLX processed 1,615 input tokens/s in four-document batches versus
+1,173 for llama-server Metal. Median single-query embedding took 40.2 ms
+versus 30.8 ms. We accept that measured latency cost for higher ingestion
+throughput. The short run on one Mac leaves wider hardware qualification open.
 
 ## Decision
 
-Embedding and reranking each use an acceleration policy: `auto`, `cpu`,
-`metal`, or `cuda`. Native bundled-local embedding defaults to `auto`.
-Reranking defaults to `cpu` so loading a second model cannot unexpectedly
-consume accelerator memory. Operators may configure the two policies and
-device identifiers independently.
+### Runtime selection and acceleration
+
+The shared `koed-server` installer selects one embedding runtime and its
+verified model for both Desktop and headless bundled-local installations.
+The Embedding Service retains its scheduling, chunking and HTTP contracts.
+Runtime selection is separate from the acceleration policy (`auto`, `cpu`,
+`metal` or `cuda`). The default policy is `auto`.
+
+On qualified Apple silicon Macs, `auto` selects native Swift MLX on Metal
+with the pinned Qwen3-Embedding-0.6B 8-bit weights, configuration and tokenizer.
+The installer provisions the executable and matching Metal shader library
+without requiring Python or a local build. It does not provision llama-server
+or GGUF as a standby. Macs outside the qualified OS and hardware range keep
+the existing llama-server path. Linux, WSL, Docker and Operator-managed
+external services retain their existing runtime choices.
+
+Qualify each MLX release on supported Apple silicon targets with verified
+packaging, startup, inference, idle unload and wake, and upgrade and recovery
+tests. The macOS 26 prototype alone does not establish compatibility across
+Koed's supported macOS range.
 
 Desktop persists one bounded local inference preference: `auto` enables
 compatible acceleration and `cpu` disables it. Service-specific Operator
@@ -51,22 +77,34 @@ activation remains subject to its classifier-parity, calibration, and
 fail-closed privacy boundary; Embedding Service device discovery is not treated
 as proof that a Privacy provider loaded successfully.
 
-`auto` prefers Metal on Apple Silicon and CUDA on Linux or WSL when the selected
-`llama-server` binary reports a compatible device. Otherwise it uses CPU and
-records a bounded fallback reason. A GPU startup failure in `auto` may retry
-once on CPU. Explicit `metal` or `cuda` modes fail closed when discovery or
-startup fails; they never silently use CPU.
+### Failure handling
 
-GPU processes receive an explicit device, full model offload, and disabled
-automatic fit. Koed does not silently reduce context, batch, parallelism, or
+When MLX fails, Koed does not automatically switch to CPU, install another
+runtime or change model artifacts. The supervisor may restart MLX after a
+recoverable failure. Persistent failures appear in diagnostics.
+
+An explicit `cpu` selection uses the verified llama-server CPU path until
+MLX CPU execution is qualified. Switching from MLX to that path may require
+installing llama-server and the GGUF model. The installer must make that
+change visible before switching.
+
+For llama-server, `auto` prefers Metal on Apple silicon and CUDA on Linux or
+WSL when the binary reports a compatible device. Otherwise it uses CPU and
+records a bounded fallback reason. A GPU startup failure in `auto` may retry
+once on CPU. Across both runtimes, explicit `metal` or `cuda` modes fail
+closed when discovery or startup fails.
+
+### Execution and compatibility
+
+Accelerated llama-server processes receive an explicit device, full model
+offload and disabled automatic fit. Koed does not silently reduce context, batch, parallelism, or
 GPU layers to make a process start. Resource settings remain Operator-visible
 configuration.
 
-Accelerated embedding and reranker processes pass a native llama-server idle
-sleep policy. After five minutes without inference by default, llama-server
-unloads model and KV-cache memory while keeping its process and request boundary
-available; the next request reloads the model transparently. Embedding and
-reranker delays are independent and `0` explicitly disables idle unloading.
+Accelerated embedding runtimes unload model memory after five idle minutes
+by default and reload transparently on the next request. The request boundary
+stays available. llama-server uses its native sleep policy. A delay of `0`
+disables idle unloading.
 CPU processes omit the sleep policy. Authenticated health and capacity identity
 report the configured effective delay, but Koed does not infer or claim live
 residency without an authoritative runtime signal.
@@ -79,18 +117,39 @@ latency and token throughput, process-tree RAM, available VRAM telemetry, and
 CPU/GPU cosine agreement. Reports omit vectors and source text. Routine CI tests
 the harness contract but does not run hardware measurements.
 
-The resolved process state is authoritative. Health and capacity identity do
-not accept a separately asserted backend label. Capacity identity includes the
-resolved backend, GPU-layer policy, a non-reversible device identifier hash,
-and the existing non-reversible accelerator listing fingerprint. Public health
-reports only the bounded backend description; raw device descriptions remain
-inside the authenticated capacity boundary.
+The resolved process state is authoritative. Capacity identity distinguishes
+MLX Metal from llama-server Metal and includes the runtime version, backend,
+applicable execution settings, non-reversible device identifier hash and
+accelerator listing fingerprint where available. Public health reports only
+the bounded backend description. Raw device descriptions remain inside the
+authenticated capacity boundary.
 
-Packaged macOS arm64 runtimes contain the pinned Metal-capable upstream build.
-Packaged Linux x64 runtimes contain a pinned CPU payload and a CUDA payload
-built from the same pinned llama.cpp source with CUDA Toolkit 12.4. The Linux
-artifact build fails if either required variant is absent.
-That payload requires NVIDIA Linux driver 550.54.14 or newer. A launcher selects
+Changing acceleration with the same embedding contract preserves compatible
+vectors. Switching between GGUF and MLX changes artifact and tokenizer
+identity. Keep the compatibility checks in ADRs 0020 and 0026, including
+for upgrades and explicit CPU selection. The prototype's retrieval results
+do not authorize mixing vectors or importing mismatched artifacts.
+
+### Packaging
+
+The macOS release catalog retains a CPU-capable GGUF core. A separately
+pinned MLX core can list the Apple chip and Darwin version pairs that passed
+qualification for that build. Both cores carry the same PostgreSQL and
+pgvector versions. A new installation obtains only its selected core.
+Removing a pair from the list withdraws the default for future installations.
+Keep the trusted MLX pin for updates to existing MLX homes.
+
+The native selection receipt identifies the runtime and the model bundle.
+Each MLX start verifies the checkpoint, including the tokenizer. The
+Embedding Service owns scheduling, chunking and priority. Its child accepts
+authenticated loopback requests, loads the verified weights locally and
+runs a Metal inference before reporting readiness. Idle unload terminates
+only this child. Status and capacity checks do not wake it.
+
+ADR 0067 governs the independent Linux CPU core and optional CUDA add-on.
+The original combined Linux x64 artifact still requires both variants built
+from the same pinned llama.cpp source. Its CUDA payload uses CUDA Toolkit 12.4
+and requires NVIDIA Linux driver 550.54.14 or newer. A launcher selects
 the verified payload without changing the established
 `KOED_HOME/runtime/llama.cpp/llama-server` path. Docker keeps its CPU starter and
 provides a separate, digest-pinned CUDA override requiring the NVIDIA Container
@@ -118,10 +177,11 @@ CUDA payload and rejects every other unresolved loader dependency.
 
 - Accelerator selection is derived from executable capability and successful
   startup rather than configuration claims.
-- CPU, Metal, and CUDA produce separate capacity profiles but share semantic
-  embedding compatibility and stored vectors.
-- Forced acceleration failures are actionable; automatic fallback remains
-  observable.
+- Capacity profiles distinguish runtimes and devices. Vector reuse depends on
+  the embedding contract.
+- MLX installations avoid a second model download by default. A persistent
+  Metal failure can interrupt embedding until recovery or an explicit runtime
+  change. Any permitted llama-server fallback remains observable.
 - Idle local accelerators release model memory without restarting Koed, at the
   cost of a measured reload delay on the next request.
 - CUDA release artifacts are larger because required redistributable runtime

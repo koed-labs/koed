@@ -1659,7 +1659,7 @@ require these local downloads. See
 [Optional Privacy Filter installation](optional-privacy-installation.md) for
 provider selection, cancellation, retry, and recovery.
 
-Packaged Koed Desktop starts its managed local-personal `koed-server` with `runtimeMode=local-personal`, `dependencyMode=bundled-local`, and `WORK_QUEUE_BACKEND=local`. First run resolves `KOED_HOME`, persists the public service and private llama-server child ports in `KOED_HOME/config/local-ports.json`, and uses the same inspect-before-change setup workflow as source Desktop. Allocating the child ports per Koed home allows independent local installations to run concurrently without sharing model processes.
+Packaged Koed Desktop starts its managed local-personal `koed-server` with `runtimeMode=local-personal`, `dependencyMode=bundled-local`, and `WORK_QUEUE_BACKEND=local`. First run resolves `KOED_HOME`, persists the public service and private inference child ports in `KOED_HOME/config/local-ports.json`, and uses the same inspect-before-change setup workflow as source Desktop. Allocating the child ports per Koed home allows independent local installations to run concurrently without sharing model processes.
 
 Fresh Linux Desktop setup uses the independent release CPU core on supported
 x64/glibc hosts. Compiled catalog pins, checksum admission, compatible core/add-on
@@ -1671,7 +1671,9 @@ admitted selection. Missing selected files fail rather than silently choosing a
 different bundled executable. A compatible older core remains usable.
 
 Existing Homebrew or combined packaged providers retain their provisioning path;
-Desktop does not silently migrate them to release composition. macOS retains its
+Desktop does not silently migrate them to release composition. On a fresh
+Mac, Desktop asks the supervisor for its release plan. A qualified Swift MLX
+plan uses the same release provider as the CLI. Other new Macs keep the
 packaged-assets/Homebrew decision. Unsupported hosts and unavailable catalog
 assets produce an actionable setup failure. Native Windows packaged support and
 WSL qualification are not established by these Desktop changes.
@@ -1749,6 +1751,65 @@ Use `--gpu-backend metal` on Apple Silicon. The benchmark uses generated,
 Memory Event-shaped 256, 1024, and 2048 token classes and reports process cold,
 idle wake, warm throughput, RAM, available VRAM telemetry, and CPU/GPU vector
 agreement. It is manual hardware validation and does not run in normal CI.
+
+### Swift MLX release candidates
+
+The normal installer continues to use llama-server. An Apple silicon release
+candidate can supply a verified Swift MLX core through the same release
+provider. The current shader build requires macOS 26. It has no public
+selection switch. The [qualification procedure](swift-mlx-qualification.md)
+describes the isolated test setup.
+
+The selected native receipt determines which model the embedding model
+installer provisions. The MLX checkpoint includes configuration, tokenizer and
+weights. Koed verifies the complete set before activating the directory.
+The Embedding Service starts a private loopback child and waits for a real
+Metal probe. Idle unloading stops the child after five minutes by default.
+The next embedding request restarts it. A delay of zero disables unloading.
+
+On a running bundled installation, `koed status --json` and
+`koed doctor --json` report the runtime, requested policy, observed backend
+and idle delay when authenticated health is available. These checks leave
+an idle model asleep. With Koed stopped, `koed runtime validate --json`
+verifies the selected release and model and runs a small inference check.
+On macOS, automatic GGUF validation requires Metal. An explicit CPU policy
+checks CPU execution.
+
+If MLX fails repeatedly, check the runtime status, available memory and
+Metal availability. Run `koed models status --kind embedding --json` and use
+`koed models install --kind embedding` to repair a changed checkpoint.
+An MLX failure never triggers a CPU download. Existing GGUF installations
+retain their embedding identity. A CPU transition requires a compatible
+GGUF index and is blocked on an incompatible installation.
+
+For a fresh CPU install, set `KOED_EMBEDDING_ACCELERATION=cpu` consistently
+for installation and startup. For an installed MLX candidate, stop Koed and
+run `koed runtime status --provider release --json`. Review `cpuTransition`
+for additional bytes, free space, and index restrictions. A confirmed change
+is available only before a database has been initialized, with a reviewed
+GGUF package and no conflicting Operator override. In Desktop, select CPU
+and review the download before applying. In the CLI, use the current
+`selectionId` from the preview.
+
+```sh
+koed runtime install --provider release --dependency-mode bundled-local \
+  --confirm-cpu-switch "$selectionId" --json
+```
+
+The switch probes CPU inference before activation. The CPU preference takes
+effect when the verified GGUF selection becomes active. After an interrupted
+install, inspect runtime status again. If MLX is still selected, review the
+current preview before retrying. If GGUF is active, the ordinary release
+install command finishes saving the preference without another switch.
+Choosing automatic processing again retains GGUF. Keep an initialized MLX home on
+MLX. To try CPU separately, use a fresh `KOED_HOME`. It has its own database.
+Never remove a database or relabel existing embeddings to allow a switch.
+
+The separate [MLX benchmark](../benchmarks/embedding-service/mlx/README.md)
+compares native Swift and Python implementations of Qwen3 8-bit with
+llama-server Metal on Apple silicon. It includes a check for query
+compatibility with existing GGUF vectors. The experiment leaves the installed
+Embedding Service unchanged.
 
 Packaged Desktop smoke now exercises the packaged Electron bundle with a temporary `KOED_HOME`, unsets `KOED_REPO_ROOT`, and verifies daemon start/status/reconnect/stop without checkout fallbacks. For CI or diagnostics when native assets are absent, run:
 
