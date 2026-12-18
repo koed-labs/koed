@@ -1,3 +1,4 @@
+import { MigrationBlocked } from "./mlx-migration.js";
 import { currentNativeId } from "./native-selection.js";
 import { z } from "zod";
 import type {
@@ -13,7 +14,11 @@ import { collectLocalModelStatus } from "./local-models-runtime.js";
 
 export const accelerationInstallSchema = z
   .object({
-    mode: z.enum(["core", "cuda", "switch-cpu"]),
+    mode: z.enum(["core", "cuda", "switch-cpu", "switch-mlx"]),
+    confirmMlxSwitch: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
   })
   .strict();
@@ -50,6 +55,7 @@ const nativeReason = (error: unknown): string | null => {
 // Native errors can include executable output and filesystem paths. Keep those
 // out of this renderer-facing boundary, including nested acquisition errors.
 export function accelerationInstallError(error: unknown): string {
+  if (error instanceof MigrationBlocked) return error.message;
   const text = error instanceof Error ? error.message : "";
   if (/cancel|abort/i.test(text))
     return "Runtime installation was cancelled. Retained assets can be reused.";
@@ -99,6 +105,7 @@ export function createAccelerationInstaller(
           ...("downloadBytes" in status && status.downloadBytes
             ? {
                 embeddingRuntime: status.embeddingRuntime,
+                ...(status.freshMacSetup ? { pairedMac: true } : {}),
                 downloadBytes: status.downloadBytes,
                 requiredFreeBytes: status.requiredFreeBytes
               }
@@ -121,6 +128,8 @@ export function createAccelerationInstaller(
       progress: (event: AccelerationInstallProgress) => void
     ): Promise<AccelerationInstallResult> {
       const choice = accelerationInstallSchema.parse(input);
+      if ((choice.mode === "switch-mlx") !== !!choice.confirmMlxSwitch)
+        throw new Error("A reviewed MLX migration plan is required.");
       if (active)
         throw new Error("Another native installation is already running.");
       active = true;
@@ -163,6 +172,7 @@ export function createAccelerationInstaller(
           environment: options.environment(),
           desktopRuntimeCapability: options.capability,
           confirmCpuSwitch,
+          confirmMlxSwitch: choice.confirmMlxSwitch,
           cuda: choice.mode === "cuda" ? "with" : "preserve",
           requireModel: choice.mode === "cuda",
           signal,
@@ -183,9 +193,11 @@ export function createAccelerationInstaller(
                 checking: "Checking runtime ownership and assets…",
                 verifying: "Verifying the runtime assets…",
                 inference:
-                  choice.mode === "switch-cpu"
-                    ? "Checking GGUF inference on CPU…"
-                    : "Checking GPU offload and CPU/GPU embedding agreement…",
+                  choice.mode === "switch-mlx"
+                    ? "Checking MLX on Metal…"
+                    : choice.mode === "switch-cpu"
+                      ? "Checking GGUF inference on CPU…"
+                      : "Checking GPU offload and CPU/GPU embedding agreement…",
                 activating: "Activating the verified runtime…"
               }[phase]
             })
@@ -198,6 +210,8 @@ export function createAccelerationInstaller(
             : result.validation?.scope === "device-only"
               ? "device-only"
               : "unknown";
+        if (choice.mode === "switch-mlx")
+          return { snapshot, validation: "inference", changed: result.changed };
         snapshot.cuda.validation = validation;
         return { snapshot, validation, changed: result.changed };
       } catch (error) {

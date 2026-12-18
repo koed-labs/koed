@@ -20,9 +20,21 @@ export const accelerationChoiceSchema = z
     preference: z.enum(["auto", "cpu"]),
     installCuda: z.boolean(),
     confirmCpuSwitch: z.boolean().optional(),
+    confirmMlxSwitch: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
   })
   .strict()
+  .refine(
+    (choice) =>
+      !choice.confirmMlxSwitch ||
+      (choice.preference === "auto" &&
+        !choice.installCuda &&
+        !choice.confirmCpuSwitch),
+    "MLX requires an exclusive switch confirmation."
+  )
   .refine(
     (choice) => !choice.installCuda || choice.preference === "auto",
     "CUDA installation requires automatic processing."

@@ -36,6 +36,20 @@ describe("Desktop runtime provider selection", () => {
     expect(plan(false)).toBe("release");
     expect(plan(true)).toBe("packaged");
   });
+  it("keeps CPU on the paired release provider only for a fresh qualified Mac", () => {
+    const plan = (pairedMac: boolean, existing = false) =>
+      selectDesktopRuntimeProvider({
+        platform: "darwin",
+        koedHome: "/koed",
+        packagedManifest: null,
+        plannedEmbeddingRuntime: "llama-server",
+        pairedMac,
+        exists: (path) => existing && path.endsWith("runtime-homebrew.json")
+      });
+    expect(plan(true)).toBe("release");
+    expect(plan(false)).toBe("homebrew");
+    expect(plan(true, true)).toBe("homebrew");
+  });
   it("retains macOS packaged and source behavior", () => {
     expect(select("darwin", ["/resources/manifest.json"])).toBe("packaged");
     expect(select("darwin")).toBe("homebrew");

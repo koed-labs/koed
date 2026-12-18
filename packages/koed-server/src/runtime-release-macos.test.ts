@@ -1,3 +1,4 @@
+import { createAccelerationManagement } from "./acceleration-management.js";
 import * as migration from "./mlx-migration.js";
 import { localMlxRule, mlxModelKey } from "@koed-labs/shared";
 import {
@@ -386,6 +387,73 @@ describe("synthetic macOS release lifecycle", () => {
         confirmCpuSwitch: switched.selectionId
       })
     ).rejects.toThrow("separate rebuild");
+  });
+  it("exposes the same fresh Mac choices in Desktop inspection and release setup", async () => {
+    const { catalog, paths, host, gguf, swift } = pairedMac();
+    vi.spyOn(os, "cpus").mockReturnValue([{ model: host.cpu } as os.CpuInfo]);
+    vi.mocked(os.release).mockReturnValue(host.darwin);
+    vi.spyOn(catalogModule, "getNativeRuntimeCatalog").mockReturnValue(catalog);
+    const freshMacSetup = {
+      mlxDownloadBytes: swift.archiveBytes + 644_576_603,
+      cpuDownloadBytes: gguf.archiveBytes + 639_150_592
+    };
+    expect(collectReleaseRuntimeStatus(paths, {})).toMatchObject({
+      embeddingRuntime: "swift-mlx",
+      freshMacSetup
+    });
+    expect(
+      collectReleaseRuntimeStatus(paths, { KOED_EMBEDDING_ACCELERATION: "cpu" })
+    ).toMatchObject({
+      embeddingRuntime: "llama-server",
+      freshMacSetup
+    });
+    const environment: NodeJS.ProcessEnv = {
+      KOED_HOME: paths.koedHome,
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const management = createAccelerationManagement({
+      paths,
+      environment: () => environment
+    });
+    const initial = await management.inspect();
+    expect(initial.freshMacSetup).toEqual(freshMacSetup);
+    expect(management.runtimeStatus()).toMatchObject({
+      pairedMac: true,
+      embeddingRuntime: "swift-mlx"
+    });
+    const saved = await management.save({
+      preference: "cpu",
+      expectedRevision: initial.revision
+    });
+    expect(saved.freshMacSetup).toEqual(freshMacSetup);
+    expect(management.runtimeStatus()).toMatchObject({
+      pairedMac: true,
+      embeddingRuntime: "llama-server"
+    });
+    await management.save({
+      preference: "auto",
+      expectedRevision: saved.revision
+    });
+    environment.KOED_ENV_PATH = resolve(temp, "operator.env");
+    writeFileSync(
+      environment.KOED_ENV_PATH,
+      "KOED_EMBEDDING_MODEL_PATH=custom.gguf\n"
+    );
+    expect((await management.inspect(true)).freshMacSetup).toBeUndefined();
+    expect(management.runtimeStatus()).toMatchObject({
+      embeddingRuntime: "llama-server"
+    });
+    expect(management.runtimeStatus()).not.toHaveProperty("pairedMac");
+    delete environment.KOED_ENV_PATH;
+    const beforeDatabase = await management.inspect(true);
+    mkdirSync(paths.postgresDataDir, { recursive: true });
+    writeFileSync(resolve(paths.postgresDataDir, "PG_VERSION"), "17");
+    const existing = await management.inspect(true);
+    expect(existing.freshMacSetup).toBeUndefined();
+    expect(existing.revision).not.toBe(beforeDatabase.revision);
+    expect(collectReleaseRuntimeStatus(paths, {})).not.toHaveProperty(
+      "freshMacSetup"
+    );
   });
   it("pins fresh installs to qualified hosts and retains recorded formats after withdrawal", () => {
     const { catalog, paths, host, gguf, swift, bundle } = pairedMac();

@@ -21,6 +21,10 @@ export interface AccelerationControllerDependencies {
   save: (
     choice: Pick<AccelerationChoice, "preference" | "expectedRevision">
   ) => Promise<AccelerationSnapshot>;
+  switchMlx?: (
+    plan: string,
+    ...args: Parameters<AccelerationControllerDependencies["install"]>
+  ) => Promise<AccelerationInstallResult>;
   switchCpu?: AccelerationControllerDependencies["install"];
   install: (
     expectedRevision: string,
@@ -151,7 +155,26 @@ export function createAccelerationController(
             "Wait for Koed's current lifecycle operation to finish, then check again."
           );
         runningBefore = live.state === "running";
-        if (choice.preference === before.preference && !choice.installCuda) {
+        const plan = choice.confirmMlxSwitch;
+        if (
+          plan &&
+          (origin !== "setup" ||
+            runningBefore ||
+            choice.preference !== "auto" ||
+            choice.installCuda ||
+            choice.confirmCpuSwitch ||
+            !before.mlxTransition?.allowed ||
+            before.mlxTransition.planId !== plan ||
+            !deps.switchMlx)
+        )
+          throw new Error(
+            "The MLX switch needs a new review. Your existing setup has been kept."
+          );
+        if (
+          !plan &&
+          choice.preference === before.preference &&
+          !choice.installCuda
+        ) {
           publish({
             state: "complete",
             phase: "ready",
@@ -196,8 +219,12 @@ export function createAccelerationController(
             "Koed did not stop. The processing preference was not changed."
           );
         let expectedRevision = choice.expectedRevision;
-        if (choice.installCuda || switchCpu) {
-          const install = switchCpu ? deps.switchCpu! : deps.install;
+        if (choice.installCuda || switchCpu || plan) {
+          const install = plan
+            ? deps.switchMlx!.bind(undefined, plan)
+            : switchCpu
+              ? deps.switchCpu!
+              : deps.install;
           const installed = await install(
             expectedRevision,
             abort.signal,
@@ -215,7 +242,17 @@ export function createAccelerationController(
             }
           );
           snapshot = installed.snapshot;
-          if (switchCpu) {
+          if (plan) {
+            if (
+              installed.validation !== "inference" ||
+              snapshot.model.runtimeKind !== "swift-mlx" ||
+              snapshot.preference !== "auto"
+            )
+              throw new Error(
+                "Could not verify the MLX selection. Check your setup again."
+              );
+            saved = true;
+          } else if (switchCpu) {
             if (
               snapshot.model.runtimeKind === "swift-mlx" ||
               snapshot.preference !== "cpu"

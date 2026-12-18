@@ -1966,14 +1966,15 @@ export const createKoedServerManager = ({
     )
       return established;
     // The supervisor owns the release catalog, including the qualified host
-    // matrix. Only an explicit fresh MLX plan changes Desktop's legacy path.
+    // matrix. Both options on a qualified Mac come from the same provider.
     const plan = objectValue(await releaseRuntimeStatus());
     return selectDesktopRuntimeProvider({
       ...options,
       plannedEmbeddingRuntime:
-        plan?.state === "missing" && plan.embeddingRuntime === "swift-mlx"
-          ? "swift-mlx"
-          : undefined
+        plan?.state === "missing" && typeof plan.embeddingRuntime === "string"
+          ? plan.embeddingRuntime
+          : undefined,
+      pairedMac: plan?.state === "missing" && plan.pairedMac === true
     });
   };
 
@@ -6652,17 +6653,19 @@ export const createKoedServerManager = ({
     );
   };
   const installAccelerationRuntime = async (
-    mode: "core" | "cuda" | "switch-cpu",
+    mode: "core" | "cuda" | "switch-cpu" | "switch-mlx",
     expectedRevision: string,
     signal: AbortSignal,
-    onProgress: (progress: AccelerationInstallProgress) => void
+    onProgress: (progress: AccelerationInstallProgress) => void,
+    confirmMlxSwitch?: string
   ): Promise<AccelerationInstallResult> => {
+    const request = {
+      mode,
+      expectedRevision,
+      ...(confirmMlxSwitch ? { confirmMlxSwitch } : {})
+    };
     if (sourceAcceleration)
-      return sourceAcceleration.install(
-        { mode, expectedRevision },
-        signal,
-        onProgress
-      );
+      return sourceAcceleration.install(request, signal, onProgress);
     const session = await accelerationRpcSession();
     signal.throwIfAborted();
     const requestId = randomUUID();
@@ -6675,7 +6678,7 @@ export const createKoedServerManager = ({
       session,
       "acceleration",
       "install",
-      { mode, expectedRevision, requestId },
+      { ...request, requestId },
       null,
       (event) => {
         const progress = accelerationInstallProgressSchema.safeParse(
@@ -6729,6 +6732,14 @@ export const createKoedServerManager = ({
     ),
     inspect: (refresh) => accelerationRpc("inspect", { refresh }),
     save: (choice) => accelerationRpc("save", choice),
+    switchMlx: (plan, revision, signal, progress) =>
+      installAccelerationRuntime(
+        "switch-mlx",
+        revision,
+        signal,
+        progress,
+        plan
+      ),
     switchCpu: (revision, signal, progress) =>
       installAccelerationRuntime("switch-cpu", revision, signal, progress),
     install: (revision, signal, progress) =>

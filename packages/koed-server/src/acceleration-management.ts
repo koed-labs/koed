@@ -1,6 +1,10 @@
+import { previewMlxTransition } from "./mlx-migration.js";
 import { z } from "zod";
 import { resolveKoedRuntimeOwner } from "./app-runtime.js";
-import { createAccelerationInspector } from "./acceleration-inspection.js";
+import {
+  createAccelerationInspector,
+  resolveAccelerationEnvironment
+} from "./acceleration-inspection.js";
 import { resolveKoedServerConfig, writeKoedServerConfig } from "./config.js";
 import { resolveDesktopRuntimeOwner } from "./desktop-runtime-capability.js";
 import { withStoppedRuntime } from "./generation-lifecycle.js";
@@ -20,12 +24,47 @@ export function createAccelerationManagement(
   options: Parameters<typeof createAccelerationInspector>[0]
 ) {
   const inspector = createAccelerationInspector(options);
+  // Routine status polling must not start standalone PostgreSQL. A manual
+  // recheck or lifecycle change refreshes the preview. Install always rechecks.
+  let preview:
+    | { key: string; value: ReturnType<typeof previewMlxTransition> }
+    | undefined;
   const owner = options.capability
     ? resolveDesktopRuntimeOwner(options.capability, options.paths.koedHome)
     : resolveKoedRuntimeOwner();
   return {
-    ...createAccelerationInstaller(options, inspector),
-    inspect: inspector.inspect,
+    ...createAccelerationInstaller(
+      {
+        ...options,
+        environment: () => resolveAccelerationEnvironment(options)
+      },
+      inspector
+    ),
+    async inspect(refresh = false) {
+      const snapshot = await inspector.inspect(refresh);
+      if (
+        snapshot.hardware.backend === "metal" &&
+        snapshot.hardware.state === "available" &&
+        snapshot.model.runtimeKind === "llama-server" &&
+        snapshot.model.present &&
+        !snapshot.readOnlyReason
+      ) {
+        const key = snapshot.revision + ":" + snapshot.runtimeEpoch;
+        if (refresh || preview?.key !== key)
+          preview = {
+            key,
+            value: previewMlxTransition(
+              options.paths,
+              resolveAccelerationEnvironment(options),
+              owner
+            )
+          };
+        snapshot.mlxTransition = await preview.value;
+      } else {
+        preview = undefined;
+      }
+      return snapshot;
+    },
     async save(input: unknown) {
       const choice = accelerationSaveSchema.parse(input);
       return withStoppedRuntime(options.paths, owner, async () => {
@@ -147,7 +186,13 @@ export function createDesktopAccelerationRpcHandler(options: {
       installs.set(request.requestId, controller);
       task = options.manager
         .install(
-          { mode: request.mode, expectedRevision: request.expectedRevision },
+          {
+            mode: request.mode,
+            expectedRevision: request.expectedRevision,
+            ...(request.confirmMlxSwitch
+              ? { confirmMlxSwitch: request.confirmMlxSwitch }
+              : {})
+          },
           controller.signal,
           (progress) =>
             send({

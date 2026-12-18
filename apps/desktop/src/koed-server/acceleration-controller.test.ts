@@ -126,6 +126,41 @@ const fixture = (running = false) => {
 };
 
 describe("Desktop processing lifecycle", () => {
+  it("binds a stopped setup switch to its reviewed MLX plan even when auto is already saved", async () => {
+    const f = fixture();
+    f.value.snapshot.model.runtimeKind = "llama-server";
+    const planId = "c".repeat(64);
+    f.value.snapshot.mlxTransition = {
+      allowed: true,
+      planId,
+      downloadBytes: 1,
+      requiredFreeBytes: 2
+    };
+    const request: AccelerationChoice = {
+      ...choice,
+      preference: "auto",
+      confirmMlxSwitch: planId
+    };
+    f.deps.switchMlx = vi.fn(async () => {
+      f.value.snapshot.model.runtimeKind = "swift-mlx";
+      return {
+        snapshot: f.value.snapshot,
+        validation: "inference" as const,
+        changed: true
+      };
+    });
+    expect((await f.run(request)).operation?.state).toBe("failed");
+    await f.controller.applyForSetup({
+      ...request,
+      confirmMlxSwitch: "d".repeat(64)
+    });
+    expect((await f.controller.wait()).operation?.state).toBe("failed");
+    expect(f.deps.switchMlx).not.toHaveBeenCalled();
+    await f.controller.applyForSetup(request);
+    expect((await f.controller.wait()).operation?.state).toBe("complete");
+    expect(f.deps.switchMlx).toHaveBeenCalledOnce();
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
   it("blocks an unsafe CPU transition before stopping MLX", async () => {
     const f = fixture(true);
     f.value.snapshot.model.runtimeKind = "swift-mlx";
