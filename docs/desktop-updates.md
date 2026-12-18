@@ -24,10 +24,12 @@ its own collaboration broker. If another process blocks the update, local
 services keep running and Desktop can restart the broker on the next
 collaboration request. Follow the message before you retry.
 
-If macOS accepts the update but
-cannot reopen Koed, quit Koed and open it again from Applications. Do not start
-services with the bundled CLI until the update finishes. If the old version
-keeps reopening after an interruption, follow the recovery procedure below.
+If Desktop does not reopen after the update, choose **Quit Koed** from the
+menu bar icon if it is still available. Once the outgoing app quits, let macOS
+finish the update, then open Koed from Applications if it does not reopen on
+its own. Do not start services with the bundled CLI until the update finishes.
+If the old version keeps reopening after an interruption, follow the recovery
+procedure below.
 
 ## Keep local services running after quit
 
@@ -46,7 +48,8 @@ the daemon, so keep Desktop open for same-network sync.
 verify that this Desktop installation manages that daemon for the same Koed
 home. After replacement, Desktop restores a healthy detached daemon without
 requiring **Start Koed**. A running Desktop-linked runtime comes back linked;
-services you explicitly stopped stay stopped until you start them. The update
+services you explicitly stopped stay stopped until you start them. Desktop
+shows a startup state while it verifies the replacement and restores services. The update
 never stops an independently managed runtime, a runtime from another home or
 installation, or a runtime whose ownership it cannot verify.
 
