@@ -1,3 +1,4 @@
+import { MlxServerClient } from "./mlx-server.js";
 import { HttpError } from "./auth.js";
 import { type EmbeddingServiceEnv } from "./env-config.js";
 import {
@@ -27,6 +28,7 @@ export interface ChunkCandidate {
 
 export interface LlamaEmbeddingClient {
   isRunning(): boolean;
+  healthy?(): boolean;
   stop(): Promise<void>;
   // Stops an in-flight startup without letting it fall back to another child.
   shutdown?(): Promise<void>;
@@ -54,7 +56,9 @@ export class EmbeddingRuntime {
     private readonly createClient: (
       options: LlamaServerOptions
     ) => LlamaEmbeddingClient = (options) =>
-      new LlamaServerClient(config, logger, options)
+      config.runtime.kind === "swift-mlx"
+        ? new MlxServerClient(config, logger, options)
+        : new LlamaServerClient(config, logger, options)
   ) {}
 
   embeddingBatchTokenLimit(): number {
@@ -107,7 +111,7 @@ export class EmbeddingRuntime {
     return (
       !this.shuttingDown &&
       this.embeddingServer !== null &&
-      this.embeddingServer.isRunning()
+      (this.embeddingServer.healthy?.() ?? this.embeddingServer.isRunning())
     );
   }
 
@@ -121,6 +125,8 @@ export class EmbeddingRuntime {
 
   modelAcceleration(): string {
     const resolved = this.embeddingAcceleration();
+    if (resolved && this.config.runtime.kind === "swift-mlx")
+      return "metal;runtime=swift-mlx";
     return resolved ? accelerationDescription(resolved) : "loading";
   }
 
@@ -393,7 +399,7 @@ export class EmbeddingRuntime {
         file: this.config.modelFile
       },
       runtime: {
-        server: "llama-server",
+        server: this.config.runtime.kind,
         n_ctx: this.config.llamaNCtx,
         n_batch: this.config.llamaNBatch,
         batch_token_headroom: this.config.llamaBatchTokenHeadroom,
@@ -437,7 +443,7 @@ export class EmbeddingRuntime {
         key: this.config.modelKey,
         dimensions: this.config.expectedDimensions
       },
-      runtime: { server: "llama-server" }
+      runtime: { server: this.config.runtime.kind }
     });
   }
 

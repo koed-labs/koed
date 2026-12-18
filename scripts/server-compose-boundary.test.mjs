@@ -50,3 +50,27 @@ test("server Compose requires the token pepper but no Personal API Token", async
   assert.match(compose, /API_TOKEN_PEPPER: \$\{API_TOKEN_PEPPER\}/);
   assert.doesNotMatch(compose, /^\s+MEMORY_API_TOKEN:/m);
 });
+
+test("server Compose retains the Linux llama-server defaults independently of the Mac installer", async () => {
+  const compose = await readFile(
+    "examples/server-compose/docker-compose.yml",
+    "utf8"
+  );
+  assert.ok(
+    compose.includes("EMBEDDING_SERVICE_URL: http://embedding-service:8000")
+  );
+  assert.ok(
+    compose.includes(
+      "KOED_EMBEDDING_ACCELERATION: ${KOED_EMBEDDING_ACCELERATION:-cpu}"
+    )
+  );
+  assert.ok(
+    compose.includes(
+      "LLAMA_SERVER_BINARY: ${EMBEDDING_LLAMA_SERVER_BINARY:-/opt/llama.cpp/llama-server}"
+    )
+  );
+  assert.doesNotMatch(
+    compose,
+    /KOED_INTERNAL_(EMBEDDING_RUNTIME|MLX_BINARY)|swift-mlx/
+  );
+});

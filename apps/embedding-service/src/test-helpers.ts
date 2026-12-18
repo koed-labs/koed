@@ -4,6 +4,7 @@ import { createEmbeddingLogger } from "./logging.js";
 export const testConfig = (
   overrides: Partial<EmbeddingServiceEnv> = {}
 ): EmbeddingServiceEnv => ({
+  runtime: { kind: "llama-server" },
   host: "127.0.0.1",
   port: 3800,
   modelKey: "qwen3-0.6b",

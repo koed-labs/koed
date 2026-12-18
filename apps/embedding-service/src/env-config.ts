@@ -2,7 +2,13 @@ import { cpus } from "node:os";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
+import {
+  mlxCheckpoint,
+  mlxCheckpointHash,
+  mlxModelKey,
+  verifyMlxCheckpoint,
+  resolveSupportedEmbeddingModelConfig
+} from "@koed-labs/shared";
 import { loadExplicitServiceEnvFile } from "@koed-labs/shared/env-file";
 import type { AccelerationPolicy } from "./acceleration.js";
 import { resourceProfileValues } from "@koed-labs/shared/resource-profiles";
@@ -15,6 +21,7 @@ export interface SupportedEmbeddingModel {
 }
 
 export interface EmbeddingServiceEnv {
+  runtime: { kind: "llama-server" } | { kind: "swift-mlx"; binary: string };
   host: string;
   port: number;
   modelKey: string;
@@ -54,6 +61,12 @@ export const SUPPORTED_EMBEDDING_MODELS: Record<
   string,
   SupportedEmbeddingModel
 > = {
+  [mlxModelKey]: {
+    key: mlxModelKey,
+    repo: mlxCheckpoint.repo,
+    file: "model.safetensors",
+    dimensions: 1024
+  },
   "qwen3-0.6b": {
     key: "qwen3-0.6b",
     repo: "Qwen/Qwen3-Embedding-0.6B-GGUF",
@@ -225,9 +238,15 @@ export const verifyEmbeddingModelArtifact = async (
   config: Pick<
     EmbeddingServiceEnv,
     "modelPath" | "modelFile" | "modelArtifactSha256"
-  >
+  > &
+    Partial<Pick<EmbeddingServiceEnv, "runtime">>
 ): Promise<void> => {
   const modelPath = config.modelPath ?? `/models/${config.modelFile}`;
+  if (config.runtime?.kind === "swift-mlx") {
+    if (config.modelArtifactSha256 !== mlxCheckpointHash || !config.modelPath)
+      throw new Error("Swift MLX requires the pinned checkpoint.");
+    return verifyMlxCheckpoint(config.modelPath);
+  }
   const actualArtifactSha256 = await sha256File(modelPath);
   if (actualArtifactSha256 !== config.modelArtifactSha256) {
     throw new Error(
@@ -251,6 +270,12 @@ export const resolveEnv = (
       "EMBEDDING_MODEL_KEY",
       "EMBEDDING_MODEL"
     ]) ?? DEFAULT_EMBEDDING_MODEL_KEY;
+  const runtimeKind =
+    trim(environment.KOED_INTERNAL_EMBEDDING_RUNTIME) ?? "llama-server";
+  if (runtimeKind !== "swift-mlx" && runtimeKind !== "llama-server")
+    throw new Error("Unknown embedding runtime.");
+  if ((modelKey === mlxModelKey) !== (runtimeKind === "swift-mlx"))
+    throw new Error("Embedding runtime and model format do not match.");
   const modelConfig = SUPPORTED_EMBEDDING_MODELS[modelKey];
   if (!modelConfig) {
     throw new Error(
@@ -312,7 +337,27 @@ export const resolveEnv = (
   );
 
   const cpuCount = cpus().length || 1;
+  const policy = accelerationPolicy(
+    environment.KOED_EMBEDDING_ACCELERATION,
+    "KOED_EMBEDDING_ACCELERATION"
+  );
+  const binary = trim(environment.KOED_INTERNAL_MLX_BINARY);
+  const mlx = runtimeKind === "swift-mlx";
+  if (
+    mlx &&
+    (!binary ||
+      !trim(environment.MODEL_PATH) ||
+      configuredArtifactSha256.toLowerCase() !== mlxCheckpointHash ||
+      !["metal", "auto"].includes(policy) ||
+      trim(environment.KOED_EMBEDDING_DEVICE))
+  ) {
+    throw new Error(
+      "Swift MLX requires the installed checkpoint, executable and automatic Metal device selection."
+    );
+  }
   return {
+    runtime:
+      mlx && binary ? { kind: "swift-mlx", binary } : { kind: "llama-server" },
     host:
       firstEnv(environment, [
         "KOED_EMBEDDING_HOST",
@@ -338,24 +383,23 @@ export const resolveEnv = (
       "KOED_EMBEDDING_MODEL_PATH"
     ]),
     modelName: modelConfig.key,
-    modelArtifact:
-      firstEnv(environment, [
-        "MODEL_ARTIFACT",
-        "EMBEDDING_MODEL_ARTIFACT",
-        "KOED_EMBEDDING_MODEL_URL"
-      ]) ?? canonicalModel.artifact,
-    modelArtifactRevision:
-      firstEnv(environment, [
-        "MODEL_ARTIFACT_REVISION",
-        "EMBEDDING_MODEL_ARTIFACT_REVISION"
-      ]) ?? canonicalModel.artifactRevision,
+    modelArtifact: mlx
+      ? canonicalModel.artifact
+      : (firstEnv(environment, [
+          "MODEL_ARTIFACT",
+          "EMBEDDING_MODEL_ARTIFACT",
+          "KOED_EMBEDDING_MODEL_URL"
+        ]) ?? canonicalModel.artifact),
+    modelArtifactRevision: mlx
+      ? canonicalModel.artifactRevision
+      : (firstEnv(environment, [
+          "MODEL_ARTIFACT_REVISION",
+          "EMBEDDING_MODEL_ARTIFACT_REVISION"
+        ]) ?? canonicalModel.artifactRevision),
     modelArtifactSha256: configuredArtifactSha256.toLowerCase(),
     modelTokenizer: canonicalModel.tokenizer,
     modelTokenizerRevision: canonicalModel.tokenizerRevision,
-    embeddingAccelerationPolicy: accelerationPolicy(
-      environment.KOED_EMBEDDING_ACCELERATION,
-      "KOED_EMBEDDING_ACCELERATION"
-    ),
+    embeddingAccelerationPolicy: policy,
     embeddingAccelerationDevice:
       trim(environment.KOED_EMBEDDING_DEVICE) ?? null,
     embeddingGpuIdleUnloadSeconds: nonNegativeIntAlias(
