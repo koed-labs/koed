@@ -135,6 +135,35 @@ even if ordinary startup could fall back to CPU. Validation never downloads
 assets or changes the selection. The Linux validator still requires a
 trusted staged runtime root.
 
+## Migration qualification
+
+The current installer preserves existing GGUF installations. Qualify the
+[opt-in migration](adr/0031-verified-embedding-acceleration.md#opt-in-gguf-to-mlx-migration)
+separately from fresh installs, on both Desktop and headless packages.
+
+Leave the migration field absent until these checks pass. Approval is specific
+to a paired release catalog. The host entry under `macos.mlx.qualifiedHosts`
+must include a `migration` object whose `sourceRecipeId` matches the GGUF
+core recipe and whose `rule` matches the compiled `localMlxRule` digest.
+The rule binds the tested GGUF processing epoch and MLX checkpoint. Changing
+either requires fresh qualification. Never backfill the epoch from a model
+name, dimensions or a sample of matching results.
+
+Use the [stopped installation procedure](running-koed.md#switch-an-existing-local-gguf-index-to-mlx)
+with a disposable database containing verified local GGUF writes. Exercise
+the same checks with the model cached and with the model absent.
+
+- Confirm that upgrades and unattended setup keep GGUF. Reject unverified
+  source rows, changed pins, stale plans and incompatible Operator settings.
+- Check cancellation, failed Metal inference and interruption across activation.
+  After restart, the selected runtime and retrieval rule must agree.
+- Compare vector fingerprints and provenance before and after migration.
+  Verify zero re-embedding of unchanged rows, then add MLX rows and repeat
+  the retrieval checks above on both the original and mixed indexes.
+- Verify access boundaries, deduplication, pending work and offline restart.
+  Confirm that sync and import still reject incompatible artifacts and that
+  switching back after MLX writes cannot silently hide memories.
+
 ## Apple M2 development evidence
 
 The first clean builds on 18 December 2026 had different digests because
