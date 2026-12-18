@@ -15,12 +15,18 @@ export const createCompiledNativeCatalog = (linux, macos) => {
     linux,
     macos
   });
-  if (!compiled.linux?.cuda || !compiled.macos)
+  if (
+    !compiled.linux?.cuda ||
+    !compiled.macos ||
+    !("llamaCpp" in compiled.macos.core.components)
+  )
     throw new Error("All required native packages must be present.");
   return compiled;
 };
 
 const symbol = "productionNativeRuntimeCatalog";
+const macNativeAsset =
+  /^(?:koed-native-core-.*-macos-arm64\.tar\.gz(?:\.sha256)?|native-core-manifest-(?:.*-)?macos-arm64\.json)$/;
 const validateCatalog = (value) =>
   value?.schemaVersion === 2
     ? validateCompiledNativeRuntimeCatalog(value)
@@ -64,16 +70,16 @@ export function verifyDraftNativePins(
     throw new Error("A schema 2 native release catalog is required.");
   if (
     validated.schemaVersion !== 2 &&
-    assets.some((asset) =>
-      /^(?:koed-native-core-.*-macos-arm64\.tar\.gz|native-core-manifest-macos-arm64\.json)$/.test(
-        asset.name
-      )
-    )
+    assets.some(({ name }) => macNativeAsset.test(name))
   )
     throw new Error("macOS native assets require a schema 2 release catalog.");
   const linux = validated.schemaVersion === 2 ? validated.linux : validated;
   const macos = validated.schemaVersion === 2 ? validated.macos : null;
-  if (!linux?.cuda || (validated.schemaVersion === 2 && !macos))
+  if (
+    !linux?.cuda ||
+    (validated.schemaVersion === 2 &&
+      (!macos || !("llamaCpp" in macos.core.components)))
+  )
     throw new Error(
       "The release CLI must include all required native packages."
     );
@@ -109,8 +115,32 @@ export function verifyDraftNativePins(
         ]
       : [])
   ];
+  if (macos?.mlx)
+    pins.push({
+      kind: "core",
+      pin: macos.mlx.core,
+      platform: "macos-arm64",
+      manifestName: "native-core-manifest-mlx-macos-arm64.json"
+    });
+  const reviewedMacAssets = new Set();
   for (const { kind, pin, platform, manifestName } of pins) {
     const archive = `koed-native-${kind}-${pin.recipeId}-${platform}.tar.gz`;
+    if (platform === "macos-arm64") {
+      reviewedMacAssets.add(archive);
+      reviewedMacAssets.add(archive + ".sha256");
+      reviewedMacAssets.add(manifestName);
+      const checksum = hashes.get(archive + ".sha256");
+      if (
+        checksum &&
+        checksum !==
+          createHash("sha256")
+            .update(`${pin.sha256}  ${archive}\n`)
+            .digest("hex")
+      )
+        throw new Error(
+          "Published macOS archive checksum conflicts with its pin."
+        );
+    }
     if (
       pin.url !==
         `https://github.com/koed-labs/koed/releases/download/v${version}/${archive}` ||
@@ -161,4 +191,7 @@ export function verifyDraftNativePins(
         "Published native manifest conflicts with compiled identity or contracts."
       );
   }
+  for (const { name } of assets)
+    if (macNativeAsset.test(name) && !reviewedMacAssets.has(name))
+      throw new Error("Unlisted macOS native asset in product draft: " + name);
 }

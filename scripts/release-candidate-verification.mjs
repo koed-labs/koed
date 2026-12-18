@@ -289,9 +289,13 @@ const inspectDesktop = (expected, root, catalogPath) => {
   };
 };
 
-const validateMacosApproval = (snapshot, expected) => {
+const validateMacosApproval = (
+  snapshot,
+  expected,
+  name = "koed-private-frozen-macos-native-runtime"
+) => {
   const artifacts = expected.artifacts.filter(
-    (artifact) => artifact.name === "koed-private-frozen-macos-native-runtime"
+    (artifact) => artifact.name === name
   );
   if (artifacts.length !== 1)
     fail("Missing or duplicate frozen macOS artifact identity.");
@@ -307,31 +311,39 @@ const verifyMacosCandidate = async (
   root,
   catalog
 ) => {
-  const artifact = validateMacosApproval(snapshot, expected);
-  const zip = resolve(root, "private-frozen-macos.zip");
-  await writeCandidateAsset(
-    await readers.getArtifactArchive(expected.repository, artifact.id),
-    zip
-  );
-  const inventory = await readFrozenInventoryEvidence({
-    archivePath: zip,
-    artifactDigest: artifact.digest,
-    version: expected.version
-  });
-  const pin = catalog.macos.core;
-  await verifyApprovedMacosCore({
-    archivePath: resolve(
-      root,
-      `koed-native-core-${pin.recipeId}-macos-arm64.tar.gz`
-    ),
-    externalManifestPath: resolve(
-      root,
-      "native-core-manifest-macos-arm64.json"
-    ),
-    fullInventory: inventory,
-    approvedSha256: coreRecipeId(inventory),
-    pin
-  });
+  const verify = async (pin, variant) => {
+    const artifact = validateMacosApproval(
+      snapshot,
+      expected,
+      `koed-private-frozen-macos-${variant}native-runtime`
+    );
+    const zip = resolve(root, `private-frozen-${variant}macos.zip`);
+    await writeCandidateAsset(
+      await readers.getArtifactArchive(expected.repository, artifact.id),
+      zip
+    );
+    const inventory = await readFrozenInventoryEvidence({
+      archivePath: zip,
+      artifactDigest: artifact.digest,
+      version: expected.version
+    });
+
+    await verifyApprovedMacosCore({
+      archivePath: resolve(
+        root,
+        `koed-native-core-${pin.recipeId}-macos-arm64.tar.gz`
+      ),
+      externalManifestPath: resolve(
+        root,
+        `native-core-manifest-${variant}macos-arm64.json`
+      ),
+      fullInventory: inventory,
+      approvedSha256: coreRecipeId(inventory),
+      pin
+    });
+  };
+  await verify(catalog.macos.core, "");
+  if (catalog.macos.mlx) await verify(catalog.macos.mlx.core, "mlx-");
 };
 
 // The installer asset must be exactly the reviewed template rendered with the

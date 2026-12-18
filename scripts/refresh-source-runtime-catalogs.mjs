@@ -210,6 +210,13 @@ export async function refreshSourceRuntimeCatalogs({
             ]
           : [])
       ];
+      if (twoPlatform && publishedCatalog.macos?.mlx)
+        pins.push([
+          "core",
+          publishedCatalog.macos.mlx.core,
+          "macos-arm64",
+          "native-core-manifest-mlx-macos-arm64.json"
+        ]);
       for (const [kind, pin, platform, manifestName] of pins) {
         const archive = assetFor(
           release,

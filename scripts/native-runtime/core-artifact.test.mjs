@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import * as linuxCoreBuilder from "./build-core-linux-x64.mjs";
 import {
+  assertMacLicenses,
   coreInventory,
   coreRecipeId,
   freezeCore,
@@ -379,4 +380,47 @@ test("core packaging enforces both size budgets", () => {
     () => packageFrozenCore({ runtimeRoot, outDir: out, maxArchiveBytes: 1 }),
     /budget/
   );
+});
+
+test("macOS MLX admission requires Swift and vendored notices", () => {
+  mkdirSync("scratch", { recursive: true });
+  const root = mkdtempSync(resolve("scratch", "mac-licenses-"));
+  roots.push(root);
+  const inventory = [{ path: "mlx", type: "directory" }];
+  for (const name of [
+    "openssl/LICENSE.txt",
+    "postgres/COPYRIGHT",
+    "pgvector/LICENSE",
+    "mlx/LICENSE",
+    "mlx/NOTICE.txt",
+    "mlx-swift/LICENSE",
+    "mlx-swift-lm/LICENSE",
+    "swift-nio/LICENSE",
+    "swift-system/LICENSE",
+    "swift-atomics/LICENSE",
+    "swift-collections/LICENSE",
+    "swift-numerics/LICENSE",
+    "swift-syntax/LICENSE",
+    "mlx-c/LICENSE",
+    "metal-cpp/LICENSE.txt",
+    "fmt/LICENSE",
+    "json/LICENSE.MIT",
+    "swift-nio/NOTICE.txt",
+    "llhttp/LICENSE"
+  ]) {
+    const path = "third-party-licenses/" + name;
+    mkdirSync(dirname(resolve(root, path)), { recursive: true });
+    writeFileSync(resolve(root, path), "fixture");
+    inventory.push({ path, type: "file", bytes: 7 });
+  }
+  assertMacLicenses(root, inventory);
+  for (const entry of inventory.slice(1))
+    assert.throws(
+      () =>
+        assertMacLicenses(
+          root,
+          inventory.filter((item) => item !== entry)
+        ),
+      /Missing or empty macOS license/
+    );
 });

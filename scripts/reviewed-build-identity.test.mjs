@@ -201,6 +201,33 @@ test("createReviewedBuildIdentity binds approved outputs to the current attempt 
       evidence: "koed-desktop-linux-x64.evidence.json",
       asarEntry: "resources/app.asar"
     });
+
+    const mlxEvidence = "koed-private-frozen-macos-mlx-native-runtime";
+    writeFileSync(
+      resolve(
+        retryInput.root,
+        "koed-macos-native-packages/native-core-manifest-mlx-macos-arm64.json"
+      ),
+      "candidate"
+    );
+    assert.throws(
+      () => createIdentity(f, retryInput),
+      /koed-private-frozen-macos-mlx-native-runtime/
+    );
+    const artifact = {
+      ...retryInput.artifacts.at(-1),
+      id: approvedNames.length + 1,
+      name: mlxEvidence
+    };
+    retryInput.artifacts.push(artifact);
+    const paired = createIdentity(f, retryInput);
+    assert.equal(paired.artifacts.at(-1).name, mlxEvidence);
+    assert(!paired.assets.some(({ name }) => name.includes("private-frozen")));
+    artifact.expired = true;
+    assert.throws(
+      () => createIdentity(f, retryInput),
+      /koed-private-frozen-macos-mlx-native-runtime/
+    );
   } finally {
     f.cleanup();
   }
