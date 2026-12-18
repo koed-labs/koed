@@ -1,3 +1,4 @@
+import { embeddingProvenanceSql } from "./embedding-provenance-sql.js";
 import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import {
   encryptedConversationItemSource,
@@ -209,6 +210,7 @@ import {
   decideConversationItemPresentation,
   DEFAULT_EMBEDDING_QUERY_INSTRUCTION,
   formatEmbeddingRetrievalQuery,
+  matchesEmbeddingResponse,
   resolveSupportedEmbeddingModelConfig,
   pdsArtifactCompatibilityHash,
   lcmCompactionQueueJobId,
@@ -3480,6 +3482,7 @@ const embedTexts = async (
     dimensions?: number;
     vectors?: number[][];
     measuredTokens?: number | null;
+    artifactHash?: string;
     detail?: string;
   };
 
@@ -3490,7 +3493,12 @@ const embedTexts = async (
   }
   if (
     !payload.model ||
-    !payload.dimensions ||
+    !matchesEmbeddingResponse(
+      localEmbeddingModel(),
+      payload.model,
+      payload.artifactHash
+    ) ||
+    payload.dimensions !== localEmbeddingDimensions() ||
     !Array.isArray(payload.vectors)
   ) {
     throw new Error("embedding service returned an invalid response");
@@ -12149,6 +12157,7 @@ export const createMemorySourceRepository = (
                   and me.embedding_model = $5
                   and me.embedding_dimensions = $6
                   and me.embedding_version = $7
+                  and ${embeddingProvenanceSql("me")}
                   and (
                     (
                       me.memory_node_id is not null

@@ -4,6 +4,7 @@ import type {
   MemorySourceRepository
 } from "@koed-labs/db";
 import {
+  matchesEmbeddingResponse,
   fetchBoundedJsonObject,
   teamSemanticEmbeddingGeneration,
   type KoedWorkClass
@@ -133,7 +134,8 @@ const parseEmbeddingResponse = (
   const { model, dimensions, measuredTokens, vectors, chunks } = payload;
   const hasChunks = Array.isArray(chunks) && chunks.length > 0;
   if (
-    model !== expectedModel ||
+    !matchesEmbeddingResponse(expectedModel, model, payload.artifactHash) ||
+    typeof model !== "string" ||
     dimensions !== expectedDimensions ||
     (measuredTokens !== null &&
       (typeof measuredTokens !== "number" ||

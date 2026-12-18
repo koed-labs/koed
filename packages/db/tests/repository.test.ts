@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { unresolvedTeamRepositorySnapshot } from "@koed-labs/shared";
 import {
   createHash,
@@ -63,6 +65,7 @@ import {
   conversationSourceRewriteGenerationId,
   canonicalizePdsJson,
   createPdsArtifactRecord,
+  verifyPdsArtifactRecord,
   createLocalTestKeyEnvelopeEncryptionProvider,
   createManagedKmsEnvelopeEncryptionProvider,
   crossIdentitySyncDigest,
@@ -411,6 +414,9 @@ describeDb("memory repository visibility", () => {
       return new Response(
         JSON.stringify({
           model: process.env.EMBEDDING_MODEL ?? "qwen3-0.6b",
+          artifactHash: resolveSupportedEmbeddingModelConfig(
+            process.env.EMBEDDING_MODEL
+          ).defaultArtifactSha256,
           dimensions,
           vectors: [vector]
         }),
@@ -19679,6 +19685,70 @@ describeDb("memory repository visibility", () => {
     expect(recall.results).toEqual([]);
   });
 
+  it.each(["qwen3-0.6b", "qwen3-0.6b-mlx-8bit"])(
+    "isolates Personal ranking from higher-scoring same-width vectors for %s",
+    async (key) => {
+      process.env.EMBEDDING_MODEL = key;
+      process.env.EMBEDDING_SERVICE_URL = "http://embedding.test";
+      const owner = await repo.createUser({
+        email: `ranking-${randomUUID()}@example.com`
+      });
+      const engine = createMemoryEngine(repo);
+      const projectId = `mixed-${randomUUID()}`;
+      const valid = await captureProjectEvent(engine, owner.id, {
+        projectId,
+        content: "Indexed orchard note."
+      });
+      const other = await captureProjectEvent(engine, owner.id, {
+        projectId,
+        content: "Unrelated hills note."
+      });
+      const sources = await repo.listSourcesNeedingEmbeddings(500);
+      const peer = key === "qwen3-0.6b" ? "qwen3-0.6b-mlx-8bit" : "qwen3-0.6b";
+      for (const [event, modelKey, similarity] of [
+        [valid, key, 0.8],
+        [other, peer, 1]
+      ] as const) {
+        const model = resolveSupportedEmbeddingModelConfig(modelKey);
+        const source = sources.find((s) => s.sourceId === event.id);
+        expect(source).toBeDefined();
+        await repo.upsertSourceEmbedding({
+          source: source!,
+          model: model.key,
+          version: model.key,
+          modelArtifactHash: model.defaultArtifactSha256,
+          tokenizer: model.tokenizer,
+          dimensions: 1024,
+          inputTransform: model.inputTransform,
+          pooling: model.pooling,
+          normalization: model.normalization,
+          vector: [
+            similarity,
+            Math.sqrt(1 - similarity ** 2),
+            ...Array.from({ length: 1022 }, () => 0)
+          ]
+        });
+      }
+      const mock = mockEmbeddingQuery();
+      try {
+        const result = await engine.searchMemory({
+          requesterContext: { userId: owner.id },
+          query: "synthetic search",
+          scope: "personal",
+          searchDomain: "project",
+          projectId: projectScope(projectId),
+          retrievalStage: "fresh_pending_search",
+          strictLimit: true,
+          limit: 1
+        });
+        expect(mock).toHaveBeenCalled();
+        expect(result.results.map((item) => item.sourceId)).toEqual([valid.id]);
+      } finally {
+        mock.mockRestore();
+      }
+    }
+  );
+
   it("can inspect fresh embedded memory events before LCM nodes exist", async () => {
     const alice = await repo.createUser({
       email: `alice-fresh-event-${randomUUID()}@example.com`
@@ -38515,6 +38585,38 @@ describeDb("memory repository visibility", () => {
       contentHash: eventContentHash
     });
     const producerKeys = generateKeyPairSync("ed25519");
+    // An opt-in release check uses the actual GGUF peer's codec and
+    // importer. Normal CI exercises both contracts with the current code.
+    const legacyRoot = process.env.KOED_TEST_PDS_PEER_ROOT;
+    const loadRelease = createRequire(import.meta.url);
+    const legacyCodec = legacyRoot
+      ? (loadRelease(
+          resolve(
+            legacyRoot,
+            "node_modules/@koed-labs/shared/dist/personal-device-artifact.js"
+          )
+        ) as {
+          createPdsArtifactRecord: typeof createPdsArtifactRecord;
+          verifyPdsArtifactRecord: typeof verifyPdsArtifactRecord;
+        })
+      : undefined;
+    const legacyReceiver =
+      legacyRoot && process.env.EMBEDDING_MODEL === "qwen3-0.6b";
+    const receiver = legacyReceiver
+      ? (
+          loadRelease(
+            resolve(
+              legacyRoot!,
+              "node_modules/@koed-labs/db/dist/personal-device-artifact-repository.js"
+            )
+          ) as typeof import("../src/personal-device-artifact-repository.js")
+        ).createPersonalDeviceArtifactRepository(pool, {
+          getEmbeddableSource: (type, id) => repo.getEmbeddableSource(type, id)
+        })
+      : repo;
+    const verify = legacyReceiver
+      ? legacyCodec!.verifyPdsArtifactRecord
+      : verifyPdsArtifactRecord;
     const createRecord = (
       contract:
         | typeof eventContract
@@ -38540,8 +38642,16 @@ describeDb("memory repository visibility", () => {
           },
       workIdentity: string,
       payload: Parameters<typeof createPdsArtifactRecord>[0]["payload"]
-    ) =>
-      createPdsArtifactRecord({
+    ) => {
+      const legacyProducer =
+        legacyCodec &&
+        (contract.artifactClass === "memory_embedding/v1"
+          ? contract.modelKey === "qwen3-0.6b"
+          : !legacyReceiver);
+      const encode = legacyProducer
+        ? legacyCodec.createPdsArtifactRecord
+        : createPdsArtifactRecord;
+      return encode({
         groupId: group.groupId,
         workIdentity,
         sourcePackageId,
@@ -38556,6 +38666,7 @@ describeDb("memory repository visibility", () => {
         createdAt: sourceTime,
         producerSigningPrivateKey: producerKeys.privateKey
       });
+    };
     const importRecord = async (
       record: ReturnType<typeof createPdsArtifactRecord>
     ) => {
@@ -38577,7 +38688,7 @@ describeDb("memory repository visibility", () => {
           workerId
         ]
       );
-      return repo.importPdsPortableArtifact({
+      return receiver.importPdsPortableArtifact({
         userId: owner.id,
         groupId: group.groupId,
         inboxId: inbox.rows[0]!.id,
@@ -38585,7 +38696,7 @@ describeDb("memory repository visibility", () => {
         transportManifestHash: createHash("sha256")
           .update(record.manifest.artifactId)
           .digest("base64url"),
-        record,
+        record: verify(record, producerKeys.publicKey),
         encryptedEnvelope: { ciphertext: record.manifest.artifactId }
       });
     };
@@ -38665,6 +38776,47 @@ describeDb("memory repository visibility", () => {
     });
     const embeddingItem = embeddingRecord.payload
       .items[0] as PdsPortableMemoryEmbeddingV1;
+    // A peer on the other Qwen artifact can send the same Memory Event,
+    // but its 1024-wide derivative cannot satisfy the local claim.
+    const peer = resolveSupportedEmbeddingModelConfig(
+      model.key === "qwen3-0.6b" ? "qwen3-0.6b-mlx-8bit" : "qwen3-0.6b"
+    );
+    const peerContract = {
+      ...embeddingContract,
+      modelKey: peer.key,
+      modelArtifactHash: peer.defaultArtifactSha256,
+      tokenizer: peer.tokenizer,
+      embeddingVersion: peer.key
+    };
+    const peerId = pdsPortableMemoryEmbeddingId({
+      logicalSourceType: "memory_event",
+      logicalSourceId: logicalEventId,
+      sourceContentHash: eventContentHash,
+      sourceChunkIndex: "0",
+      sourceChunkCount: "1",
+      canonicalSourceTextHash,
+      compatibilityContractHash: pdsArtifactCompatibilityHash(peerContract),
+      vectorHash
+    });
+    const incompatible = createRecord(peerContract, peerId, {
+      artifactClass: "memory_embedding/v1",
+      items: [{ ...embeddingItem, logicalEmbeddingId: peerId }]
+    });
+    await expect(importRecord(incompatible)).resolves.toEqual({
+      state: "incompatible",
+      localSourceId: null
+    });
+    const localVectors = async () =>
+      (
+        await pool.query<{
+          embedding_model: string;
+          model_artifact_hash: string | null;
+        }>(
+          "select embedding_model,model_artifact_hash from memory_embeddings where memory_event_id=$1",
+          [importedEvent.localSourceId]
+        )
+      ).rows;
+    expect(await localVectors()).toEqual([]);
     const wrongCanonicalSourceTextHash = createHash("sha256")
       .update("Different canonical source")
       .digest("base64url");
@@ -38705,6 +38857,15 @@ describeDb("memory repository visibility", () => {
     const importedEmbedding = await importRecord(embeddingRecord);
     expect(importedEmbedding.state).toBe("ready");
     expect(typeof importedEmbedding.localSourceId).toBe("string");
+    await expect(importRecord(embeddingRecord)).resolves.toEqual(
+      importedEmbedding
+    );
+    expect(await localVectors()).toEqual([
+      {
+        embedding_model: model.key,
+        model_artifact_hash: embeddingContract.modelArtifactHash
+      }
+    ]);
     const embeddingFetch = mockEmbeddingQuery();
     try {
       const recall = await repo.searchMemoryNodes(

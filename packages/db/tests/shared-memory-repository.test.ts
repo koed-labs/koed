@@ -23,6 +23,7 @@ import {
   CAPTURED_SESSION_SYNC_POLICY_VERSION,
   PRIVACY_REPLACEMENT_CONTRACT_VERSION,
   teamSemanticEmbeddingGeneration,
+  resolveSupportedEmbeddingModelConfig,
   createLocalTestKeyEnvelopeEncryptionProvider,
   crossIdentitySyncDigest,
   sharingRuleSourceIdentityHash,
@@ -8830,6 +8831,87 @@ describeDb("Shared Memory repository", () => {
       active_mapping_count: "1",
       active_mapping_cursor: "3"
     });
+  });
+
+  it("filters conflicting Qwen generations before Team ranking and score scans", async () => {
+    const fixture = await createWorkspaceFixture();
+    const models = ["qwen3-0.6b", "qwen3-0.6b-mlx-8bit"];
+    const cases: {
+      grant: GrantFixture;
+      vector: number[];
+      model: string;
+      version: string;
+    }[] = [];
+    for (const key of models) {
+      const config = resolveSupportedEmbeddingModelConfig(key);
+      const grant = await createGrant(fixture, { label: key });
+      await materialize(fixture, grant);
+      const vector = Array.from({ length: 1024 }, (_, i) =>
+        i === cases.length ? 1 : 0
+      );
+      const version = teamSemanticEmbeddingGeneration({
+        ...config,
+        model: config.key
+      });
+      const items = await repository.listPendingSharedMemorySemanticItems({
+        limit: 100
+      });
+      const matching = items.filter(
+        (item) => item.shareGrantId === grant.shareGrantId
+      );
+      expect(matching.length).toBeGreaterThan(0);
+      for (const item of matching) {
+        expect(
+          await repository.storeSharedMemorySemanticEmbedding({
+            semanticItemId: item.semanticItemId,
+            contentHash: item.contentHash,
+            model: config.key,
+            dimensions: 1024,
+            version,
+            vector
+          })
+        ).toBe(true);
+      }
+      cases.push({ grant, vector, model: config.key, version });
+    }
+    for (const [index, current] of cases.entries()) {
+      const other = cases[1 - index]!;
+      const input = {
+        teamWorkspaceId: fixture.teamWorkspaceId,
+        queryVector: other.vector,
+        model: current.model,
+        dimensions: 1024 as const,
+        version: current.version,
+        limit: 1,
+        strictLimit: true,
+        searchDomain: "global" as const
+      };
+      const search = (userId: string) =>
+        repository.searchAuthorizedSharedMemorySemanticItems(
+          actor(userId),
+          input
+        );
+      const hits = await search(fixture.readerUserId);
+      expect(hits.map((hit) => hit.shareGrantId)).toEqual([
+        current.grant.shareGrantId
+      ]);
+      expect(await search(fixture.outsiderUserId)).toEqual([]);
+      const scores = await repository.scanAuthorizedSharedMemorySemanticItems(
+        actor(fixture.readerUserId),
+        input
+      );
+      expect(scores).toHaveLength(1);
+      expect(scores[0]!.topScore).toBeCloseTo(0);
+      expect(
+        await repository.searchAuthorizedSharedMemorySemanticItems(
+          actor(fixture.readerUserId),
+          {
+            ...input,
+            version: other.version
+          }
+        )
+      ).toEqual([]);
+    }
   });
 
   it("lists and reads active Memory Event, leaf, and rollup timelines from encrypted storage", async () => {

@@ -1,3 +1,4 @@
+import { embeddingProvenanceSql } from "./embedding-provenance-sql.js";
 import { resolvePiToolProvenance } from "@koed-labs/shared";
 import { sharingRulePublisherSql } from "./sharing-rule-publisher.js";
 import { readSharingRulePublisher } from "./sharing-rule-publisher.js";
@@ -25132,6 +25133,7 @@ export const createSharedMemoryRepository = (
                          and access.access='write' and access.can_share_owned_memory=true
                       where embedding.owner_user_id=$1 and embedding.visibility='personal'
                         and embedding.embedding_model=$2 and embedding.embedding_dimensions=$3
+                        and ${embeddingProvenanceSql("embedding")}
                         and embedding.invalidated_at is null
                         and embedding.personal_deleted_at is null
                         and embedding.source_chunk_index=0 and embedding.source_chunk_count=1
@@ -25418,6 +25420,7 @@ export const createSharedMemoryRepository = (
             where id=$1 and visibility='personal'
               and owner_user_id=$4
               and embedding_model=$2 and embedding_dimensions=$3
+              and ${embeddingProvenanceSql("")}
               and invalidated_at is null
               and personal_deleted_at is null
             limit 1

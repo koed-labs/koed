@@ -686,6 +686,26 @@ describe("PDS semantic capability", () => {
   const model = resolveSupportedEmbeddingModelConfig("qwen3-0.6b");
   const modelArtifactHash = model.defaultArtifactSha256;
 
+  it("distinguishes GGUF and MLX capabilities on same-width peers", () => {
+    const mlx = resolveSupportedEmbeddingModelConfig("qwen3-0.6b-mlx-8bit");
+    const check = (configured: typeof model, actual: typeof model) =>
+      resolvePdsEmbeddingCapability({
+        model: configured,
+        modelArtifactHash: configured.defaultArtifactSha256,
+        status: {
+          enabled: true,
+          healthy: true,
+          model: actual.key,
+          dimensions: actual.dimensions
+        }
+      });
+    expect(check(model, mlx).readiness).toBe("unavailable");
+    expect(check(mlx, model).readiness).toBe("unavailable");
+    expect(check(mlx, mlx).readiness).toBe("ready");
+    expect(check(mlx, mlx).compatibilityContractHash).not.toBe(
+      check(model, model).compatibilityContractHash
+    );
+  });
   it("advertises readiness only for the exact healthy embedding runtime", () => {
     const capability = resolvePdsEmbeddingCapability({
       model,

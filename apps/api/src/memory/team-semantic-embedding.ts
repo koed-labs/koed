@@ -1,4 +1,5 @@
 import {
+  matchesEmbeddingResponse,
   formatEmbeddingRetrievalQuery,
   resolveSupportedEmbeddingModelConfig,
   teamSemanticEmbeddingGeneration
@@ -83,7 +84,11 @@ export const embedTeamSemanticQuery = async (
     ? payload.vectors[0]
     : undefined;
   if (
-    payload.model !== configured.key ||
+    !matchesEmbeddingResponse(
+      configured.key,
+      payload.model,
+      payload.artifactHash
+    ) ||
     payload.dimensions !== configured.dimensions ||
     !Array.isArray(vector) ||
     vector.length !== configured.dimensions ||

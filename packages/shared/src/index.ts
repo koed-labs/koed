@@ -1,3 +1,5 @@
+import { mlxModelConfig } from "./embedding-runtime.js";
+export * from "./embedding-runtime.js";
 export * from "./personal-project-default-contract.js";
 export * from "./personal-inventory.js";
 export * from "./personal-inventory-classification.js";
@@ -1784,6 +1786,7 @@ export const SUPPORTED_EMBEDDING_MODELS: Record<
   string,
   SupportedEmbeddingModelConfig
 > = {
+  [mlxModelConfig.key]: mlxModelConfig,
   "qwen3-0.6b": {
     key: "qwen3-0.6b",
     dimensions: 1024,

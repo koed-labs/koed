@@ -1,3 +1,4 @@
+import { embeddingProvenanceSql } from "./embedding-provenance-sql.js";
 import type { MemorySearchDomain } from "@koed-labs/core";
 import {
   approvalConversationItemSql,
@@ -86,6 +87,7 @@ const eligibleSummaryNodesSql = (domain: MemorySearchDomain) => {
         where embedding.memory_node_id = node.id and embedding.invalidated_at is null
           and embedding.embedding_model = $5 and embedding.embedding_dimensions = $6
           and embedding.embedding_version = $7
+          and ${embeddingProvenanceSql("embedding")}
       )
       and (
         ${personalMemoryNodeSelectionSql("node.id", "$14", "$9", "$10", options)}
@@ -171,6 +173,7 @@ export function personalSearchCandidatesSql(
             and embedding.embedding_model = $5
             and embedding.embedding_dimensions = $6
             and embedding.embedding_version = $7
+            and ${embeddingProvenanceSql("embedding")}
           offset 0
         ) me on true`,
       parentNodeIds: "eligible_node.parent_node_ids",
