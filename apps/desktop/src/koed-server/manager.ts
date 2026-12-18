@@ -1938,36 +1938,58 @@ export const createKoedServerManager = ({
     resolveKoedHome(environment)
   );
 
-  const selectedRuntimeInstallProvider = () =>
-    selectDesktopRuntimeProvider({
+  const releaseRuntimeStatus = () =>
+    withLifecycleOperation(async () =>
+      sourceAcceleration
+        ? sourceAcceleration.runtimeStatus()
+        : requestSupervisor(
+            await accelerationRpcSession(),
+            "acceleration",
+            "runtime-status"
+          )
+    );
+
+  const selectedRuntimeInstallProvider = async () => {
+    const options = {
       platform,
       koedHome: resolveKoedHome(environment),
       packagedManifest: packagedRuntimeManifestPath(packagedResourcesPath),
       exists: existsSync
+    };
+    const established = selectDesktopRuntimeProvider(options);
+    if (
+      platform !== "darwin" ||
+      established === "release" ||
+      existsSync(resolve(options.koedHome, "cache/runtime-homebrew.json")) ||
+      existsSync(resolve(options.koedHome, "cache/runtime-packaged.json")) ||
+      usesExternalModels()
+    )
+      return established;
+    // The supervisor owns the release catalog, including the qualified host
+    // matrix. Only an explicit fresh MLX plan changes Desktop's legacy path.
+    const plan = objectValue(await releaseRuntimeStatus());
+    return selectDesktopRuntimeProvider({
+      ...options,
+      plannedEmbeddingRuntime:
+        plan?.state === "missing" && plan.embeddingRuntime === "swift-mlx"
+          ? "swift-mlx"
+          : undefined
     });
+  };
 
-  const runRuntimeStatusJson = () =>
-    selectedRuntimeInstallProvider() === "release"
-      ? withLifecycleOperation(async () =>
-          sourceAcceleration
-            ? sourceAcceleration.runtimeStatus()
-            : requestSupervisor(
-                await accelerationRpcSession(),
-                "acceleration",
-                "runtime-status"
-              )
-        )
-      : runJson(
-          ["runtime", "status", "--provider", selectedRuntimeInstallProvider()],
-          60_000
-        );
+  const runRuntimeStatusJson = async () => {
+    const provider = await selectedRuntimeInstallProvider();
+    return provider === "release"
+      ? releaseRuntimeStatus()
+      : runJson(["runtime", "status", "--provider", provider], 60_000);
+  };
 
   const runRuntimeInstallJson = async (
     args?: Record<string, unknown>,
     onProgress?: (progress: AccelerationInstallProgress) => void,
     signal = new AbortController().signal
   ) => {
-    const provider = selectedRuntimeInstallProvider();
+    const provider = await selectedRuntimeInstallProvider();
     if (provider === "release")
       return withLifecycleOperation(async () => {
         try {
@@ -6630,7 +6652,7 @@ export const createKoedServerManager = ({
     );
   };
   const installAccelerationRuntime = async (
-    mode: "core" | "cuda",
+    mode: "core" | "cuda" | "switch-cpu",
     expectedRevision: string,
     signal: AbortSignal,
     onProgress: (progress: AccelerationInstallProgress) => void
@@ -6707,6 +6729,8 @@ export const createKoedServerManager = ({
     ),
     inspect: (refresh) => accelerationRpc("inspect", { refresh }),
     save: (choice) => accelerationRpc("save", choice),
+    switchCpu: (revision, signal, progress) =>
+      installAccelerationRuntime("switch-cpu", revision, signal, progress),
     install: (revision, signal, progress) =>
       installAccelerationRuntime("cuda", revision, signal, progress),
     exclusive: withLifecycleOperation,

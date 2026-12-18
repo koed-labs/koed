@@ -19,6 +19,7 @@ export const accelerationChoiceSchema = z
   .object({
     preference: z.enum(["auto", "cpu"]),
     installCuda: z.boolean(),
+    confirmCpuSwitch: z.boolean().optional(),
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
   })
   .strict()

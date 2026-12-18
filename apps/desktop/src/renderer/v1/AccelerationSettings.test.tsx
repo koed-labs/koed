@@ -95,6 +95,41 @@ describe("local processing Settings", () => {
     await act(async () => processing().click());
     await act(async () => option("GPU · CUDA").click());
   };
+  it.each([true, false])(
+    "requires an allowed MLX transition and a deliberate CPU confirmation (allowed %s)",
+    async (allowed) => {
+      const value = snapshot();
+      value.preference = "auto";
+      value.hardware.backend = "metal";
+      value.model.runtimeKind = "swift-mlx";
+      value.cpuTransition = {
+        allowed,
+        downloadBytes: 100 * 1048576,
+        requiredFreeBytes: 200 * 1048576,
+        reason: allowed ? "CPU requires GGUF." : "Keep this index on MLX."
+      };
+      const api = await render(value);
+      expect(container.textContent).toContain(value.cpuTransition.reason);
+      expect(container.textContent).toContain("100 MiB");
+      expect(container.textContent).toContain("200 MiB free");
+      await act(async () => processing().click());
+      await act(async () => option("CPU").click());
+      expect(api.apply).not.toHaveBeenCalled();
+      const confirm = button("Install GGUF and switch to CPU");
+      if (!allowed) {
+        expect(confirm).toBeUndefined();
+        expect(button("Apply").disabled).toBe(true);
+        return;
+      }
+      await act(async () => confirm.click());
+      expect(api.apply).toHaveBeenCalledWith({
+        preference: "cpu",
+        installCuda: false,
+        confirmCpuSwitch: true,
+        expectedRevision: value.revision
+      });
+    }
+  );
   it("shows the model and stopped state without claiming installed CUDA is active", async () => {
     const api = await render();
     expect(container.textContent).toContain("Qwen3 Embedding · 0.6B");

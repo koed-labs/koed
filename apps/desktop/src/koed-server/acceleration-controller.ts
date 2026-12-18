@@ -21,6 +21,7 @@ export interface AccelerationControllerDependencies {
   save: (
     choice: Pick<AccelerationChoice, "preference" | "expectedRevision">
   ) => Promise<AccelerationSnapshot>;
+  switchCpu?: AccelerationControllerDependencies["install"];
   install: (
     expectedRevision: string,
     signal: AbortSignal,
@@ -159,6 +160,18 @@ export function createAccelerationController(
           });
           return;
         }
+        const switchCpu =
+          choice.preference === "cpu" &&
+          before.model.runtimeKind === "swift-mlx";
+        if (
+          switchCpu &&
+          (!before.cpuTransition?.allowed ||
+            !choice.confirmCpuSwitch ||
+            !deps.switchCpu)
+        )
+          throw new Error(
+            "CPU needs llama-server, GGUF and a compatible index. Swift MLX remains active."
+          );
         if (choice.preference === "auto") {
           if (before.hardware.state !== "available")
             throw new Error(before.hardware.reason);
@@ -183,8 +196,9 @@ export function createAccelerationController(
             "Koed did not stop. The processing preference was not changed."
           );
         let expectedRevision = choice.expectedRevision;
-        if (choice.installCuda) {
-          const installed = await deps.install(
+        if (choice.installCuda || switchCpu) {
+          const install = switchCpu ? deps.switchCpu! : deps.install;
+          const installed = await install(
             expectedRevision,
             abort.signal,
             (progress) => {
@@ -201,7 +215,14 @@ export function createAccelerationController(
             }
           );
           snapshot = installed.snapshot;
-          if (installed.validation !== "inference")
+          if (switchCpu) {
+            if (
+              snapshot.model.runtimeKind === "swift-mlx" ||
+              snapshot.preference !== "cpu"
+            )
+              throw new Error("Could not verify the CPU configuration.");
+            saved = true;
+          } else if (installed.validation !== "inference")
             throw new Error(
               "CUDA device discovery is incomplete without verified model inference. Continue with CPU or retry verification."
             );
@@ -213,10 +234,11 @@ export function createAccelerationController(
           cancellable: false,
           message: "Saving the processing preference…"
         });
-        snapshot = await deps.save({
-          preference: choice.preference,
-          expectedRevision
-        });
+        if (!saved)
+          snapshot = await deps.save({
+            preference: choice.preference,
+            expectedRevision
+          });
         saved = true;
         if (runningBefore && stillAuthorized()) {
           publish({

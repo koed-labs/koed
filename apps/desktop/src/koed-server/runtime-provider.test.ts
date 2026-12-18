@@ -22,8 +22,25 @@ describe("Desktop runtime provider selection", () => {
     );
     expect(select("linux", ["/koed/runtime/native"])).toBe("release");
   });
+  it("uses a fresh Swift MLX plan without taking over an existing provider", () => {
+    const plan = (receipt: boolean) =>
+      selectDesktopRuntimeProvider({
+        platform: "darwin",
+        koedHome: "/koed",
+        packagedManifest: "/resources/manifest.json",
+        plannedEmbeddingRuntime: "swift-mlx",
+        exists: (path) =>
+          path === "/resources/manifest.json" ||
+          (receipt && path.endsWith("runtime-packaged.json"))
+      });
+    expect(plan(false)).toBe("release");
+    expect(plan(true)).toBe("packaged");
+  });
   it("retains macOS packaged and source behavior", () => {
     expect(select("darwin", ["/resources/manifest.json"])).toBe("packaged");
     expect(select("darwin")).toBe("homebrew");
+    expect(
+      select("darwin", ["/koed/runtime/native", "/resources/manifest.json"])
+    ).toBe("release");
   });
 });

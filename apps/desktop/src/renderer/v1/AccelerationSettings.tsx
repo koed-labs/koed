@@ -57,17 +57,21 @@ export function AccelerationSettings({
   const changed = !!snapshot && choice !== snapshot.preference;
   const readOnly =
     installingUpdate || !snapshot || !!snapshot.readOnlyReason || busy;
-  const canApply =
-    !readOnly && (changed || installCuda) && (choice === "cpu" || canUseGpu);
   const fallback =
     !busy &&
     snapshot?.embedding.state === "ready" &&
     snapshot.embedding.backend === "cpu" &&
     !!snapshot.embedding.fallbackReason;
+  const mlx = snapshot?.model.runtimeKind === "swift-mlx";
+  const switchCpu = mlx && choice === "cpu" && snapshot?.cpuTransition?.allowed;
+  const canApply =
+    !readOnly &&
+    (changed || installCuda) &&
+    (choice === "cpu" ? !mlx || !!switchCpu : canUseGpu);
   const active = busy
     ? "Applying change…"
     : snapshot?.embedding.state === "ready" && snapshot.embedding.backend
-      ? `Using ${backendLabel(snapshot.embedding.backend)}${fallback ? " · fallback" : ""}`
+      ? `Using ${snapshot.embedding.runtimeKind === "swift-mlx" ? "Swift MLX · " : ""}${backendLabel(snapshot.embedding.backend)}${fallback ? " · fallback" : ""}`
       : snapshot?.embedding.state === "stopped"
         ? "Services stopped"
         : snapshot?.embedding.state === "starting"
@@ -106,11 +110,18 @@ export function AccelerationSettings({
               : "";
   const processingDescription = snapshot?.readOnlyReason
     ? snapshot.readOnlyReason
-    : !fallback && snapshot?.hardware.state !== "available"
-      ? snapshot?.hardware.reason
-      : "Use your GPU when available, with CPU fallback.";
+    : mlx
+      ? (snapshot?.cpuTransition?.reason ??
+        "Swift MLX uses Metal. CPU requires llama-server, GGUF and a compatible index.")
+      : !fallback && snapshot?.hardware.state !== "available"
+        ? snapshot?.hardware.reason
+        : "Use your GPU when available, with CPU fallback.";
   const processingOptions = [
-    { value: "cpu" as const, label: "CPU", disabled: false },
+    {
+      value: "cpu" as const,
+      label: "CPU",
+      disabled: mlx && !snapshot?.cpuTransition?.allowed
+    },
     ...(gpu || snapshot?.preference === "auto"
       ? [
           {
@@ -196,6 +207,25 @@ export function AccelerationSettings({
                 {active}
               </span>
             </div>
+            {mlx && snapshot.cpuTransition && (
+              <div className="acceleration-download">
+                <p>
+                  <Download size={14} aria-hidden="true" />
+                  <span>
+                    CPU · llama-server and GGUF · up to{" "}
+                    {Math.ceil(snapshot.cpuTransition.downloadBytes / 1048576)}{" "}
+                    MiB
+                  </span>
+                  <small>
+                    Requires{" "}
+                    {Math.ceil(
+                      snapshot.cpuTransition.requiredFreeBytes / 1048576
+                    )}{" "}
+                    MiB free
+                  </small>
+                </p>
+              </div>
+            )}
             {needsCuda && (choice === "auto" || !canUseGpu) && (
               <div className="acceleration-download">
                 <p>
@@ -271,17 +301,24 @@ export function AccelerationSettings({
               <Button
                 size="sm"
                 disabled={!canApply}
-                aria-label={installCuda ? "Apply and install CUDA" : "Apply"}
+                aria-label={
+                  switchCpu
+                    ? "Install GGUF and switch to CPU"
+                    : installCuda
+                      ? "Apply and install CUDA"
+                      : "Apply"
+                }
                 onClick={() => {
                   if (!canApply) return;
                   void acceleration.apply({
                     preference: choice,
                     installCuda,
+                    ...(switchCpu ? { confirmCpuSwitch: true } : {}),
                     expectedRevision: snapshot.revision
                   });
                 }}
               >
-                Apply
+                {switchCpu ? "Install GGUF and switch to CPU" : "Apply"}
               </Button>
             ) : null}
           </div>

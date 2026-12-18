@@ -126,6 +126,38 @@ const fixture = (running = false) => {
 };
 
 describe("Desktop processing lifecycle", () => {
+  it("blocks an unsafe CPU transition before stopping MLX", async () => {
+    const f = fixture(true);
+    f.value.snapshot.model.runtimeKind = "swift-mlx";
+    expect((await f.run()).operation?.state).toBe("failed");
+    expect(f.calls).toEqual([]);
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
+  it("requires explicit consent before staging a CPU switch and saves once", async () => {
+    const f = fixture();
+    f.value.snapshot.model.runtimeKind = "swift-mlx";
+    f.value.snapshot.cpuTransition = {
+      allowed: true,
+      downloadBytes: 1,
+      requiredFreeBytes: 2,
+      reason: "Empty"
+    };
+    f.deps.switchCpu = vi.fn(async () => {
+      f.value.snapshot = { ...initial(), preference: "cpu" };
+      return {
+        snapshot: f.value.snapshot,
+        validation: "unknown" as const,
+        changed: true
+      };
+    });
+    expect((await f.run()).operation?.state).toBe("failed");
+    expect(f.deps.switchCpu).not.toHaveBeenCalled();
+    expect(
+      (await f.run({ ...choice, confirmCpuSwitch: true })).operation?.state
+    ).toBe("complete");
+    expect(f.deps.switchCpu).toHaveBeenCalledOnce();
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
   it("ignores progress delivered after its operation has completed", async () => {
     const f = fixture();
     f.value.snapshot.preference = "cpu";
