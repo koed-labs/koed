@@ -919,6 +919,7 @@ const bootstrap = async () => {
             // primary window in the menu bar or defer the native quit a second time.
             quitting = true;
             koedServerStoppedForQuit = true;
+            floatingKin?.setSuspended(true);
           }
         }),
         prepare: async (version) => {
@@ -934,6 +935,7 @@ const bootstrap = async () => {
           manualQuitForStagedUpdate = !!staged;
           quitting = false;
           koedServerStoppedForQuit = false;
+          floatingKin?.setSuspended(false);
           if (!staged) await koedServer?.releaseUpdatePreparation();
           else
             void showDesktopWindow().catch(() =>

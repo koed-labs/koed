@@ -2293,6 +2293,16 @@ export const createKoedServerManager = ({
   const collectStatusWithEnrollmentReconciliation =
     async (): Promise<unknown> => {
       for (let attempt = 0; ; attempt += 1) {
+        // The replacement may still be verifying ownership or starting its
+        // supervisor. Don't report Stop or run a diagnostic CLI under the fence.
+        if (update.recoveringRuntime) {
+          const message = "Koed is restoring local services after the update.";
+          return {
+            ...diagnosticStatus({ state: "starting", message }),
+            updateRecoveryPending: true,
+            lifecycle: { state: "starting", message }
+          };
+        }
         const before = lifecycle.refresh();
         const stoppedBefore = stoppedStatusIfVerified(before);
         if (stoppedBefore) return stoppedBefore;
