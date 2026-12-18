@@ -40,12 +40,15 @@ export const nativePathExists = (path: string) =>
   lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 export const payloadRoot = (paths: KoedServerPaths, pin: NativePin) =>
   resolve(nativeStore(paths), nativeKind(pin), pin.recipeId);
-const coreLinks = (pin: NativeCorePin) => [
-  "postgres",
-  `llama.cpp/${pin.target.platform === "macos" ? "metal" : "cpu"}`,
-  "llama.cpp/llama-server"
-];
-const entryNames = ["postgres", "llama.cpp"] as const;
+const coreLinks = (pin: NativeCorePin) =>
+  "swiftMlx" in pin.components
+    ? ["postgres", "mlx"]
+    : [
+        "postgres",
+        `llama.cpp/${pin.target.platform === "macos" ? "metal" : "cpu"}`,
+        "llama.cpp/llama-server"
+      ];
+const entryNames = (mlx: boolean) => ["postgres", mlx ? "mlx" : "llama.cpp"];
 const document = (pin: NativeCorePin, cuda: NativeCudaPin | null) => ({
   schemaVersion: 1,
   core: pin,
@@ -70,7 +73,11 @@ function checkLink(path: string, target: string): void {
 }
 
 // Only these exact entry links may survive an interrupted first activation.
-function checkEntryPaths(paths: KoedServerPaths, requireLinks: boolean): void {
+function checkEntryPaths(
+  paths: KoedServerPaths,
+  requireLinks: boolean,
+  mlx: boolean
+): void {
   const runtime = dirname(nativeStore(paths));
   assertDirectoryChain(paths.koedHome, runtime);
   assertDirectoryChain(paths.koedHome, paths.cacheDir);
@@ -93,9 +100,13 @@ function checkEntryPaths(paths: KoedServerPaths, requireLinks: boolean): void {
         "An existing native provider owns this installation. Keep using that provider or use a fresh KOED_HOME."
       );
   }
-  for (const name of entryNames) {
+  for (const name of [...entryNames(mlx), mlx ? "llama.cpp" : "mlx"]) {
     const path = resolve(runtime, name);
-    if (!requireLinks && !nativePathExists(path)) continue;
+    if (
+      (!requireLinks || !entryNames(mlx).includes(name)) &&
+      !nativePathExists(path)
+    )
+      continue;
     if (
       !lstatSync(path).isSymbolicLink() ||
       readlinkSync(path) !== `native/current/${name}`
@@ -122,7 +133,7 @@ function loadSelection(
   catalog: NativeRuntimeCatalog
 ) {
   const root = resolve(nativeStore(paths), "selections", id);
-  assertDirectoryChain(paths.koedHome, resolve(root, "llama.cpp"));
+  assertDirectoryChain(paths.koedHome, root);
   // Previously admitted pins are local receipts. Require the private store
   // and selection receipt to remain under the installing user's control.
   for (const path of [
@@ -176,20 +187,30 @@ function loadSelection(
   if (
     canonicalArtifactJson(document(pin, cuda)) !== raw.toString("utf8") ||
     (cuda && conflictsWithPin(cuda, catalog.cuda)) ||
+    ("mlx" in catalog &&
+      catalog.mlx &&
+      conflictsWithPin(pin, catalog.mlx.core)) ||
     conflictsWithPin(pin, catalog.core)
   )
     throw new Error("Native selection conflicts with the reviewed identity.");
+  const mlx = "swiftMlx" in pin.components;
+  if (!mlx) assertDirectoryChain(paths.koedHome, resolve(root, "llama.cpp"));
   if (
     canonicalArtifactJson(readdirSync(root).sort()) !==
-      canonicalArtifactJson(["llama.cpp", "postgres", "selection.json"]) ||
-    canonicalArtifactJson(readdirSync(resolve(root, "llama.cpp")).sort()) !==
-      canonicalArtifactJson(
-        pin.target.platform === "macos"
-          ? ["llama-server", "metal"]
-          : cuda
-            ? ["cpu", "cuda", "llama-server"]
-            : ["cpu", "llama-server"]
-      )
+      canonicalArtifactJson([
+        mlx ? "mlx" : "llama.cpp",
+        "postgres",
+        "selection.json"
+      ]) ||
+    (!mlx &&
+      canonicalArtifactJson(readdirSync(resolve(root, "llama.cpp")).sort()) !==
+        canonicalArtifactJson(
+          pin.target.platform === "macos"
+            ? ["llama-server", "metal"]
+            : cuda
+              ? ["cpu", "cuda", "llama-server"]
+              : ["cpu", "llama-server"]
+        ))
   )
     throw new Error("Unexpected native selection contents.");
   const payload = payloadRoot(paths, pin);
@@ -225,7 +246,12 @@ export function readNativeSelection(
   catalog: NativeRuntimeCatalog
 ) {
   const id = currentNativeId(paths);
-  checkEntryPaths(paths, id !== null);
+  checkEntryPaths(
+    paths,
+    id !== null,
+    !!id &&
+      nativePathExists(resolve(nativeStore(paths), "selections", id, "mlx"))
+  );
   if (!id) return null;
   try {
     return loadSelection(paths, id, catalog);
@@ -279,7 +305,10 @@ export function composeNativeSelection(
   assertDirectoryChain(paths.koedHome, root);
   if (!nativePathExists(root)) {
     const fresh = resolve(staging, "selection");
-    mkdirSync(resolve(fresh, "llama.cpp"), { recursive: true, mode: 0o700 });
+    mkdirSync(
+      "swiftMlx" in pin.components ? fresh : resolve(fresh, "llama.cpp"),
+      { recursive: true, mode: 0o700 }
+    );
     writeFileSync(resolve(fresh, "selection.json"), bytes, {
       flag: "wx",
       mode: 0o600,
@@ -302,7 +331,8 @@ export function composeNativeSelection(
         resolve(fresh, name)
       );
     }
-    syncNativeDirectory(resolve(fresh, "llama.cpp"));
+    if (!("swiftMlx" in pin.components))
+      syncNativeDirectory(resolve(fresh, "llama.cpp"));
     syncNativeDirectory(fresh);
     renameSync(fresh, root);
     syncNativeDirectory(dirname(root));
@@ -316,7 +346,9 @@ export function activateNativeSelection(
 ): void {
   const store = nativeStore(paths),
     runtime = dirname(store);
-  for (const name of entryNames) {
+  for (const name of entryNames(
+    nativePathExists(resolve(store, "selections", id, "mlx"))
+  )) {
     const path = resolve(runtime, name),
       target = `native/current/${name}`;
     if (nativePathExists(path)) checkLink(path, target);

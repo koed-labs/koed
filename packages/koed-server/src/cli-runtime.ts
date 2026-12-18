@@ -9,6 +9,7 @@ interface RuntimeOptions {
   runtimeRoot?: string;
   requireModel?: boolean;
   withCuda?: boolean;
+  confirmCpuSwitch?: string;
   withoutCuda?: boolean;
 }
 
@@ -37,6 +38,15 @@ export const runRuntimeCommand = async (
   const stdout = dependencies.stdout ?? process.stdout;
   const stderr = dependencies.stderr ?? process.stderr;
   try {
+    if (
+      options.confirmCpuSwitch !== undefined &&
+      (operation !== "install" ||
+        options.provider !== "release" ||
+        !/^[a-f0-9]{64}$/.test(options.confirmCpuSwitch))
+    )
+      throw new Error(
+        "Review runtime status --provider release --json and provide the current Swift MLX selection ID."
+      );
     if (options.withCuda && options.withoutCuda)
       throw new Error("--with-cuda and --without-cuda are mutually exclusive.");
     if (
@@ -75,11 +85,11 @@ export const runRuntimeCommand = async (
         throw new Error("Use Koed Desktop to manage its runtime.");
       const release = await import("./runtime-release.js");
       if (operation === "validate") {
-        if (!options.runtimeRoot?.trim())
+        if (process.platform !== "darwin" && !options.runtimeRoot?.trim())
           throw new Error("Provide a trusted staged runtime directory.");
-        const root = options.runtimeRoot;
+        const root = options.runtimeRoot ?? "";
         release.assertReleaseHost();
-        if (process.platform === "darwin")
+        if (process.platform === "darwin" && options.runtimeRoot !== undefined)
           throw new Error("CUDA runtime validation is not supported on macOS.");
         const { withStoppedRuntime } =
           await import("./generation-lifecycle.js");
@@ -87,11 +97,13 @@ export const runRuntimeCommand = async (
         const { validateStagedCuda } =
           await import("./runtime-release-validation.js");
         result = await withRuntimeCancellation((signal) =>
-          withStoppedRuntime(paths, resolveKoedRuntimeOwner(), () =>
-            validateStagedCuda(paths, root, environment, {
-              signal,
-              requireModel: options.requireModel === true
-            })
+          withStoppedRuntime(paths, resolveKoedRuntimeOwner(), async () =>
+            process.platform === "darwin"
+              ? release.validateInstalledMacRuntime(paths, environment, signal)
+              : validateStagedCuda(paths, root, environment, {
+                  signal,
+                  requireModel: options.requireModel === true
+                })
           )
         );
       } else if (operation === "status")
@@ -101,6 +113,7 @@ export const runRuntimeCommand = async (
         result = await withRuntimeCancellation((signal) =>
           release.installReleaseRuntime(paths, {
             signal,
+            confirmCpuSwitch: options.confirmCpuSwitch,
             cuda: options.withCuda
               ? "with"
               : options.withoutCuda
@@ -171,9 +184,9 @@ export const registerRuntimeCommands = (
   runtime
     .command("validate")
     .description(
-      "Run stopped-runtime CPU/CUDA checks on a trusted, staged Linux runtime"
+      "Verify the installed release embedding runtime on macOS or a trusted staged CPU/CUDA runtime on Linux while stopped"
     )
-    .requiredOption(
+    .option(
       "--runtime-root <directory>",
       "Trusted directory containing llama.cpp/cpu and llama.cpp/cuda; its binaries will execute"
     )
@@ -214,6 +227,10 @@ export const registerRuntimeCommands = (
       });
     if (operation === "install")
       command
+        .option(
+          "--confirm-cpu-switch <selection-id>",
+          "Switch a stopped, empty Swift MLX home to llama-server and GGUF after reviewing runtime status"
+        )
         .option(
           "--with-cuda",
           "Install the pinned CUDA add-on with its compatible CPU core"

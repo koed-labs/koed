@@ -57,7 +57,7 @@ export function hasReleaseRuntime(paths: KoedServerPaths): boolean {
   const runtime = resolve(paths.koedHome, "runtime");
   if (lstatSync(resolve(runtime, "native"), { throwIfNoEntry: false }))
     return true;
-  return ["postgres", "llama.cpp"].some((name) => {
+  return ["postgres", "llama.cpp", "mlx"].some((name) => {
     const path = resolve(runtime, name);
     return (
       lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() &&

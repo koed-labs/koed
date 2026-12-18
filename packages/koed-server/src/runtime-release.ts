@@ -1,3 +1,6 @@
+import { previewCpuTransition, ensureCpuModel } from "./mac-cpu-transition.js";
+import { stageCpuPreference, settleCpuPreference } from "./config.js";
+import { assertMlxPolicy } from "./embedding-selection.js";
 import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -7,10 +10,11 @@ import {
   statfsSync,
   writeFileSync,
   lstatSync,
+  realpathSync,
   readlinkSync
 } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { release as kernelRelease } from "node:os";
+import { cpus, release as kernelRelease } from "node:os";
 import { nativeCommand } from "./native-validation-process.js";
 import { resolveKoedRuntimeOwner } from "./app-runtime.js";
 import type { DownloadProgress } from "./bounded-download.js";
@@ -18,6 +22,8 @@ import {
   getNativeRuntimeCatalog,
   compareNativeVersions,
   nativeKind,
+  type NativeCorePin,
+  type NativeRuntimeCatalog,
   type NativePin
 } from "./native-runtime-catalog.js";
 import {
@@ -49,6 +55,8 @@ import {
   type CudaAssetChoice
 } from "./runtime-release-assets.js";
 import {
+  validateMacCpu,
+  validateMacGguf,
   checkCudaHost,
   validateStagedCuda
 } from "./runtime-release-validation.js";
@@ -105,6 +113,66 @@ export function assertReleaseHost(
     );
 }
 
+function assertMlxTarget(
+  pin: NativeCorePin,
+  environment: NodeJS.ProcessEnv,
+  policy: string
+) {
+  if (!("swiftMlx" in pin.components)) return;
+  if (
+    process.platform !== "darwin" ||
+    process.arch !== "arm64" ||
+    !(Number(kernelRelease().split(".")[0]) >= 25)
+  )
+    throw new Error(
+      "This MLX payload requires Apple silicon and macOS 26 or later."
+    );
+  assertMlxPolicy(environment, policy);
+}
+
+// Fresh installs use only the compiled approval matrix. Always repair an
+// existing runtime in its recorded format, even after eligibility withdrawal.
+export function plannedNativeCore(
+  catalog: NativeRuntimeCatalog,
+  selected: NativeCorePin | undefined,
+  paths: KoedServerPaths,
+  environment: NodeJS.ProcessEnv,
+  policy: string,
+  host?: { cpu: string; darwin: string }
+): NativeCorePin {
+  if (!("mlx" in catalog) || !catalog.mlx) return catalog.core;
+  if (selected)
+    return "swiftMlx" in selected.components ? catalog.mlx.core : catalog.core;
+  if (policy !== "auto" && policy !== "metal") return catalog.core;
+  if (
+    nativePathExists(resolve(paths.postgresDataDir, "PG_VERSION")) ||
+    nativePathExists(
+      resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf")
+    ) ||
+    nativePathExists(paths.lastVerificationPath) ||
+    environment.KOED_DEPENDENCY_MODE === "external" ||
+    [
+      "LLAMA_SERVER_BINARY",
+      "EMBEDDING_LLAMA_SERVER_BINARY",
+      "EMBEDDING_MODEL_KEY",
+      "MODEL_KEY",
+      "EMBEDDING_MODEL"
+    ].some((key) => environment[key]?.trim())
+  )
+    return catalog.core;
+  try {
+    assertMlxPolicy(environment, policy);
+  } catch {
+    return catalog.core;
+  }
+  const target = host ?? { cpu: cpus()[0]?.model, darwin: kernelRelease() };
+  return catalog.mlx.qualifiedHosts.some(
+    (item) => item.cpu === target.cpu && item.darwin === target.darwin
+  )
+    ? catalog.mlx.core
+    : catalog.core;
+}
+
 export function collectReleaseRuntimeStatus(
   paths: KoedServerPaths,
   environment: NodeJS.ProcessEnv = process.env
@@ -113,16 +181,27 @@ export function collectReleaseRuntimeStatus(
   const policy = embeddingPolicy(paths, environment);
   const catalog = getNativeRuntimeCatalog();
   const selected = readNativeSelection(paths, catalog);
+  const planned = plannedNativeCore(
+    catalog,
+    selected?.pin,
+    paths,
+    environment,
+    policy
+  );
   if (!selected)
     return {
       ok: false,
       provider: "release",
       state: "missing",
-      pinnedCoreId: catalog.core.recipeId,
+      embeddingRuntime:
+        "swiftMlx" in planned.components ? "swift-mlx" : "llama-server",
+      downloadBytes: planned.archiveBytes,
+      requiredFreeBytes: planned.archiveBytes + planned.expandedBytes + reserve,
+      pinnedCoreId: planned.recipeId,
       installedCudaId: null,
       pinnedCudaId: catalog.cuda?.recipeId ?? null,
       executionPolicy: policy,
-      message: `Install the ${catalog.core.target.platform === "macos" ? "Metal" : "CPU"} runtime with ${releaseInstallCommand}.`
+      message: `Install the ${catalog.core.target.platform === "macos" && policy !== "cpu" ? "Metal" : "CPU"} runtime with ${releaseInstallCommand}.`
     };
   const blocker = coreStartBlocker(selected.pin, catalog);
   if (blocker)
@@ -132,14 +211,14 @@ export function collectReleaseRuntimeStatus(
       state: "incompatible",
       selectionId: selected.id,
       installedCoreId: selected.pin.recipeId,
-      pinnedCoreId: catalog.core.recipeId,
+      pinnedCoreId: planned.recipeId,
       installedCudaId: selected.cuda?.recipeId ?? null,
       pinnedCudaId: catalog.cuda?.recipeId ?? null,
       executionPolicy: policy,
       runtimeVersion: selected.pin.runtimeVersion,
       message: `${blocker}. Stop Koed and run ${releaseInstallCommand}.`
     };
-  const coreOutdated = selected.pin.recipeId !== catalog.core.recipeId;
+  const coreOutdated = selected.pin.recipeId !== planned.recipeId;
   const cudaOutdated = !!(
     selected.cuda &&
     catalog.cuda &&
@@ -150,9 +229,14 @@ export function collectReleaseRuntimeStatus(
     ok: true,
     provider: "release",
     state: outdated ? "outdated" : "installed",
+    ...("swiftMlx" in selected.pin.components
+      ? { cpuTransition: previewCpuTransition(paths, catalog, environment) }
+      : {}),
+    embeddingRuntime:
+      "swiftMlx" in selected.pin.components ? "swift-mlx" : "llama-server",
     selectionId: selected.id,
     installedCoreId: selected.pin.recipeId,
-    pinnedCoreId: catalog.core.recipeId,
+    pinnedCoreId: planned.recipeId,
     installedCudaId: selected.cuda?.recipeId ?? null,
     pinnedCudaId: catalog.cuda?.recipeId ?? null,
     executionPolicy: policy,
@@ -163,7 +247,7 @@ export function collectReleaseRuntimeStatus(
         ? `A native core update is available. Stop Koed and run ${releaseInstallCommand}.`
         : selected.cuda
           ? "The selected CPU core and CUDA add-on are installed."
-          : `The selected ${catalog.core.target.platform === "macos" ? "Metal" : "CPU"} runtime is installed.`
+          : `The selected ${catalog.core.target.platform === "macos" && policy !== "cpu" ? "Metal" : "CPU"} runtime is installed.`
   };
 }
 
@@ -172,22 +256,32 @@ export function collectReleaseRuntimeStatus(
 async function probeCore(
   root: string,
   signal: AbortSignal,
-  platform: "linux" | "macos"
+  pin: NativeCorePin,
+  cpuOnly: boolean
 ): Promise<void> {
+  const platform = pin.target.platform;
+  const executable =
+    "swiftMlx" in pin.components
+      ? "mlx/koed-mlx-server"
+      : "llama.cpp/llama-server";
   for (const binary of [
     "postgres/bin/postgres",
     "postgres/bin/psql",
-    "llama.cpp/llama-server"
+    executable
   ]) {
     try {
       await nativeCommand(resolve(root, binary), ["--version"], {
+        // First execution of a freshly extracted Mac binary can spend over
+        // 10 seconds in OS verification. Keep every probe cancellable.
+        ...(platform === "macos" ? { timeoutMs: 45_000 } : {}),
         cwd: root,
         signal,
         env: {
           PATH: "/usr/bin:/bin",
           LANG: "C",
           LC_ALL: "C",
-          KOED_LLAMA_SERVER_BACKEND: platform === "macos" ? "metal" : "cpu"
+          KOED_LLAMA_SERVER_BACKEND:
+            platform === "macos" && !cpuOnly ? "metal" : "cpu"
         }
       });
     } catch (error) {
@@ -197,10 +291,10 @@ async function probeCore(
       );
     }
   }
-  if (platform === "macos") {
+  if (platform === "macos" && !cpuOnly) {
     try {
       const devices = await nativeCommand(
-        resolve(root, "llama.cpp/llama-server"),
+        resolve(root, executable),
         ["--list-devices"],
         {
           cwd: root,
@@ -265,6 +359,7 @@ export async function installReleaseRuntime(
     environment?: NodeJS.ProcessEnv;
     desktopRuntimeCapability?: DesktopRuntimeCapability;
     requireModel?: boolean;
+    confirmCpuSwitch?: string;
     assertConfiguration?: () => Promise<void>;
     phase?: (
       phase: "checking" | "verifying" | "inference" | "activating"
@@ -281,7 +376,6 @@ export async function installReleaseRuntime(
       "--with-cuda and --without-cuda are not supported on macOS."
     );
   const catalog = getNativeRuntimeCatalog(),
-    pin = catalog.core,
     store = nativeStore(paths),
     owner = options.desktopRuntimeCapability
       ? resolveDesktopRuntimeOwner(
@@ -298,10 +392,52 @@ export async function installReleaseRuntime(
   const plan = () => {
     signal.throwIfAborted();
     const policy = embeddingPolicy(paths, environment);
-    assertMacPolicy(pin.target.platform, policy);
+    assertMacPolicy(catalog.core.target.platform, policy);
     const selected = readNativeSelection(paths, catalog);
+    const switching = options.confirmCpuSwitch !== undefined;
+    if (switching) {
+      if (
+        !selected ||
+        selected.id !== options.confirmCpuSwitch ||
+        !("swiftMlx" in selected.pin.components)
+      )
+        throw new Error(
+          "The current Swift MLX selection changed. Review runtime status before confirming the CPU switch."
+        );
+      if (
+        selected.pin.components.postgres.version !==
+        catalog.core.components.postgres.version
+      )
+        throw new Error("CPU transition requires the same PostgreSQL version.");
+      const preview = previewCpuTransition(paths, catalog, environment);
+      if (!preview.allowed) throw new Error(preview.reason);
+    }
+    const pin = switching
+      ? catalog.core
+      : plannedNativeCore(catalog, selected?.pin, paths, environment, policy);
+    assertMlxTarget(pin, environment, policy);
+    if (
+      !switching &&
+      selected &&
+      "swiftMlx" in selected.pin.components !== "swiftMlx" in pin.components
+    )
+      throw new Error(
+        "Changing the embedding runtime requires a compatible index. The existing runtime was kept."
+      );
+    if (
+      !selected &&
+      "swiftMlx" in pin.components &&
+      (nativePathExists(resolve(paths.postgresDataDir, "PG_VERSION")) ||
+        nativePathExists(
+          resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf")
+        ))
+    )
+      throw new Error(
+        "Existing data requires an embedding compatibility check before installing Swift MLX."
+      );
     const cuda = chooseCuda(catalog, selected?.cuda ?? null, choice, policy);
     if (
+      !switching &&
       selected &&
       selected.pin.recipeId !== pin.recipeId &&
       compareNativeVersions(pin.runtimeVersion, selected.pin.runtimeVersion) <=
@@ -311,12 +447,13 @@ export async function installReleaseRuntime(
         "Refusing a native core downgrade or replacement at the same runtime version."
       );
     assertPostgresDataVersion(paths, pin.components.postgres.major);
-    return { selected, cuda, policy };
+    return { selected, cuda, policy, pin };
   };
   const before = await withStoppedRuntime(paths, owner, async () => {
     await options.assertConfiguration?.();
     options.phase?.("checking");
-    const { selected, cuda, policy } = plan();
+    const { selected, cuda, policy, pin } = plan();
+    if (selected && pin.target.platform === "macos") settleCpuPreference(paths);
     for (const name of ["core", "selections", ...(cuda ? ["cuda"] : [])]) {
       const dir = resolve(store, name);
       assertDirectoryChain(paths.koedHome, dir);
@@ -365,11 +502,16 @@ export async function installReleaseRuntime(
     return {
       unchanged: false as const,
       previousId: selected?.id ?? null,
+      pin,
+      cpuPreview: options.confirmCpuSwitch
+        ? previewCpuTransition(paths, catalog, environment)
+        : undefined,
       cuda
     };
   });
   if (before.unchanged) return before.result;
 
+  const pin = before.pin;
   const assets: NativePin[] = before.cuda ? [pin, before.cuda] : [pin];
   const missing = assets.filter(
     (asset) => !nativePathExists(payloadRoot(paths, asset))
@@ -411,10 +553,14 @@ export async function installReleaseRuntime(
       );
       downloaded += asset.archiveBytes;
     }
+    const cpuModel = options.confirmCpuSwitch
+      ? await ensureCpuModel(paths, signal, options.progress)
+      : null;
     return await withStoppedRuntime(paths, owner, async () => {
       await options.assertConfiguration?.();
-      const { selected, cuda, policy } = plan();
+      const { selected, cuda, policy, pin: confirmedPin } = plan();
       if (
+        confirmedPin.recipeId !== pin.recipeId ||
         (selected?.id ?? null) !== before.previousId ||
         before.cuda?.recipeId !== cuda?.recipeId
       )
@@ -431,7 +577,12 @@ export async function installReleaseRuntime(
       }
       const next = composeNativeSelection(paths, pin, staging, catalog, cuda);
       options.phase?.("verifying");
-      await probeCore(next.root, signal, pin.target.platform);
+      await probeCore(next.root, signal, pin, !!cpuModel || policy === "cpu");
+      if (cpuModel) {
+        options.phase?.("inference");
+        const verifiedModel = await ensureCpuModel(paths, signal);
+        await validateMacCpu(next.root, verifiedModel, signal);
+      }
       if (cuda) options.phase?.("inference");
       const validation = cuda
         ? await validateStagedCuda(paths, next.root, environment, {
@@ -445,12 +596,29 @@ export async function installReleaseRuntime(
       signal.throwIfAborted();
       options.phase?.("activating");
       signal.throwIfAborted();
-      activateNativeSelection(paths, next.id);
+      if (cpuModel && selected) {
+        // Recheck after staging and probes. No database, active supervisor
+        // or incompatible concurrent selection may enter this transition.
+        await options.assertConfiguration?.();
+        plan();
+        signal.throwIfAborted();
+        stageCpuPreference(paths, next.id);
+        try {
+          activateNativeSelection(paths, next.id);
+          settleCpuPreference(paths);
+        } catch (error) {
+          if (currentNativeId(paths) === next.id)
+            activateNativeSelection(paths, selected.id);
+          throw error;
+        }
+      } else activateNativeSelection(paths, next.id);
       const warning = recordStatus(paths, next.id);
       const dropped = choice === "preserve" && selected?.cuda && !cuda;
-      const message = dropped
-        ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
-        : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
+      const message = cpuModel
+        ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
+        : dropped
+          ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
+          : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
       return {
         ok: true,
         provider: "release",
@@ -459,11 +627,11 @@ export async function installReleaseRuntime(
         selectionId: next.id,
         coreId: pin.recipeId,
         cudaId: cuda?.recipeId ?? null,
-        executionPolicy: policy,
+        executionPolicy: cpuModel ? "cpu" : policy,
         validation,
-        downloadedBytes: downloadBytes,
+        downloadedBytes: before.cpuPreview?.downloadBytes ?? downloadBytes,
         expandedBytes: assets.reduce((n, a) => n + a.expandedBytes, 0),
-        requiredFreeBytes: required,
+        requiredFreeBytes: before.cpuPreview?.requiredFreeBytes ?? required,
         warning,
         message: warning ?? message
       };
@@ -497,7 +665,7 @@ export function resolveSelectedCoreForStart(
     const id = currentNativeId(paths);
     if (!id) {
       // A dangling fixed entry link indicates an interrupted first install.
-      for (const name of ["postgres", "llama.cpp"]) {
+      for (const name of ["postgres", "llama.cpp", "mlx"]) {
         const entry = resolve(paths.koedHome, "runtime", name);
         if (
           lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink() &&
@@ -515,6 +683,11 @@ export function resolveSelectedCoreForStart(
       ? embeddingPolicy(paths, environment)
       : null;
     if (policy) assertMacPolicy(catalog.core.target.platform, policy);
+    if ("swiftMlx" in selected.pin.components && !useSelectedLlama)
+      throw new Error(
+        "Cannot use a llama-server override with the selected MLX checkpoint."
+      );
+    assertMlxTarget(selected.pin, environment, policy ?? "auto");
     if (useSelectedLlama && policy === "cuda" && !selected.cuda)
       throw new Error(
         "The forced CUDA policy requires a selected CUDA add-on."
@@ -535,4 +708,75 @@ export function resolveSelectedCoreForStart(
       { cause }
     );
   }
+}
+
+// Only execute the admitted selection. macOS validation never takes a path
+// to a caller-supplied binary and never installs a model as a side effect.
+export async function validateInstalledMacRuntime(
+  paths: KoedServerPaths,
+  environment: NodeJS.ProcessEnv,
+  signal: AbortSignal
+) {
+  const root = resolveSelectedCoreForStart(paths, environment);
+  const selected = readNativeSelection(paths, getNativeRuntimeCatalog());
+  if (!root || !selected)
+    throw new Error("Install a verified release runtime before validation.");
+  if (environment.KOED_EMBEDDING_LLAMA_SERVER_BIN?.trim())
+    throw new Error(
+      "Release validation cannot verify an Operator binary override."
+    );
+  const executionPolicy = embeddingPolicy(paths, environment);
+  const { collectLocalModelStatus } = await import("./local-models-runtime.js");
+  const status = await collectLocalModelStatus(
+    paths,
+    "embedding",
+    environment,
+    signal
+  );
+  if (status.state !== "installed")
+    throw new Error([status.message, status.action].filter(Boolean).join(" "));
+  const mlx = "swiftMlx" in selected.pin.components;
+  if (mlx !== Boolean(status.manifest.bundle))
+    throw new Error(
+      "Installed model format does not match the selected runtime."
+    );
+  const result = {
+    ok: true,
+    executionPolicy,
+    runtimeVersion: selected.pin.runtimeVersion,
+    artifactHash: status.sha256
+  };
+  if (!mlx) {
+    const backend = executionPolicy === "cpu" ? "cpu" : "metal";
+    await validateMacGguf(
+      root,
+      realpathSync(status.modelPath),
+      signal,
+      backend,
+      environment.KOED_EMBEDDING_DEVICE?.trim()
+    );
+    return {
+      ...result,
+      embeddingRuntime: "llama-server",
+      backend,
+      message: `Verified the installed GGUF model and llama-server ${backend === "cpu" ? "CPU" : "Metal"} inference.`
+    };
+  }
+  const output = await nativeCommand(
+    resolve(root, "mlx/koed-mlx-server"),
+    ["--validate", realpathSync(status.modelPath)],
+    {
+      cwd: root,
+      signal,
+      env: { PATH: "/usr/bin:/bin", LANG: "C" }
+    }
+  );
+  if (!output.split(/\r?\n/).includes("Swift MLX Metal inference verified"))
+    throw new Error("Swift MLX Metal inference could not be verified.");
+  return {
+    ...result,
+    embeddingRuntime: "swift-mlx",
+    backend: "metal",
+    message: "Verified the installed Swift MLX checkpoint and Metal inference."
+  };
 }

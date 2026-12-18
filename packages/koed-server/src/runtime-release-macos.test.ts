@@ -1,3 +1,18 @@
+import { mlxModelKey } from "@koed-labs/shared";
+import {
+  resolveLocalModelManifest,
+  installLocalModel
+} from "./local-models-runtime.js";
+import {
+  collectLocalEmbeddingRuntimeStatus,
+  localEmbeddingEnv,
+  resolveLocalEmbeddingRuntimePaths
+} from "./local-embedding-runtime.js";
+import {
+  calculateRuntimeRequirements,
+  resolveEffectiveRuntimeConfig
+} from "./effective-runtime-config.js";
+import * as os from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -21,18 +36,27 @@ import {
   verifyNativePayload
 } from "./native-payload-admission.js";
 import * as catalogModule from "./native-runtime-catalog.js";
-import { currentNativeId } from "./native-selection.js";
+import * as preferences from "./config.js";
+import {
+  activateNativeSelection,
+  currentNativeId
+} from "./native-selection.js";
+import * as transition from "./mac-cpu-transition.js";
+import * as bundle from "./mlx-model-bundle.js";
+import * as validation from "./runtime-release-validation.js";
 import * as command from "./native-validation-process.js";
 import * as assets from "./runtime-release-assets.js";
 import { resolveKoedServerPaths } from "./paths.js";
 import {
+  collectReleaseRuntimeStatus,
+  plannedNativeCore,
   installReleaseRuntime,
   resolveSelectedCoreForStart
 } from "./runtime-release.js";
 
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
-  release: () => "23.0.0"
+  release: vi.fn(() => "23.0.0")
 }));
 
 let temp: string;
@@ -54,6 +78,7 @@ beforeEach(() => {
 afterEach(() => {
   Object.defineProperty(process, "platform", platform);
   Object.defineProperty(process, "arch", arch);
+  vi.mocked(os.release).mockReturnValue("23.0.0");
   vi.restoreAllMocks();
   rmSync(temp, { recursive: true, force: true });
 });
@@ -61,6 +86,7 @@ afterEach(() => {
 function fixture(
   version: string,
   options: {
+    mlx?: boolean;
     omit?: string;
     extraDir?: string;
     nonExecutable?: string;
@@ -83,8 +109,15 @@ function fixture(
     ),
     "postgres/lib/vector.so": dylib,
     "postgres/lib/pgcrypto.so": dylib,
-    "llama.cpp/metal/llama-server": macho,
-    "llama.cpp/llama-server": Buffer.from("#!/bin/sh\n"),
+    ...(options.mlx
+      ? {
+          "mlx/koed-mlx-server": macho,
+          "mlx/mlx.metallib": Buffer.from("MTLB")
+        }
+      : {
+          "llama.cpp/metal/llama-server": macho,
+          "llama.cpp/llama-server": Buffer.from("#!/bin/sh\n")
+        }),
     ...options.extraFiles
   };
   if (options.omit) delete files[options.omit];
@@ -93,7 +126,9 @@ function fixture(
     mkdirSync(resolve(path, ".."), { recursive: true, mode: 0o755 });
     writeFileSync(path, content, {
       mode:
-        name === options.nonExecutable || name in (options.extraFiles ?? {})
+        name === "mlx/mlx.metallib" ||
+        name === options.nonExecutable ||
+        name in (options.extraFiles ?? {})
           ? 0o644
           : 0o755
     });
@@ -134,13 +169,21 @@ function fixture(
   const target = {
     platform: "macos",
     architecture: "arm64",
-    minimumVersion: "14.0"
+    minimumVersion: options.mlx ? "26.0" : "14.0"
   };
   const contracts = { layout: 1, postgres: 1, embedding: 1 };
   const components = {
     postgres: { major: 17, version: "17.6" },
     pgvector: { version: "0.8.3" },
-    llamaCpp: { version: "b10514" }
+    ...(options.mlx
+      ? {
+          swiftMlx: {
+            version: "0.33.0",
+            embedders: "3.33.0",
+            shaderSha256: nativeDigest(Buffer.from("MTLB"))
+          }
+        }
+      : { llamaCpp: { version: "b10514" } })
   };
   const manifest = Buffer.from(
     canonicalArtifactJson({
@@ -159,7 +202,9 @@ function fixture(
     mode: 0o644
   });
   const archive = resolve(temp, `core-${version}.tar.gz`);
-  execFileSync("tar", ["-czf", archive, "-C", source, "koed-runtime"]);
+  execFileSync("tar", ["-czf", archive, "-C", source, "koed-runtime"], {
+    env: { ...process.env, COPYFILE_DISABLE: "1" }
+  });
   const bytes = readFileSync(archive);
   const core = {
     recipeId,
@@ -188,6 +233,293 @@ function fixture(
 }
 
 describe("synthetic macOS release lifecycle", () => {
+  it("pins fresh installs to qualified hosts and retains recorded formats after withdrawal", () => {
+    const gguf = fixture("1.0.0").catalog.core;
+    const swift = fixture("1.1.0", { mlx: true }).catalog.core;
+    const host = { cpu: "Apple M2", darwin: "25.6.0" };
+    const paths = resolveKoedServerPaths({ KOED_HOME: resolve(temp, "fresh") });
+    const bundle = (qualifiedHosts: (typeof host)[]) =>
+      catalogModule.selectNativeRuntimeCatalog(
+        {
+          schemaVersion: 2,
+          linux: null,
+          macos: {
+            schemaVersion: 1,
+            minimumCoreVersion: "1.0.0",
+            core: gguf,
+            cuda: null,
+            mlx: { core: swift, qualifiedHosts }
+          }
+        },
+        "darwin",
+        "arm64"
+      );
+    const catalog = bundle([host]);
+    const plan = (policy = "auto", env: NodeJS.ProcessEnv = {}) =>
+      plannedNativeCore(catalog, undefined, paths, env, policy, host);
+    expect(plan()).toEqual(swift);
+    expect(plan("cpu")).toEqual(gguf);
+    for (const env of [
+      { KOED_DEPENDENCY_MODE: "external" },
+      { KOED_EMBEDDING_MODEL_PATH: "custom.gguf" },
+      { LLAMA_SERVER_BINARY: "custom" },
+      { KOED_EMBEDDING_DEVICE: "Metal0" }
+    ])
+      expect(plan("auto", env)).toEqual(gguf);
+    expect(
+      plannedNativeCore(catalog, undefined, paths, {}, "auto", {
+        ...host,
+        darwin: "25.5.0"
+      })
+    ).toEqual(gguf);
+    expect(plannedNativeCore(catalog, gguf, paths, {}, "auto", host)).toEqual(
+      gguf
+    );
+    expect(
+      plannedNativeCore(bundle([]), undefined, paths, {}, "auto", host)
+    ).toEqual(gguf);
+    expect(
+      plannedNativeCore(bundle([]), swift, paths, {}, "auto", host)
+    ).toEqual(swift);
+    expect(() => bundle([{ ...host, darwin: "24.0.0" }])).toThrow();
+    mkdirSync(paths.postgresDataDir, { recursive: true });
+    writeFileSync(resolve(paths.postgresDataDir, "PG_VERSION"), "17");
+    expect(plan()).toEqual(gguf);
+  });
+  it("keeps MLX through failed CPU staging and blocks existing databases", async () => {
+    vi.mocked(os.release).mockReturnValue("25.6.0");
+    const mlx = fixture("1.0.0", { mlx: true });
+    const gguf = fixture("1.1.0");
+    const catalog = vi
+      .spyOn(catalogModule, "getNativeRuntimeCatalog")
+      .mockReturnValue(mlx.catalog);
+    vi.spyOn(command, "nativeCommand").mockResolvedValue("Metal0: synthetic");
+    const fetcher = vi
+      .spyOn(download, "fetchBounded")
+      .mockImplementation(async (url, dest) => {
+        copyFileSync(
+          url === mlx.catalog.core.url ? mlx.archive : gguf.archive,
+          dest
+        );
+        return undefined;
+      });
+    const environment = {
+      KOED_HOME: resolve(temp, "home"),
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const paths = resolveKoedServerPaths(environment);
+    const initial = await installReleaseRuntime(paths, { environment });
+    const options = { environment, confirmCpuSwitch: initial.selectionId };
+    catalog.mockReturnValue(gguf.catalog);
+    expect(collectReleaseRuntimeStatus(paths, environment)).toMatchObject({
+      cpuTransition: { allowed: true }
+    });
+    await expect(
+      installReleaseRuntime(paths, {
+        ...options,
+        confirmCpuSwitch: "f".repeat(64)
+      })
+    ).rejects.toThrow("selection changed");
+    mkdirSync(paths.postgresDataDir, { recursive: true });
+    writeFileSync(resolve(paths.postgresDataDir, "PG_VERSION"), "17");
+    await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
+      "existing database"
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    rmSync(resolve(paths.postgresDataDir, "PG_VERSION"));
+    const model = vi
+      .spyOn(transition, "ensureCpuModel")
+      .mockResolvedValue("model.gguf");
+    for (const failure of ["download cancelled", "download failed"]) {
+      model.mockRejectedValueOnce(new Error(failure));
+      await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
+        failure
+      );
+      expect(currentNativeId(paths)).toBe(initial.selectionId);
+    }
+    const probe = vi
+      .spyOn(validation, "validateMacCpu")
+      .mockRejectedValueOnce(new Error("probe failed"))
+      .mockResolvedValue(undefined);
+    await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
+      "probe failed"
+    );
+    expect(currentNativeId(paths)).toBe(initial.selectionId);
+    mkdirSync(paths.configDir, { recursive: true });
+    const original = { hardwareAcceleration: "auto", futureField: 42 };
+    writeFileSync(paths.serverConfigPath, JSON.stringify(original));
+    const settle = vi.spyOn(preferences, "settleCpuPreference");
+    settle
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(() => {
+        throw new Error("disk full");
+      });
+    await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
+      "disk full"
+    );
+    settle.mockRestore();
+    expect(currentNativeId(paths)).toBe(initial.selectionId);
+    const current = () => collectReleaseRuntimeStatus(paths, environment);
+    expect(current()).toMatchObject({
+      embeddingRuntime: "swift-mlx",
+      executionPolicy: "auto"
+    });
+    const receipt = JSON.parse(
+      readFileSync(paths.serverConfigPath, "utf8")
+    ) as { pendingCpuSelection: string };
+    // Recreate both process-loss boundaries with the admitted on-disk
+    // receipts. No in-memory installer state is needed to resolve the policy.
+    activateNativeSelection(paths, receipt.pendingCpuSelection);
+    expect(current()).toMatchObject({
+      embeddingRuntime: "llama-server",
+      executionPolicy: "cpu"
+    });
+    expect(await installReleaseRuntime(paths, { environment })).toMatchObject({
+      changed: false
+    });
+    expect(JSON.parse(readFileSync(paths.serverConfigPath, "utf8"))).toEqual({
+      ...original,
+      hardwareAcceleration: "cpu"
+    });
+    writeFileSync(paths.serverConfigPath, JSON.stringify(original));
+    expect(current()).toMatchObject({
+      embeddingRuntime: "llama-server",
+      executionPolicy: "auto"
+    });
+    activateNativeSelection(paths, initial.selectionId!);
+    expect(await installReleaseRuntime(paths, options)).toMatchObject({
+      changed: true,
+      executionPolicy: "cpu"
+    });
+    expect(probe).toHaveBeenCalledTimes(3);
+    expect(collectReleaseRuntimeStatus(paths, environment)).toMatchObject({
+      embeddingRuntime: "llama-server",
+      executionPolicy: "cpu"
+    });
+  });
+  it("binds the verified Swift core to the MLX bundle and service, preserving the selected engine", async () => {
+    const { archive, catalog } = fixture("1.0.0", { mlx: true });
+    vi.spyOn(catalogModule, "getNativeRuntimeCatalog").mockReturnValue(catalog);
+    const downloadCore = vi
+      .spyOn(download, "fetchBounded")
+      .mockImplementation(async (_url, destination) => {
+        copyFileSync(archive, destination);
+      });
+    const probes = vi
+      .spyOn(command, "nativeCommand")
+      .mockResolvedValue("Metal0: synthetic GPU");
+    const environment = {
+      KOED_HOME: resolve(temp, "home"),
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const paths = resolveKoedServerPaths(environment);
+    await expect(installReleaseRuntime(paths, { environment })).rejects.toThrow(
+      "macOS 26"
+    );
+    vi.mocked(os.release).mockReturnValue("25.0.0");
+    await expect(
+      installReleaseRuntime(paths, {
+        environment: { ...environment, KOED_EMBEDDING_ACCELERATION: "cpu" }
+      })
+    ).rejects.toThrow("requires Metal");
+    expect(downloadCore).not.toHaveBeenCalled();
+    expect(await installReleaseRuntime(paths, { environment })).toMatchObject({
+      ok: true,
+      changed: true
+    });
+    expect(probes.mock.calls.map(([path]) => path)).toContainEqual(
+      expect.stringContaining("mlx/koed-mlx-server")
+    );
+    expect(probes.mock.calls.map(([path]) => path)).not.toContainEqual(
+      expect.stringContaining("llama")
+    );
+    paths.nativeSelectionRoot = resolveSelectedCoreForStart(paths, environment);
+    const effective = resolveEffectiveRuntimeConfig(
+      paths,
+      environment,
+      "source"
+    );
+    expect(calculateRuntimeRequirements(effective).native).toEqual([
+      "postgres",
+      "swift-mlx"
+    ]);
+    const model = resolveLocalModelManifest(paths, "embedding", environment);
+    expect(model.key).toBe(mlxModelKey);
+    expect(
+      resolveLocalModelManifest(paths, "embedding", {
+        KOED_DEPENDENCY_MODE: "external"
+      }).filename
+    ).toMatch(/gguf$/);
+    const runtime = resolveLocalEmbeddingRuntimePaths(paths, environment);
+    expect(runtime.engine.kind).toBe("swift-mlx");
+    expect(localEmbeddingEnv(runtime)).toMatchObject({
+      MODEL_KEY: model.key,
+      KOED_INTERNAL_EMBEDDING_RUNTIME: "swift-mlx"
+    });
+    expect(localEmbeddingEnv(runtime)).not.toHaveProperty(
+      "LLAMA_SERVER_BINARY"
+    );
+    const inspect = (override: Record<string, unknown>) =>
+      collectLocalEmbeddingRuntimeStatus(paths, environment, {
+        existsSync: () => true,
+        fetch: async () =>
+          Response.json({
+            status: "ok",
+            runtimeKind: "swift-mlx",
+            modelKey: model.key,
+            dimensions: 1024,
+            artifactHash: model.sha256,
+            acceleration: "metal;runtime=swift-mlx",
+            ...override
+          })
+      });
+    const missing = await inspect({});
+    expect(missing.action).toContain("models install");
+    expect(missing).toMatchObject({
+      state: "needs_attention",
+      details: { runtimeKind: "swift-mlx", requestedPolicy: "auto" }
+    });
+    vi.spyOn(bundle, "mlxLayoutIssue").mockResolvedValue(null);
+    expect(await inspect({})).toMatchObject({
+      state: "healthy",
+      details: { runtimeKind: "swift-mlx", backend: "metal" }
+    });
+    expect((await inspect({ artifactHash: undefined })).state).toBe(
+      "not_configured"
+    );
+    expect((await inspect({ runtimeKind: "llama-server" })).state).toBe(
+      "not_configured"
+    );
+    const fetch = vi.fn(async () => new Response("short"));
+    await expect(
+      installLocalModel(paths, "embedding", environment, { fetch })
+    ).rejects.toThrow("Incomplete MLX download");
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /407ad2329cd30702720aafe83f74a1ba30fdfbca\/config.json$/
+      ),
+      expect.anything()
+    );
+    expect(readdirSync(paths.modelsDir)).toEqual([]);
+    expect(() =>
+      resolveSelectedCoreForStart(paths, {
+        ...environment,
+        KOED_EMBEDDING_ACCELERATION: "cpu"
+      })
+    ).toThrow("compatible index");
+    expect(await installReleaseRuntime(paths, { environment })).toMatchObject({
+      ok: true,
+      changed: false
+    });
+    expect(downloadCore).toHaveBeenCalledTimes(1);
+    writeFileSync(
+      resolve(paths.nativeSelectionRoot!, "mlx/mlx.metallib"),
+      "MTLBtamper"
+    );
+    expect(() => resolveSelectedCoreForStart(paths, environment)).toThrow(
+      "Metal library"
+    );
+  });
   it("rejects invalid directories during staging and admits the resulting valid staged archive", async () => {
     const { root } = fixture("1.0.0");
     rmSync(resolve(root, "native-core-manifest.json"));

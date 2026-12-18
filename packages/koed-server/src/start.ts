@@ -660,17 +660,19 @@ const localServiceEnv = (
           repoEnv.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           process.env.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           createOpaqueSecret("privacy-control")),
-    EMBEDDING_MODEL:
-      environment.EMBEDDING_MODEL_KEY ??
-      environment.EMBEDDING_MODEL ??
-      repoEnv.EMBEDDING_MODEL_KEY ??
-      embeddingModel.key,
-    MODEL_KEY:
-      environment.EMBEDDING_MODEL_KEY ??
-      environment.MODEL_KEY ??
-      environment.EMBEDDING_MODEL ??
-      repoEnv.EMBEDDING_MODEL_KEY ??
-      embeddingModel.key,
+    EMBEDDING_MODEL: embeddingModel.bundle
+      ? embeddingModel.key
+      : (environment.EMBEDDING_MODEL_KEY ??
+        environment.EMBEDDING_MODEL ??
+        repoEnv.EMBEDDING_MODEL_KEY ??
+        embeddingModel.key),
+    MODEL_KEY: embeddingModel.bundle
+      ? embeddingModel.key
+      : (environment.EMBEDDING_MODEL_KEY ??
+        environment.MODEL_KEY ??
+        environment.EMBEDDING_MODEL ??
+        repoEnv.EMBEDDING_MODEL_KEY ??
+        embeddingModel.key),
     EMBEDDING_MODEL_PATH:
       serverConfig.dependencyMode === "bundled-local"
         ? localEmbeddingModelPath
@@ -1436,7 +1438,16 @@ export const startKoedServer = async ({
         const selected = generationPin
           ? admitSelection()
           : withSourceNativeStartLock(paths, admitSelection);
-        if (selected) paths.nativeSelectionRoot = selected;
+        if (selected) {
+          paths.nativeSelectionRoot = selected;
+          if (
+            resolveLocalModelManifest(paths, "embedding", refreshedEnv).bundle
+          ) {
+            const { mlxLayoutIssue } = await import("./mlx-model-bundle.js");
+            const issue = await mlxLayoutIssue(paths.modelsDir);
+            if (issue) throw new Error(issue.message + " " + issue.action);
+          }
+        }
       }
       if (appRuntime.kind === "source") {
         runCommand(

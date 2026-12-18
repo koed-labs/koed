@@ -10,12 +10,13 @@ import type {
 import {
   existsSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { mkdirSync } from "node:fs";
 import type { KoedServerPaths } from "./paths.js";
 import {
@@ -153,6 +154,20 @@ const readConfig = (
       throw new Error("expected a JSON object");
     }
     const record = parsed as Record<string, unknown>;
+    // The atomic native pointer change commits both the new runtime and
+    // its requested CPU preference, even if the installer dies immediately.
+    if (record.pendingCpuSelection !== undefined) {
+      if (
+        typeof record.pendingCpuSelection !== "string" ||
+        !/^[a-f0-9]{64}$/.test(record.pendingCpuSelection)
+      )
+        throw new Error("Invalid pending CPU selection.");
+      if (
+        readlinkSync(resolve(paths.koedHome, "runtime/native/current")) ===
+        "selections/" + record.pendingCpuSelection
+      )
+        record.hardwareAcceleration = "cpu";
+    }
     if (!deps.strict) return record as Partial<KoedServerConfig>;
     const stringFields = ["runtimeMode", "dependencyMode"];
     const booleanFields = [
@@ -443,9 +458,34 @@ export function writeHistoryPreference(
     throw new Error("Invalid history lookback.");
   patchPreferences(paths, { historicalImportLookbackDays: lookbackDays });
 }
+// Only the stopped installer stages and finalizes this field. Preserve all
+// unrelated Operator configuration, including fields from newer launchers.
+export function stageCpuPreference(
+  paths: KoedServerPaths,
+  selectionId: string
+) {
+  if (!/^[a-f0-9]{64}$/.test(selectionId))
+    throw new Error("Invalid CPU selection.");
+  patchPreferences(paths, { pendingCpuSelection: selectionId });
+}
+
+export function settleCpuPreference(paths: KoedServerPaths) {
+  if (!existsSync(paths.serverConfigPath)) return;
+  const config = resolveKoedServerConfig(paths, {}, { strict: true });
+  const raw = JSON.parse(
+    readFileSync(paths.serverConfigPath, "utf8")
+  ) as Record<string, unknown>;
+  if (raw.pendingCpuSelection === undefined) return;
+  delete raw.pendingCpuSelection;
+  writeServerConfigAtomically(paths, {
+    ...raw,
+    hardwareAcceleration: config.hardwareAcceleration
+  });
+}
+
 function patchPreferences(
   paths: KoedServerPaths,
-  patch: Partial<KoedServerConfig>
+  patch: Partial<KoedServerConfig> & { pendingCpuSelection?: string }
 ) {
   resolveKoedServerConfig(paths, {}, { strict: true });
   const existing = existsSync(paths.serverConfigPath)
