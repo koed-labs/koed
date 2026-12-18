@@ -35,6 +35,13 @@ export function createAccelerationManagement(
           throw new Error(
             "Processing configuration changed. Check again before applying your choice."
           );
+        if (
+          choice.preference === "cpu" &&
+          current.model.runtimeKind === "swift-mlx"
+        )
+          throw new Error(
+            "CPU requires llama-server, GGUF and a compatible index. The current MLX installation was kept."
+          );
         if (choice.preference === "auto" && current.preference !== "auto") {
           if (current.hardware.state !== "available")
             throw new Error(current.hardware.reason);

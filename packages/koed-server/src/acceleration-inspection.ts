@@ -1,3 +1,4 @@
+import { previewCpuTransition } from "./mac-cpu-transition.js";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, statfsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -251,14 +252,22 @@ export function createAccelerationInspector(options: {
         : runtimeReadOnlyReason;
     let selectedId: string | null;
     try {
-      selectedId = process.platform === "linux" ? currentNativeId(paths) : null;
+      selectedId =
+        !external &&
+        (process.platform === "linux" || process.platform === "darwin")
+          ? currentNativeId(paths)
+          : null;
     } catch {
       selectedId = "unavailable";
     }
+    const cpuTransition = model.bundle
+      ? previewCpuTransition(paths, getNativeRuntimeCatalog(), environment)
+      : undefined;
     const configurationKey = JSON.stringify([
       fileStamp(paths.serverConfigPath),
       model.key,
       model.filename,
+      cpuTransition?.allowed,
       environment.KOED_EMBEDDING_MODEL_PATH,
       environment.CUDA_VISIBLE_DEVICES,
       environment.CUDA_DEVICE_ORDER,
@@ -283,11 +292,14 @@ export function createAccelerationInspector(options: {
           cuda: inspectAccelerationPackage(paths),
           model: {
             key: model.key,
+            ...(model.bundle ? { runtimeKind: "swift-mlx" as const } : {}),
             label: external
               ? "Operator-managed embedding model"
               : environment.KOED_EMBEDDING_MODEL_PATH?.trim()
                 ? "Custom embedding model"
-                : "Qwen3 Embedding · 0.6B",
+                : model.bundle
+                  ? "Qwen3 Embedding · 0.6B · MLX 8-bit"
+                  : "Qwen3 Embedding · 0.6B",
             filename: model.filename,
             present: existsSync(model.modelPath)
           }
@@ -357,6 +369,7 @@ export function createAccelerationInspector(options: {
           : staticState.hardware.backend === "metal"
             ? "auto"
             : "cpu",
+      ...(cpuTransition ? { cpuTransition } : {}),
       ...staticState,
       ...services
     };

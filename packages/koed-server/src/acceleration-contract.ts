@@ -47,8 +47,21 @@ export interface AccelerationSnapshot {
   runtimeReadOnlyReason: string | null;
   hardware: AccelerationHardware;
   cuda: AccelerationCudaPackage;
-  model: { key: string; label: string; filename: string; present: boolean };
+  cpuTransition?: {
+    allowed: boolean;
+    downloadBytes: number;
+    requiredFreeBytes: number;
+    reason: string;
+  };
+  model: {
+    runtimeKind?: "llama-server" | "swift-mlx";
+    key: string;
+    label: string;
+    filename: string;
+    present: boolean;
+  };
   embedding: {
+    runtimeKind?: "llama-server" | "swift-mlx";
     state: "stopped" | "starting" | "ready" | "unavailable";
     backend: EmbeddingBackend | null;
     fallbackReason: string | null;
@@ -63,6 +76,7 @@ export interface AccelerationSnapshot {
 export interface AccelerationChoice {
   preference: AccelerationPreference;
   installCuda: boolean;
+  confirmCpuSwitch?: boolean;
   expectedRevision: string;
 }
 

@@ -1,3 +1,4 @@
+import { currentNativeId } from "./native-selection.js";
 import { z } from "zod";
 import type {
   AccelerationInstallProgress,
@@ -12,7 +13,7 @@ import { collectLocalModelStatus } from "./local-models-runtime.js";
 
 export const accelerationInstallSchema = z
   .object({
-    mode: z.enum(["core", "cuda"]),
+    mode: z.enum(["core", "cuda", "switch-cpu"]),
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
   })
   .strict();
@@ -63,6 +64,8 @@ export function accelerationInstallError(error: unknown): string {
     return "Configuration or runtime selection changed. Check again before retrying.";
   if (/disk|free space|ENOSPC/i.test(text))
     return "Free more disk space, then retry the runtime installation.";
+  if (/MLX|Metal/i.test(text))
+    return "Swift MLX requires a verified checkpoint and Metal runtime. Check the installation and retry.";
   if (/model/i.test(text))
     return "The pinned embedding model must be installed and verified before CUDA can be enabled.";
   if (/digest|checksum|payload|inventory|archive|manifest/i.test(text))
@@ -93,6 +96,13 @@ export function createAccelerationInstaller(
         return {
           ok: status.ok,
           state: status.state,
+          ...("downloadBytes" in status && status.downloadBytes
+            ? {
+                embeddingRuntime: status.embeddingRuntime,
+                downloadBytes: status.downloadBytes,
+                requiredFreeBytes: status.requiredFreeBytes
+              }
+            : {}),
           provider: "release",
           message: status.message
         };
@@ -143,9 +153,16 @@ export function createAccelerationInstaller(
           throw new Error("Embedding model verification is required.");
       };
       try {
+        const confirmCpuSwitch =
+          choice.mode === "switch-cpu"
+            ? currentNativeId(options.paths)
+            : undefined;
+        if (confirmCpuSwitch === null)
+          throw new Error("Missing Swift MLX selection.");
         const result = await installReleaseRuntime(options.paths, {
           environment: options.environment(),
           desktopRuntimeCapability: options.capability,
+          confirmCpuSwitch,
           cuda: choice.mode === "cuda" ? "with" : "preserve",
           requireModel: choice.mode === "cuda",
           signal,
@@ -166,7 +183,9 @@ export function createAccelerationInstaller(
                 checking: "Checking runtime ownership and assets…",
                 verifying: "Verifying the runtime assets…",
                 inference:
-                  "Checking GPU offload and CPU/GPU embedding agreement…",
+                  choice.mode === "switch-cpu"
+                    ? "Checking GGUF inference on CPU…"
+                    : "Checking GPU offload and CPU/GPU embedding agreement…",
                 activating: "Activating the verified runtime…"
               }[phase]
             })
