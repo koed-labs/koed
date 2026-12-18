@@ -1,3 +1,4 @@
+import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
 import type pg from "pg";
 
 export const CONSERVATIVE_EMBEDDING_TOKENS_PER_SECOND = 5;
@@ -607,9 +608,8 @@ export const createEmbeddingCapacityRepository = (
                 sum(input_token_count)::bigint as measured_tokens
          from memory_embeddings
          where invalidated_at is null and personal_deleted_at is null
-           and embedding_model = $1 and embedding_dimensions = $2
-           and embedding_version = $3
-         group by memory_event_id, memory_node_id, message_id, source_hash
+           and ${localEmbeddingMatchSql("", 1)}
+         group by memory_event_id, memory_node_id, message_id, source_hash, embedding_model
          having count(*) = max(source_chunk_count)
            and count(distinct source_chunk_index) = max(source_chunk_count)
            and min(source_chunk_index) = 0

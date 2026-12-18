@@ -576,9 +576,6 @@ export const createEmbeddingWorkflow = (
     if (!source) {
       return null;
     }
-    if ((await resolveHostedPersonalEmbedding(source)) === "imported") {
-      return null;
-    }
     const currentChunkCount = await config
       .repository()
       .getCurrentSourceEmbeddingChunkCount({
@@ -587,7 +584,10 @@ export const createEmbeddingWorkflow = (
         dimensions: config.env.embeddingDimensions,
         version: config.env.embeddingVersion
       });
-    return currentChunkCount === null ? source : null;
+    if (currentChunkCount !== null) return null;
+    return (await resolveHostedPersonalEmbedding(source)) === "imported"
+      ? null
+      : source;
   };
 
   const storeEmbedding = async (

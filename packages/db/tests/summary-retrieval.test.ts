@@ -1,4 +1,19 @@
-import { randomUUID } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  writeFileSync,
+  rmSync
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import {
+  localGgufEpoch,
+  localMlxRule,
+  mlxModelConfig,
+  resolveSupportedEmbeddingModelConfig
+} from "@koed-labs/shared";
+import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import {
   afterAll,
@@ -78,6 +93,170 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
   }, 60_000);
   afterAll(() => admin?.end());
 
+  it("keeps verified local GGUF work complete and recalls both formats only for the authorized owner", async () => {
+    const home = mkdtempSync(resolve(tmpdir(), "koed-mixed-"));
+    try {
+      const repo = createMemorySourceRepository(pool);
+      const owner = async () => ({
+        userId: (
+          await repo.createUser({ email: randomUUID() + "@summary.test" })
+        ).id
+      });
+      const actor = await owner();
+      const gguf = resolveSupportedEmbeddingModelConfig("qwen3-0.6b");
+      const mlx = mlxModelConfig;
+      const create = async (user: typeof actor, text: string) => {
+        const session = await repo.createCapturedSession(user, {
+          externalSessionId: randomUUID(),
+          cwd: "/fixture"
+        });
+        const event = await repo.createMemoryEvent(user, {
+          sessionId: session.id,
+          projectId: "fixture",
+          actor: "user",
+          visibility: "personal",
+          eventType: "captured",
+          rawEventType: "user_message",
+          content: text,
+          idempotencyKey: randomUUID()
+        });
+        const node = await repo.createMemoryNode(user, {
+          visibility: "personal",
+          summaryText: text,
+          sourceHash: randomUUID()
+        });
+        await pool.query(
+          "insert into memory_node_sources(memory_node_id,memory_event_id,source_order) values($1,$2,0)",
+          [node.id, event.id]
+        );
+        await repo.updateLcmNodeSummary({
+          nodeId: node.id,
+          summaryText: text,
+          summaryModel: "fixture",
+          summaryTokenEstimate: 4,
+          summaryPromptVersion: "fixture",
+          summaryStructuredSchemaVersion: "lcm-semantic-summary-v1",
+          summaryStructuredJson: {
+            schema_version: "lcm-semantic-summary-v1",
+            title: "Summary",
+            summary_text: text,
+            lexical_anchors: []
+          }
+        });
+        return (await repo.getEmbeddableSource("memory_node", node.id))!;
+      };
+      const write = (
+        source: Awaited<ReturnType<typeof create>>,
+        model: typeof gguf,
+        localProcessingContract?: string
+      ) =>
+        repo.replaceSourceEmbeddings({
+          source,
+          model: model.key,
+          version: model.key,
+          dimensions: 1024,
+          modelArtifactHash: model.defaultArtifactSha256,
+          tokenizer: model.tokenizer,
+          inputTransform: model.inputTransform,
+          pooling: model.pooling,
+          normalization: model.normalization,
+          localProcessingContract,
+          chunks: [
+            {
+              sourceText: source.text,
+              chunkIndex: 0,
+              chunkCount: 1,
+              inputTokenCount: 4,
+              vector: vector(1)
+            }
+          ]
+        });
+      const first = await create(actor, "First memory");
+      const original = await write(first, gguf, localGgufEpoch);
+      await write(
+        await create(await owner(), "Private memory"),
+        gguf,
+        localGgufEpoch
+      );
+      const unknown = await create(actor, "Unknown provenance");
+      await write(unknown, gguf);
+      const pending = await create(actor, "Pending memory");
+      const { database } = (
+        await pool.query<{ database: string }>(
+          "select encode(sha256(convert_to(system_identifier::text || ':' || current_database() || ':' || (select oid::text from pg_catalog.pg_database where datname=current_database()),'UTF8')),'hex') as database from pg_control_system()"
+        )
+      ).rows[0]!;
+      const receipt = JSON.stringify({
+        core: { components: { swiftMlx: {} } },
+        localRetrieval: {
+          version: 1,
+          rule: localMlxRule,
+          database,
+          sourceSelection: "b".repeat(64),
+          indexDigest: "c".repeat(64)
+        }
+      });
+      const selection = createHash("sha256").update(receipt).digest("hex");
+      const store = resolve(home, "runtime/native");
+      const dir = resolve(store, "selections", selection);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(resolve(dir, "selection.json"), receipt);
+      symlinkSync("selections/" + selection, resolve(store, "current"));
+      vi.stubEnv("KOED_HOME", home);
+      vi.stubEnv("KOED_DEPENDENCY_MODE", "bundled-local");
+      vi.stubEnv("EMBEDDING_MODEL", mlx.key);
+      vi.stubEnv("KOED_LOCAL_MLX_SELECTION", selection);
+      const queue = (await repo.listSourcesNeedingEmbeddings()).map(
+        (row) => row.sourceId
+      );
+      expect(queue).not.toContain(first.sourceId);
+      expect(queue).toEqual(
+        expect.arrayContaining([pending.sourceId, unknown.sourceId])
+      );
+      expect(
+        await repo.getCurrentSourceEmbeddingChunkCount({
+          source: first,
+          model: mlx.key,
+          version: mlx.key,
+          dimensions: 1024
+        })
+      ).toBe(1);
+      expect(await write(first, mlx)).toEqual({
+        inserted: false,
+        ids: original.ids
+      });
+      await write(pending, mlx);
+      vi.stubEnv("EMBEDDING_SERVICE_URL", "http://summary.fixture");
+      vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              model: mlx.key,
+              dimensions: 1024,
+              artifactHash: mlx.defaultArtifactSha256,
+              vectors: [vector(1)]
+            })
+          )
+      );
+      const search = async () =>
+        (
+          await repo.searchMemoryNodes(actor, {
+            query: "related",
+            scope: "personal",
+            searchDomain: "global",
+            retrievalStage: "leaf_search",
+            limit: 5
+          })
+        ).results
+          .map((row) => row.summaryText)
+          .sort();
+      expect(await search()).toEqual(["First memory", "Pending memory"]);
+      vi.stubEnv("KOED_LOCAL_MLX_SELECTION", undefined);
+      expect(await search()).toEqual(["Pending memory"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   it.each([false, true])(
     "admits each summary generation once before quotas (encrypted=%s)",
     async (encrypted) => {

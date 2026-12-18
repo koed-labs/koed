@@ -1,4 +1,4 @@
-import { embeddingProvenanceSql } from "./embedding-provenance-sql.js";
+import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
 import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import {
   encryptedConversationItemSource,
@@ -8835,9 +8835,7 @@ export const createMemorySourceRepository = (
             from memory_embeddings me
             join ${embeddingTable} vectors on vectors.memory_embedding_id = me.id
             where me.invalidated_at is null and me.personal_deleted_at is null
-              and me.embedding_model = $1
-              and me.embedding_dimensions = $2
-              and me.embedding_version = $3
+              and ${localEmbeddingMatchSql("me", 1)}
               and me.source_hash = coalesce(
                 s.source_hash,
                 encode(
@@ -8853,7 +8851,7 @@ export const createMemorySourceRepository = (
                 or (s.source_type = 'memory_event' and me.memory_event_id = s.source_id)
                 or (s.source_type = 'curated_memory' and me.curated_memory_assertion_id = s.source_id)
               )
-            group by me.source_hash
+            group by me.source_hash, me.embedding_model
             having count(*) = max(me.source_chunk_count)
               and count(distinct me.source_chunk_index) = max(me.source_chunk_count)
               and min(me.source_chunk_index) = 0
@@ -9395,9 +9393,7 @@ export const createMemorySourceRepository = (
           on vectors.memory_embedding_id = me.id
         where me.invalidated_at is null
           and me.personal_deleted_at is null
-          and me.embedding_model = $1
-          and me.embedding_dimensions = $2
-          and me.embedding_version = $3
+          and ${localEmbeddingMatchSql("me", 1)}
           and me.source_hash = $4
           and (
             ($5 = 'memory_node' and me.memory_node_id = $6::uuid)
@@ -9405,6 +9401,7 @@ export const createMemorySourceRepository = (
             or ($5 = 'message' and me.message_id = $6::uuid)
             or ($5 = 'curated_memory' and me.curated_memory_assertion_id = $6::uuid)
           )
+        group by me.embedding_model
         having min(me.source_chunk_count) = max(me.source_chunk_count)
           and count(*) = min(me.source_chunk_count)
           and count(distinct me.source_chunk_index) = min(me.source_chunk_count)
@@ -10826,14 +10823,16 @@ export const createMemorySourceRepository = (
             `embedding-set:${input.source.sourceType}:${input.source.sourceId}:${input.model}:${input.dimensions}:${input.version}`
           ]
         );
-        const existing = await client.query<{ id: string }>(
+        const existing = await client.query<{ ids: string[] }>(
           `
-            select id
+            select array_agg(id order by source_chunk_index) as ids
             from memory_embeddings
             where invalidated_at is null
-              and embedding_model = $1
-              and embedding_dimensions = $2
-              and embedding_version = $3
+              and ${
+                input.hostedPersonalAuthority
+                  ? "embedding_model = $1 and embedding_dimensions = $2 and embedding_version = $3"
+                  : localEmbeddingMatchSql("", 1)
+              }
               and source_hash = $4
               and source_chunk_count = $5
               and (
@@ -10842,7 +10841,11 @@ export const createMemorySourceRepository = (
                 or ($6 = 'message' and message_id = $7::uuid)
                 or ($6 = 'curated_memory' and curated_memory_assertion_id = $7::uuid)
               )
-            order by source_chunk_index asc
+            group by embedding_model
+            having count(*) = $5 and count(distinct source_chunk_index) = $5
+              and min(source_chunk_index) = 0 and max(source_chunk_index) = $5 - 1
+            order by (embedding_model = $1) desc
+            limit 1
           `,
           [
             input.model,
@@ -10854,10 +10857,10 @@ export const createMemorySourceRepository = (
             input.source.sourceId
           ]
         );
-        if (existing.rows.length === expectedCount) {
+        if (existing.rows[0]) {
           await client.query("commit");
           return {
-            ids: existing.rows.map((row) => row.id),
+            ids: existing.rows[0].ids,
             inserted: false
           };
         }
@@ -10868,9 +10871,11 @@ export const createMemorySourceRepository = (
             set invalidated_at = now(),
                 invalidation_reason = 'embedding_set_replaced'
             where invalidated_at is null
-              and embedding_model = $1
-              and embedding_dimensions = $2
-              and embedding_version = $3
+              and ${
+                input.hostedPersonalAuthority
+                  ? "embedding_model = $1 and embedding_dimensions = $2 and embedding_version = $3"
+                  : localEmbeddingMatchSql("", 1)
+              }
               and (
                 ($4 = 'memory_node' and memory_node_id = $5::uuid)
                 or ($4 = 'memory_event' and memory_event_id = $5::uuid)
@@ -12157,10 +12162,7 @@ export const createMemorySourceRepository = (
                         and ${approvalConversationItemSql("approval_item")}
                     )
                   )
-                  and me.embedding_model = $5
-                  and me.embedding_dimensions = $6
-                  and me.embedding_version = $7
-                  and ${embeddingProvenanceSql("me")}
+                  and ${localEmbeddingMatchSql("me", 5, true)}
                   and (
                     (
                       me.memory_node_id is not null
