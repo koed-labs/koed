@@ -1,4 +1,15 @@
-import { previewCpuTransition, ensureCpuModel } from "./mac-cpu-transition.js";
+import {
+  previewCpuTransition,
+  ensureCpuModel,
+  ggufModelBytes
+} from "./mac-cpu-transition.js";
+import { migrationPlan, MigrationBlocked } from "./mlx-migration.js";
+import {
+  installMlxBundle,
+  mlxBundleStatus,
+  mlxManifest,
+  mlxModelBytes
+} from "./mlx-model-bundle.js";
 import { stageCpuPreference, settleCpuPreference } from "./config.js";
 import { assertMlxPolicy } from "./embedding-selection.js";
 import { randomUUID } from "node:crypto";
@@ -83,11 +94,13 @@ export function assertReleaseHost(
     arch: process.arch as string,
     kernel: kernelRelease(),
     libc:
-      (
-        process.report.getReport() as {
-          header?: { glibcVersionRuntime?: string };
-        }
-      ).header?.glibcVersionRuntime ?? ""
+      process.platform !== "linux"
+        ? ""
+        : ((
+            process.report.getReport() as {
+              header?: { glibcVersionRuntime?: string };
+            }
+          ).header?.glibcVersionRuntime ?? "")
   }
 ): void {
   if (host.platform === "darwin" && host.arch === "arm64") {
@@ -188,11 +201,29 @@ export function collectReleaseRuntimeStatus(
     environment,
     policy
   );
-  if (!selected)
+  if (!selected) {
+    // A saved CPU choice changes the selected core, not the provider that
+    // supplies it. Check what automatic processing would select in this home.
+    const paired =
+      "mlx" in catalog &&
+      catalog.mlx &&
+      (policy === "cpu"
+        ? plannedNativeCore(catalog, undefined, paths, environment, "auto")
+        : planned) === catalog.mlx.core
+        ? catalog.mlx
+        : undefined;
     return {
       ok: false,
       provider: "release",
       state: "missing",
+      ...(paired
+        ? {
+            freshMacSetup: {
+              mlxDownloadBytes: paired.core.archiveBytes + mlxModelBytes,
+              cpuDownloadBytes: catalog.core.archiveBytes + ggufModelBytes
+            }
+          }
+        : {}),
       embeddingRuntime:
         "swiftMlx" in planned.components ? "swift-mlx" : "llama-server",
       downloadBytes: planned.archiveBytes,
@@ -203,6 +234,7 @@ export function collectReleaseRuntimeStatus(
       executionPolicy: policy,
       message: `Install the ${catalog.core.target.platform === "macos" && policy !== "cpu" ? "Metal" : "CPU"} runtime with ${releaseInstallCommand}.`
     };
+  }
   const blocker = coreStartBlocker(selected.pin, catalog);
   if (blocker)
     return {
@@ -360,6 +392,7 @@ export async function installReleaseRuntime(
     desktopRuntimeCapability?: DesktopRuntimeCapability;
     requireModel?: boolean;
     confirmCpuSwitch?: string;
+    confirmMlxSwitch?: string;
     assertConfiguration?: () => Promise<void>;
     phase?: (
       phase: "checking" | "verifying" | "inference" | "activating"
@@ -389,12 +422,25 @@ export async function installReleaseRuntime(
   // Downloads fail after 30 s without data, probes and GPU validation keep their own
   // budgets, and the Operator's signal cancels everything else.
   const signal = options.signal ?? new AbortController().signal;
-  const plan = () => {
+  const plan = async (reviewed?: Awaited<ReturnType<typeof migrationPlan>>) => {
     signal.throwIfAborted();
     const policy = embeddingPolicy(paths, environment);
     assertMacPolicy(catalog.core.target.platform, policy);
     const selected = readNativeSelection(paths, catalog);
     const switching = options.confirmCpuSwitch !== undefined;
+    if (
+      options.confirmMlxSwitch !== undefined &&
+      (switching || choice !== "preserve")
+    )
+      throw new MigrationBlocked("Choose one runtime transition.");
+    const migration =
+      options.confirmMlxSwitch !== undefined
+        ? await migrationPlan(paths, environment, catalog, selected, reviewed)
+        : undefined;
+    if (migration && migration.planId !== options.confirmMlxSwitch)
+      throw new MigrationBlocked(
+        "This migration plan changed. Review your memories and model again."
+      );
     if (switching) {
       if (
         !selected ||
@@ -412,12 +458,21 @@ export async function installReleaseRuntime(
       const preview = previewCpuTransition(paths, catalog, environment);
       if (!preview.allowed) throw new Error(preview.reason);
     }
-    const pin = switching
-      ? catalog.core
-      : plannedNativeCore(catalog, selected?.pin, paths, environment, policy);
+    const pin =
+      migration?.target ??
+      (switching
+        ? catalog.core
+        : plannedNativeCore(
+            catalog,
+            selected?.pin,
+            paths,
+            environment,
+            policy
+          ));
     assertMlxTarget(pin, environment, policy);
     if (
       !switching &&
+      !migration &&
       selected &&
       "swiftMlx" in selected.pin.components !== "swiftMlx" in pin.components
     )
@@ -438,6 +493,7 @@ export async function installReleaseRuntime(
     const cuda = chooseCuda(catalog, selected?.cuda ?? null, choice, policy);
     if (
       !switching &&
+      !migration &&
       selected &&
       selected.pin.recipeId !== pin.recipeId &&
       compareNativeVersions(pin.runtimeVersion, selected.pin.runtimeVersion) <=
@@ -447,12 +503,12 @@ export async function installReleaseRuntime(
         "Refusing a native core downgrade or replacement at the same runtime version."
       );
     assertPostgresDataVersion(paths, pin.components.postgres.major);
-    return { selected, cuda, policy, pin };
+    return { selected, cuda, policy, pin, migration };
   };
   const before = await withStoppedRuntime(paths, owner, async () => {
     await options.assertConfiguration?.();
     options.phase?.("checking");
-    const { selected, cuda, policy, pin } = plan();
+    const { selected, cuda, policy, pin, migration } = await plan();
     if (selected && pin.target.platform === "macos") settleCpuPreference(paths);
     for (const name of ["core", "selections", ...(cuda ? ["cuda"] : [])]) {
       const dir = resolve(store, name);
@@ -502,6 +558,7 @@ export async function installReleaseRuntime(
     return {
       unchanged: false as const,
       previousId: selected?.id ?? null,
+      migration,
       pin,
       cpuPreview: options.confirmCpuSwitch
         ? previewCpuTransition(paths, catalog, environment)
@@ -529,7 +586,7 @@ export async function installReleaseRuntime(
   const downloadBytes = missing.reduce((n, a) => n + a.archiveBytes, 0);
   const required = missing.reduce(
     (n, a) => n + a.expandedBytes,
-    reserve + downloadBytes
+    reserve + downloadBytes + (before.migration?.modelBytes ?? 0)
   );
   const disk = statfsSync(store, { bigint: true });
   if (disk.bavail * disk.bsize < BigInt(required))
@@ -547,18 +604,43 @@ export async function installReleaseRuntime(
           options.progress?.({
             ...event,
             transferredBytes: downloaded + event.transferredBytes,
-            totalBytes: downloadBytes
+            totalBytes: before.migration?.downloadBytes ?? downloadBytes
           })
         )
       );
       downloaded += asset.archiveBytes;
+    }
+    const targetModel = before.migration
+      ? mlxManifest(paths.modelsDir)
+      : undefined;
+    if (targetModel && before.migration?.modelBytes) {
+      const result = await installMlxBundle(targetModel, {
+        signal,
+        onProgress: (event) => {
+          if (event.phase === "downloading")
+            options.progress?.({
+              phase: "mlx-model",
+              transferredBytes: downloaded + (event.completedBytes ?? 0),
+              totalBytes: downloadBytes + mlxModelBytes
+            });
+        }
+      });
+      if (!result.ok)
+        throw new MigrationBlocked(
+          "The MLX checkpoint could not be installed."
+        );
     }
     const cpuModel = options.confirmCpuSwitch
       ? await ensureCpuModel(paths, signal, options.progress)
       : null;
     return await withStoppedRuntime(paths, owner, async () => {
       await options.assertConfiguration?.();
-      const { selected, cuda, policy, pin: confirmedPin } = plan();
+      const {
+        selected,
+        cuda,
+        policy,
+        pin: confirmedPin
+      } = await plan(before.migration);
       if (
         confirmedPin.recipeId !== pin.recipeId ||
         (selected?.id ?? null) !== before.previousId ||
@@ -575,9 +657,30 @@ export async function installReleaseRuntime(
           syncNativeDirectory(dirname(dest));
         }
       }
-      const next = composeNativeSelection(paths, pin, staging, catalog, cuda);
+      const next = composeNativeSelection(
+        paths,
+        pin,
+        staging,
+        catalog,
+        cuda,
+        before.migration?.localRetrieval ?? selected?.localRetrieval
+      );
       options.phase?.("verifying");
       await probeCore(next.root, signal, pin, !!cpuModel || policy === "cpu");
+      if (targetModel) {
+        options.phase?.("inference");
+        if ((await mlxBundleStatus(targetModel, signal)).state !== "installed")
+          throw new MigrationBlocked("The MLX checkpoint failed verification.");
+        try {
+          await validateMlxInference(next.root, targetModel.modelPath, signal);
+        } catch (cause) {
+          signal.throwIfAborted();
+          throw new MigrationBlocked(
+            "Koed couldn’t run MLX on this Mac. You’re still using GGUF.",
+            { cause }
+          );
+        }
+      }
       if (cpuModel) {
         options.phase?.("inference");
         const verifiedModel = await ensureCpuModel(paths, signal);
@@ -596,11 +699,17 @@ export async function installReleaseRuntime(
       signal.throwIfAborted();
       options.phase?.("activating");
       signal.throwIfAborted();
-      if (cpuModel && selected) {
+      if (targetModel) {
+        await options.assertConfiguration?.();
+        await plan(before.migration);
+        signal.throwIfAborted();
+        // One atomic pointer publishes the runtime and its local retrieval rule.
+        activateNativeSelection(paths, next.id);
+      } else if (cpuModel && selected) {
         // Recheck after staging and probes. No database, active supervisor
         // or incompatible concurrent selection may enter this transition.
         await options.assertConfiguration?.();
-        plan();
+        await plan();
         signal.throwIfAborted();
         stageCpuPreference(paths, next.id);
         try {
@@ -614,11 +723,13 @@ export async function installReleaseRuntime(
       } else activateNativeSelection(paths, next.id);
       const warning = recordStatus(paths, next.id);
       const dropped = choice === "preserve" && selected?.cuda && !cuda;
-      const message = cpuModel
-        ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
-        : dropped
-          ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
-          : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
+      const message = targetModel
+        ? "Verified MLX on Metal. Existing GGUF memories are searchable without re-embedding. Run koed start when ready."
+        : cpuModel
+          ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
+          : dropped
+            ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
+            : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
       return {
         ok: true,
         provider: "release",
@@ -629,7 +740,10 @@ export async function installReleaseRuntime(
         cudaId: cuda?.recipeId ?? null,
         executionPolicy: cpuModel ? "cpu" : policy,
         validation,
-        downloadedBytes: before.cpuPreview?.downloadBytes ?? downloadBytes,
+        downloadedBytes:
+          before.migration?.downloadBytes ??
+          before.cpuPreview?.downloadBytes ??
+          downloadBytes,
         expandedBytes: assets.reduce((n, a) => n + a.expandedBytes, 0),
         requiredFreeBytes: before.cpuPreview?.requiredFreeBytes ?? required,
         warning,
@@ -659,7 +773,10 @@ function assertPostgresDataVersion(
 export function resolveSelectedCoreForStart(
   paths: KoedServerPaths,
   environment: NodeJS.ProcessEnv = process.env,
-  useSelectedLlama = true
+  useSelectedLlama = true,
+  onAdmission?: (
+    selection: NonNullable<ReturnType<typeof readNativeSelection>>
+  ) => void
 ): string | undefined {
   try {
     const id = currentNativeId(paths);
@@ -692,6 +809,7 @@ export function resolveSelectedCoreForStart(
       throw new Error(
         "The forced CUDA policy requires a selected CUDA add-on."
       );
+    onAdmission?.(selected);
     return selected.root;
   } catch (cause) {
     if (
@@ -762,9 +880,23 @@ export async function validateInstalledMacRuntime(
       message: `Verified the installed GGUF model and llama-server ${backend === "cpu" ? "CPU" : "Metal"} inference.`
     };
   }
+  await validateMlxInference(root, status.modelPath, signal);
+  return {
+    ...result,
+    embeddingRuntime: "swift-mlx",
+    backend: "metal",
+    message: "Verified the installed Swift MLX checkpoint and Metal inference."
+  };
+}
+
+async function validateMlxInference(
+  root: string,
+  modelPath: string,
+  signal: AbortSignal
+) {
   const output = await nativeCommand(
     resolve(root, "mlx/koed-mlx-server"),
-    ["--validate", realpathSync(status.modelPath)],
+    ["--validate", realpathSync(modelPath)],
     {
       cwd: root,
       signal,
@@ -773,10 +905,4 @@ export async function validateInstalledMacRuntime(
   );
   if (!output.split(/\r?\n/).includes("Swift MLX Metal inference verified"))
     throw new Error("Swift MLX Metal inference could not be verified.");
-  return {
-    ...result,
-    embeddingRuntime: "swift-mlx",
-    backend: "metal",
-    message: "Verified the installed Swift MLX checkpoint and Metal inference."
-  };
 }

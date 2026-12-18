@@ -30,6 +30,7 @@ const bytes = mlxCheckpoint.files.reduce(
   (total, file) => total + file.bytes,
   0
 );
+export { bytes as mlxModelBytes };
 const prefix = `.mlx-${mlxCheckpointHash}-`;
 
 export function mlxManifest(modelsDir: string): LocalModelManifest {

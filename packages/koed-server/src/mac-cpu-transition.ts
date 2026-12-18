@@ -11,13 +11,17 @@ import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
 import { assertDirectoryChain } from "./generation-lifecycle.js";
 import { fetchBounded, type DownloadProgress } from "./bounded-download.js";
 import { resolveKoedServerConfig } from "./config.js";
-import { nativePathExists, payloadRoot } from "./native-selection.js";
+import {
+  nativePathExists,
+  payloadRoot,
+  readNativeSelection
+} from "./native-selection.js";
 import { nativeFileDigest } from "./native-payload-admission.js";
 import type { NativeRuntimeCatalog } from "./native-runtime-catalog.js";
 import type { KoedServerPaths } from "./paths.js";
 
 const gguf = resolveSupportedEmbeddingModelConfig("qwen3-0.6b");
-const bytes = 639_150_592;
+export const ggufModelBytes = 639_150_592;
 const filename = "Qwen3-Embedding-0.6B-Q8_0.gguf";
 const asset = (paths: KoedServerPaths) => resolve(paths.modelsDir, filename);
 
@@ -31,7 +35,7 @@ export function previewCpuTransition(
   const needsCore = !nativePathExists(payloadRoot(paths, core));
   const needsModel = !nativePathExists(asset(paths));
   const downloadBytes =
-    (needsCore ? core.archiveBytes : 0) + (needsModel ? bytes : 0);
+    (needsCore ? core.archiveBytes : 0) + (needsModel ? ggufModelBytes : 0);
   const requiredFreeBytes =
     downloadBytes + (needsCore ? core.expandedBytes : 0) + 128 * 1024 * 1024;
   const disk = statfsSync(paths.koedHome);
@@ -67,7 +71,7 @@ export function previewCpuTransition(
     return blocked(
       "The Operator controls this configuration. Keep the current runtime."
     );
-  // No cross-format migration has been approved. A database can contain
+  // No reverse migration has been approved. A database can contain
   // queued embeddings or device-sync work even when a vector count is zero.
   assertDirectoryChain(paths.koedHome, paths.postgresDataDir);
   if (
@@ -77,6 +81,10 @@ export function previewCpuTransition(
   )
     return blocked(
       "An existing database may contain incompatible indexed or pending work. Keep Swift MLX, or use a separate empty Koed home for CPU."
+    );
+  if (readNativeSelection(paths, catalog)?.localRetrieval)
+    return blocked(
+      "This installation has switched to MLX. Returning to GGUF requires a separate rebuild."
     );
   if (disk.bavail * disk.bsize < requiredFreeBytes)
     return blocked("Free more disk space before switching to CPU.");
@@ -99,7 +107,7 @@ export async function ensureCpuModel(
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = asset(paths);
   const verify = (file: string) => {
-    if (nativeFileDigest(file, bytes) !== gguf.defaultArtifactSha256)
+    if (nativeFileDigest(file, ggufModelBytes) !== gguf.defaultArtifactSha256)
       throw new Error(
         "GGUF checksum mismatch. The current selection was kept."
       );
@@ -108,7 +116,14 @@ export async function ensureCpuModel(
     const staging = mkdtempSync(resolve(directory, ".cpu-"));
     const temp = resolve(staging, filename);
     try {
-      await fetchBounded(gguf.artifact, temp, bytes, signal, progress, false);
+      await fetchBounded(
+        gguf.artifact,
+        temp,
+        ggufModelBytes,
+        signal,
+        progress,
+        false
+      );
       verify(temp);
       signal.throwIfAborted();
       // Never replace a model published concurrently or a custom file.

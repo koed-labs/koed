@@ -1,4 +1,5 @@
-import { mlxModelKey } from "@koed-labs/shared";
+import * as migration from "./mlx-migration.js";
+import { localMlxRule, mlxModelKey } from "@koed-labs/shared";
 import {
   resolveLocalModelManifest,
   installLocalModel
@@ -38,6 +39,7 @@ import {
 import * as catalogModule from "./native-runtime-catalog.js";
 import * as preferences from "./config.js";
 import {
+  readNativeSelection,
   activateNativeSelection,
   currentNativeId
 } from "./native-selection.js";
@@ -233,11 +235,35 @@ function fixture(
 }
 
 describe("synthetic macOS release lifecycle", () => {
-  it("pins fresh installs to qualified hosts and retains recorded formats after withdrawal", () => {
-    const gguf = fixture("1.0.0").catalog.core;
-    const swift = fixture("1.1.0", { mlx: true }).catalog.core;
+  it("accepts generated processing defaults but rejects custom query, chunk and database settings", () => {
+    expect(
+      migration.canonicalProcessing({
+        EMBEDDING_MAX_TOKENS: "4096",
+        EMBEDDING_QUERY_INSTRUCTION_ENABLED: "true",
+        EMBEDDING_LLAMA_N_CTX: "8192",
+        MEMORY_EVENT_MAX_TOKENS: "2048"
+      })
+    ).toBe(true);
+    expect(
+      migration.canonicalProcessing({ EMBEDDING_QUERY_INSTRUCTION: "custom" })
+    ).toBe(false);
+    expect(
+      migration.canonicalProcessing({ EMBEDDING_MAX_TOKENS: "2048" })
+    ).toBe(false);
+    expect(
+      migration.standardMigrationDatabase({ KOED_POSTGRES_BIN_DIR: "/custom" })
+    ).toBe(false);
+  });
+  function pairedMac() {
+    const source = fixture("1.0.0"),
+      target = fixture("1.1.0", { mlx: true });
+    const gguf = source.catalog.core,
+      swift = target.catalog.core;
     const host = { cpu: "Apple M2", darwin: "25.6.0" };
-    const paths = resolveKoedServerPaths({ KOED_HOME: resolve(temp, "fresh") });
+    const paths = resolveKoedServerPaths({
+      KOED_HOME: resolve(temp, "fresh"),
+      KOED_REPO_ROOT: temp
+    });
     const bundle = (qualifiedHosts: (typeof host)[]) =>
       catalogModule.selectNativeRuntimeCatalog(
         {
@@ -255,6 +281,114 @@ describe("synthetic macOS release lifecycle", () => {
         "arm64"
       );
     const catalog = bundle([host]);
+    return { catalog, paths, host, gguf, swift, bundle, source, target };
+  }
+  it("keeps the GGUF selection through stale consent, failed Metal validation and cancellation, then commits both changes", async () => {
+    const { catalog, paths, host, source, target, swift } = pairedMac();
+    vi.mocked(os.release).mockReturnValue(host.darwin);
+    vi.spyOn(os, "cpus").mockReturnValue([{ model: host.cpu } as os.CpuInfo]);
+    vi.spyOn(catalogModule, "getNativeRuntimeCatalog").mockReturnValue(catalog);
+    vi.spyOn(download, "fetchBounded").mockImplementation(async (url, dest) => {
+      copyFileSync(url === swift.url ? target.archive : source.archive, dest);
+    });
+    const commandSpy = vi
+      .spyOn(command, "nativeCommand")
+      .mockResolvedValue("Metal0: synthetic");
+    const environment = {
+      KOED_HOME: paths.koedHome,
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const initial = await installReleaseRuntime(paths, {
+      environment: { ...environment, KOED_EMBEDDING_ACCELERATION: "cpu" }
+    });
+    const selected = () => readNativeSelection(paths, catalog)!;
+    expect(selected().pin.recipeId).toBe(catalog.core.recipeId);
+    const options = { environment, confirmMlxSwitch: "a".repeat(64) };
+    // Fresh-install qualification alone never authorizes a migration.
+    await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
+      "hasn’t verified"
+    );
+    const localRetrieval = {
+      version: 1 as const,
+      rule: localMlxRule,
+      sourceSelection: initial.selectionId!,
+      database: "b".repeat(64),
+      indexDigest: "c".repeat(64)
+    };
+    const plan = {
+      target: swift,
+      planId: options.confirmMlxSwitch,
+      localRetrieval,
+      modelBytes: 0,
+      downloadBytes: swift.archiveBytes,
+      requiredFreeBytes: swift.expandedBytes
+    };
+    const review = vi.spyOn(migration, "migrationPlan").mockResolvedValue(plan);
+    const manifest = bundle.mlxManifest(paths.modelsDir);
+    mkdirSync(manifest.modelPath, { recursive: true });
+    const status = {
+      manifest,
+      modelPath: manifest.modelPath,
+      state: "installed" as const,
+      message: "Verified"
+    };
+    vi.spyOn(bundle, "installMlxBundle").mockResolvedValue({
+      ...status,
+      ok: true
+    });
+    vi.spyOn(bundle, "mlxBundleStatus").mockResolvedValue(status);
+    await expect(
+      installReleaseRuntime(paths, {
+        ...options,
+        confirmMlxSwitch: "f".repeat(64)
+      })
+    ).rejects.toThrow("plan changed");
+    await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
+      "Koed couldn’t run MLX on this Mac. You’re still using GGUF."
+    );
+    expect(selected().id).toBe(initial.selectionId);
+    commandSpy.mockImplementation(async (_path, args) =>
+      args.includes("--validate")
+        ? "Swift MLX Metal inference verified"
+        : "Metal0: synthetic"
+    );
+    const abort = new AbortController();
+    await expect(
+      installReleaseRuntime(paths, {
+        ...options,
+        signal: abort.signal,
+        phase: (phase) => {
+          if (phase === "activating") abort.abort();
+        }
+      })
+    ).rejects.toThrow();
+    expect(selected().id).toBe(initial.selectionId);
+    await expect(
+      installReleaseRuntime(paths, {
+        ...options,
+        phase: (phase) => {
+          if (phase === "activating")
+            review.mockResolvedValueOnce({ ...plan, planId: "d".repeat(64) });
+        }
+      })
+    ).rejects.toThrow("plan changed");
+    expect(selected().id).toBe(initial.selectionId);
+    expect(selected().localRetrieval).toBeUndefined();
+    const switched = await installReleaseRuntime(paths, options);
+    expect(selected().pin.recipeId).toBe(swift.recipeId);
+    expect(selected().localRetrieval).toEqual(localRetrieval);
+    expect(
+      (await installReleaseRuntime(paths, { environment })).selectionId
+    ).toBe(switched.selectionId);
+    await expect(
+      installReleaseRuntime(paths, {
+        environment,
+        confirmCpuSwitch: switched.selectionId
+      })
+    ).rejects.toThrow("separate rebuild");
+  });
+  it("pins fresh installs to qualified hosts and retains recorded formats after withdrawal", () => {
+    const { catalog, paths, host, gguf, swift, bundle } = pairedMac();
     const plan = (policy = "auto", env: NodeJS.ProcessEnv = {}) =>
       plannedNativeCore(catalog, undefined, paths, env, policy, host);
     expect(plan()).toEqual(swift);

@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs";
+import { localRetrievalSchema, type LocalRetrieval } from "@koed-labs/shared";
 import { dirname, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { KoedServerPaths } from "./paths.js";
@@ -49,7 +50,12 @@ const coreLinks = (pin: NativeCorePin) =>
         "llama.cpp/llama-server"
       ];
 const entryNames = (mlx: boolean) => ["postgres", mlx ? "mlx" : "llama.cpp"];
-const document = (pin: NativeCorePin, cuda: NativeCudaPin | null) => ({
+const document = (
+  pin: NativeCorePin,
+  cuda: NativeCudaPin | null,
+  localRetrieval?: LocalRetrieval
+) => ({
+  ...(localRetrieval ? { localRetrieval } : {}),
   schemaVersion: 1,
   core: pin,
   cuda
@@ -184,8 +190,13 @@ function loadSelection(
       { cause }
     );
   }
+  const localRetrieval = localRetrievalSchema
+    .optional()
+    .parse(record.localRetrieval);
   if (
-    canonicalArtifactJson(document(pin, cuda)) !== raw.toString("utf8") ||
+    (localRetrieval && !("swiftMlx" in pin.components)) ||
+    canonicalArtifactJson(document(pin, cuda, localRetrieval)) !==
+      raw.toString("utf8") ||
     (cuda && conflictsWithPin(cuda, catalog.cuda)) ||
     ("mlx" in catalog &&
       catalog.mlx &&
@@ -230,7 +241,7 @@ function loadSelection(
     );
     verifyNativePayload(cudaRoot, cuda);
   }
-  return { id, root, pin, cuda };
+  return { id, root, pin, cuda, localRetrieval };
 }
 
 export class NativeSelectionTargetError extends Error {
@@ -297,9 +308,10 @@ export function composeNativeSelection(
   pin: NativeCorePin,
   staging: string,
   catalog: NativeRuntimeCatalog,
-  cuda: NativeCudaPin | null = null
+  cuda: NativeCudaPin | null = null,
+  localRetrieval?: LocalRetrieval
 ) {
-  const bytes = canonicalArtifactJson(document(pin, cuda)),
+  const bytes = canonicalArtifactJson(document(pin, cuda, localRetrieval)),
     id = nativeDigest(bytes);
   const root = resolve(nativeStore(paths), "selections", id);
   assertDirectoryChain(paths.koedHome, root);

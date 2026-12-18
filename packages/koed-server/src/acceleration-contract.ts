@@ -29,6 +29,17 @@ export interface AccelerationCudaPackage {
   reason: string;
 }
 
+export type MlxTransition =
+  // A qualified pair with insufficient space can still show the download
+  // and a recovery message in Desktop. Only an allowed plan carries consent.
+  | { allowed: false; reason: string; downloadBytes?: number }
+  | {
+      allowed: true;
+      planId: string;
+      downloadBytes: number;
+      requiredFreeBytes: number;
+    };
+
 export interface AccelerationSnapshot {
   observedAt: string;
   // Changes when configuration, authority or selected assets change. A restored
@@ -47,6 +58,13 @@ export interface AccelerationSnapshot {
   runtimeReadOnlyReason: string | null;
   hardware: AccelerationHardware;
   cuda: AccelerationCudaPackage;
+  // Present only when both choices are admitted for a new Mac installation.
+  // These are full runtime and model download sizes, not installed assets.
+  freshMacSetup?: {
+    mlxDownloadBytes: number;
+    cpuDownloadBytes: number;
+  };
+  mlxTransition?: MlxTransition;
   cpuTransition?: {
     allowed: boolean;
     downloadBytes: number;
@@ -77,6 +95,7 @@ export interface AccelerationChoice {
   preference: AccelerationPreference;
   installCuda: boolean;
   confirmCpuSwitch?: boolean;
+  confirmMlxSwitch?: string;
   expectedRevision: string;
 }
 

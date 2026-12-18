@@ -221,7 +221,12 @@ const macCatalog = z
             z
               .object({
                 cpu: z.string().regex(/^Apple M[0-9]+(?: (?:Pro|Max|Ultra))?$/),
-                darwin: z.string().regex(/^\d+\.\d+\.\d+$/)
+                darwin: z.string().regex(/^\d+\.\d+\.\d+$/),
+                // Separate sign-off for this precise source and directional rule.
+                migration: z
+                  .object({ sourceRecipeId: digest, rule: digest })
+                  .strict()
+                  .optional()
               })
               .strict()
           )

@@ -10,6 +10,8 @@ interface RuntimeOptions {
   requireModel?: boolean;
   withCuda?: boolean;
   confirmCpuSwitch?: string;
+  confirmMlxSwitch?: string;
+  checkMlxSwitch?: boolean;
   withoutCuda?: boolean;
 }
 
@@ -38,6 +40,25 @@ export const runRuntimeCommand = async (
   const stdout = dependencies.stdout ?? process.stdout;
   const stderr = dependencies.stderr ?? process.stderr;
   try {
+    if (
+      options.confirmMlxSwitch !== undefined &&
+      (operation !== "install" ||
+        options.provider !== "release" ||
+        !/^[a-f0-9]{64}$/.test(options.confirmMlxSwitch) ||
+        options.confirmCpuSwitch !== undefined ||
+        options.withCuda ||
+        options.withoutCuda)
+    )
+      throw new Error(
+        "Review the MLX switch with runtime status --provider release --check-mlx-switch --json and supply its plan ID alone."
+      );
+    if (
+      options.checkMlxSwitch &&
+      (operation !== "status" || options.provider !== "release")
+    )
+      throw new Error(
+        "An MLX migration check requires runtime status --provider release."
+      );
     if (
       options.confirmCpuSwitch !== undefined &&
       (operation !== "install" ||
@@ -106,6 +127,28 @@ export const runRuntimeCommand = async (
                 })
           )
         );
+      } else if (options.checkMlxSwitch) {
+        const { previewMlxTransition } = await import("./mlx-migration.js");
+        const { resolveKoedRuntimeOwner } = await import("./app-runtime.js");
+        const plan = await previewMlxTransition(
+          paths,
+          environment,
+          resolveKoedRuntimeOwner()
+        );
+        result = {
+          ...plan,
+          ok: plan.allowed,
+          message: plan.allowed
+            ? [
+                plan.downloadBytes
+                  ? `Download ${plan.downloadBytes} bytes.`
+                  : "No download needed.",
+                `Allow ${plan.requiredFreeBytes} free bytes.`,
+                "Existing memories stay searchable. MLX will process new memories and searches, and rankings may change. This switch is one-way.",
+                `Confirm with --confirm-mlx-switch ${plan.planId}`
+              ].join(" ")
+            : plan.reason
+        };
       } else if (operation === "status")
         result = release.collectReleaseRuntimeStatus(paths, environment);
       else {
@@ -114,6 +157,7 @@ export const runRuntimeCommand = async (
           release.installReleaseRuntime(paths, {
             signal,
             confirmCpuSwitch: options.confirmCpuSwitch,
+            confirmMlxSwitch: options.confirmMlxSwitch,
             cuda: options.withCuda
               ? "with"
               : options.withoutCuda
@@ -225,8 +269,17 @@ export const registerRuntimeCommands = (
       .action(async (options: RuntimeOptions) => {
         complete(await runRuntimeCommand(operation, options, dependencies));
       });
+    if (operation === "status")
+      command.option(
+        "--check-mlx-switch",
+        "Verify the stopped GGUF index and show a one-way MLX migration plan"
+      );
     if (operation === "install")
       command
+        .option(
+          "--confirm-mlx-switch <plan-id>",
+          "Switch the reviewed GGUF installation to MLX without re-embedding"
+        )
         .option(
           "--confirm-cpu-switch <selection-id>",
           "Switch a stopped, empty Swift MLX home to llama-server and GGUF after reviewing runtime status"
