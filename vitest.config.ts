@@ -75,6 +75,10 @@ export default defineConfig({
         replacement: `${root}packages/db/src/index.ts`
       },
       {
+        find: "@koed-labs/mcp-server/codex-historical-batch",
+        replacement: `${root}packages/mcp-server/src/codex-historical-batch.ts`
+      },
+      {
         find: "@koed-labs/mcp-server/codex-transcript-parser",
         replacement: `${root}packages/mcp-server/src/codex-transcript-parser.ts`
       },

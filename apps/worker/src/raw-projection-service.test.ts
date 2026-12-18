@@ -200,6 +200,7 @@ describe("raw projection service", () => {
         "listen koed_projection_work"
       );
       const sessionId = "00000000-0000-4000-8000-000000000001";
+      vi.mocked(repository.listSourcesNeedingEmbeddings).mockClear();
       connected.emit("notification", {
         channel: "koed_projection_work",
         payload: `history-session:${sessionId}`
@@ -211,6 +212,10 @@ describe("raw projection service", () => {
         sessionIds: [sessionId],
         recoveryAfterSourceId: undefined
       });
+      expect(repository.listSourcesNeedingEmbeddings).not.toHaveBeenCalled();
+      connected.emit("notification", { channel: "koed_projection_work" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(repository.listSourcesNeedingEmbeddings).toHaveBeenCalledOnce();
     } finally {
       await service.stop();
       vi.useRealTimers();

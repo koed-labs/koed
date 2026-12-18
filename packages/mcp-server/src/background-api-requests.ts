@@ -9,7 +9,8 @@ export class BackgroundApiRequestScheduler {
 
   async run<T>(
     request: (signal: AbortSignal) => Promise<T>,
-    callerSignal?: AbortSignal
+    callerSignal?: AbortSignal,
+    spacingMs = 100
   ): Promise<T> {
     const signal = callerSignal
       ? AbortSignal.any([callerSignal, this.controller.signal])
@@ -19,8 +20,7 @@ export class BackgroundApiRequestScheduler {
       const waitMs = this.nextRequestAt - Date.now();
       if (waitMs > 0) await delay(waitMs, undefined, { signal });
       signal.throwIfAborted();
-      // At most ten starts per second, without a burst after a cooldown.
-      this.nextRequestAt = Date.now() + 100;
+      this.nextRequestAt = Date.now() + spacingMs;
       try {
         return await request(signal);
       } catch (error) {

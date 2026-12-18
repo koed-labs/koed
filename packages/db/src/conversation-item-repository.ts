@@ -64,6 +64,7 @@ export interface ConversationItemRepository {
 export interface ConversationItemRepositoryOptions {
   envelopeEncryptionProvider?: EnvelopeEncryptionProvider;
   transactionClient?: pg.PoolClient;
+  historicalPage?: boolean;
   resolveCapturePolicy?: (
     actor: ActorContext,
     input: { projectId?: string; threadId?: string; sessionId?: string },
@@ -1934,7 +1935,8 @@ const observationValues = (input: ObservationInput) => {
 const tryFreshHistoricalPage = async (
   client: pg.PoolClient,
   actor: ActorContext,
-  items: ConversationItemInput[]
+  items: ConversationItemInput[],
+  prepared?: ReturnType<typeof prepareConversationItem>[]
 ): Promise<ConversationItemRecord[] | null> => {
   const first = items[0];
   if (
@@ -1954,13 +1956,12 @@ const tryFreshHistoricalPage = async (
           NORMALIZED_IMPORT_SOURCE_ADAPTER.sourceAdapterVersion &&
         !item.turnId &&
         !item.logicalSourceId &&
-        !item.observationOnly &&
         (item.visibility ?? "personal") === "personal"
     )
   )
     return null;
 
-  const page = items.map(prepareConversationItem);
+  const page = prepared ?? items.map(prepareConversationItem);
   const keys = page.map((row) => row.canonicalItemKey);
   const observationKeys = page.map((row) => row.observationKey);
   if (
@@ -1969,12 +1970,16 @@ const tryFreshHistoricalPage = async (
   )
     return null;
 
-  await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [
-    `capture-policy:${actor.userId}`
-  ]);
-  await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [
-    `conversation-projection-session:${actor.userId}:${first.sessionId}`
-  ]);
+  if (!prepared) {
+    await client.query(
+      "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [`capture-policy:${actor.userId}`]
+    );
+    await client.query(
+      "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [`conversation-projection-session:${actor.userId}:${first.sessionId}`]
+    );
+  }
   const session = await loadAndValidateConversationItemSession({
     client,
     actor,
@@ -1983,12 +1988,13 @@ const tryFreshHistoricalPage = async (
   });
   if (!session || session.metadata?.managedConversation === true) return null;
 
-  await client.query(
-    `select pg_advisory_xact_lock(hashtextextended(key, 0))
+  if (!prepared)
+    await client.query(
+      `select pg_advisory_xact_lock(hashtextextended(key, 0))
     from unnest($1::text[]) with ordinality as locks(key, position)
     order by position`,
-    [keys.map((key) => `conversation-item:${actor.userId}:personal:${key}`)]
-  );
+      [keys.map((key) => `conversation-item:${actor.userId}:personal:${key}`)]
+    );
   // A closed PDS source rejects even speculative inserts before ON CONFLICT
   // runs. Let the individual path validate known observations without writing.
   const known = await client.query(
@@ -2011,6 +2017,7 @@ const tryFreshHistoricalPage = async (
   for (const row of page) {
     assertManagedTranscriptTerminal(row.item, session);
     row.item = withAuthoritativeSessionMetadata(row.item, session);
+    if (row.item.observationOnly) continue;
     const key = row.item.externalTurnId;
     if (key && !turns.has(key)) {
       turns.set(
@@ -2032,27 +2039,30 @@ const tryFreshHistoricalPage = async (
       )
     );
   }
-  const inserted = await client.query<ConversationItemRow>(
-    `${canonicalInsert} values ${valueTuples(values)} on conflict do nothing ${canonicalReturning}`,
-    values.flat()
-  );
-  if (inserted.rows.length !== page.length) return replay();
-  const byKey = new Map(
-    inserted.rows.map((row) => [row.canonical_item_key, row])
-  );
+  const byKey = new Map<string, ConversationItemRow>();
+  if (values.length) {
+    const inserted = await client.query<ConversationItemRow>(
+      `${canonicalInsert} values ${valueTuples(values)} on conflict do nothing ${canonicalReturning}`,
+      values.flat()
+    );
+    if (inserted.rows.length !== values.length) return replay();
+    for (const row of inserted.rows) byKey.set(row.canonical_item_key, row);
+  }
   const records: ConversationItemRecord[] = [];
   const observations: unknown[][] = [];
   for (const row of page) {
-    const parent = byKey.get(row.canonicalItemKey);
-    if (!parent) return replay();
-    records.push(mapConversationItem(parent));
+    const parent = row.item.observationOnly
+      ? undefined
+      : byKey.get(row.canonicalItemKey);
+    if (!row.item.observationOnly && !parent) return replay();
+    if (parent) records.push(mapConversationItem(parent));
     observations.push(
       observationValues({
         client,
         actor,
         item: row.item,
-        conversationItemId: parent.id,
-        canonicalItemKey: row.canonicalItemKey,
+        conversationItemId: parent?.id ?? null,
+        canonicalItemKey: parent ? row.canonicalItemKey : null,
         sourceIdempotencyKey: row.sourceIdempotencyKey,
         suppressPlaintextRaw: false,
         payloadHash: row.payloadHash
@@ -2265,6 +2275,31 @@ export const createConversationItemRepository = (
   },
 
   async createConversationItems(actor, input) {
+    const page =
+      options.historicalPage && options.transactionClient
+        ? input.items.map(prepareConversationItem)
+        : undefined;
+    if (page && options.transactionClient) {
+      // Like Projection and live capture, take Session locks before item
+      // identities. Keep this order even if the bulk insert falls back.
+      const sessions = page.flatMap(({ item }) =>
+        item.sessionId
+          ? [
+              `conversation-projection-session:${actor.userId}:${item.sessionId}`
+            ]
+          : []
+      );
+      const keys = page.flatMap((row) => [
+        `conversation-item:${actor.userId}:personal:${row.canonicalItemKey}`,
+        `historical-observation:${actor.userId}:${row.observationKey}`
+      ]);
+      await options.transactionClient.query(
+        `select pg_advisory_xact_lock(hashtextextended(key, 0))
+         from unnest($1::text[]) with ordinality as locks(key, position)
+         order by position`,
+        [[...new Set(sessions)].sort().concat([...new Set(keys)].sort())]
+      );
+    }
     if (
       options.transactionClient &&
       !options.resolveCapturePolicy &&
@@ -2273,13 +2308,14 @@ export const createConversationItemRepository = (
       const fresh = await tryFreshHistoricalPage(
         options.transactionClient,
         actor,
-        input.items
+        input.items,
+        page
       );
       if (fresh) return fresh;
     }
     const records: ConversationItemRecord[] = [];
-    for (const inputItem of input.items) {
-      const prepared = prepareConversationItem(inputItem);
+    for (const [index, inputItem] of input.items.entries()) {
+      const prepared = page?.[index] ?? prepareConversationItem(inputItem);
       const {
         normalizedImportAttestation,
         sourceIdempotencyKey,
@@ -2306,11 +2342,12 @@ export const createConversationItemRepository = (
         if (ownsTransaction) {
           await client.query("begin");
         }
-        await client.query(
-          "select pg_advisory_xact_lock(hashtextextended($1, 0))",
-          [`capture-policy:${ownerUserId}`]
-        );
-        if (item.sessionId) {
+        if (!page)
+          await client.query(
+            "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [`capture-policy:${ownerUserId}`]
+          );
+        if (item.sessionId && !page) {
           await client.query(
             "select pg_advisory_xact_lock(hashtextextended($1, 0))",
             [`conversation-projection-session:${ownerUserId}:${item.sessionId}`]

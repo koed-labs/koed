@@ -280,6 +280,7 @@ const rawProjectionService =
         actorLimit: workerEnv.rawProjectionActorLimit,
         batchLimit: workerEnv.rawProjectionBatchLimit,
         embeddingDispatchKey: workerEmbeddingDispatchKey,
+        localProjectionQueue: workerEnv.queueBackend === "local",
         enqueueLcmCompaction: (
           requesterContext,
           visibility,

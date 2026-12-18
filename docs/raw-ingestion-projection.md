@@ -44,15 +44,62 @@ to set canonical priority or Projection state. The local historical-import
 route instead accepts the complete output of the same trusted transcript
 builder, including canonical identity, observation-only records, and explicit
 `raw_only` classification, then enforces Personal Memory ownership and policy
-inside the repository transaction. For a page of distinct new historical
+inside the repository transaction. Historical pages share the owner's Capture
+Policy and import locks while policy updates and import transitions remain
+exclusive. Each page locks its source before reading the cursor and reserves
+canonical and observation identities in a consistent order. Independent sources
+can write concurrently; each rechecks and locks its run before recomputing
+counters in a fresh statement. For a page of distinct new historical
 records from one session, Koed can insert canonical rows together and then
 insert their observations in the same transaction. It maps parents by
 canonical identity, not database return order. If any observation is already
 known, Koed checks the page item by item before attempting a batch insert.
 This permits exact replay after Personal Device Sync closes a source Session
 while still rejecting new items. A collision during a batch insert rolls back
-the page attempt before individual replay and integrity checks. Chunked,
-managed and observation-only records retain individual handling.
+the page attempt before individual replay and integrity checks. Observation-only
+records can share that page or form a page on their own. They retain null
+parents and do not create canonical items. Chunked and managed records retain
+individual handling. The Codex page builder counts the UTF-8 bytes of each
+new item and JSON array delimiters without serialising previous items again.
+
+Historical LCM leaf packing can reuse an exact token count computed during
+Projection in the same Worker. The last 2,048 entries contain only a digest
+of owner, encoding and text plus the count. Policy-filtered text, a different
+encoding, eviction or a restart can cause a miss; normal tokenization then
+applies. This does not trust counts from imported metadata.
+
+The local runtime can send serial Historical Import and source journal requests
+to its loopback API without a fixed delay after each. Cancellation, rate limits
+and server-directed cooldowns still apply. Remote and delegated clients keep
+the default 100 ms minimum start interval.
+
+The local Codex importer requests a resume lookup by artifact ID. While
+input remains, it reads the owner-scoped cursor and parser state without
+computing an embedding queue estimate. At the registered boundary it reads
+live progress and waits if downstream work is incomplete. Only the server
+can accept completion, after checking the source again. Ordinary status
+lookups continue to include full progress.
+
+For a newly discovered Codex source the local importer can use its
+registration receipt to request one metadata pass. The API rechecks
+admission and Capture Policy and applies the same conditional transitions
+through eligible, queued and importing. Each transition stays durable.
+The scheduler gets control before the first data request.
+
+The local Codex importer can request the next bounded page in a single
+batch call. Its last receipt supplies only a cursor hint. The API checks
+the source, frozen frontier and offset, evaluates Capture Policy and
+admission, and finds the segment on each request. A stale hint falls back
+to lookup; a restart needs no continuation state. Reaching the frontier
+ends raw intake only, not downstream completion.
+
+For Codex segments the local API can build a bounded page directly from
+the verified journal. The client supplies the saved offset, segment digest,
+thread context and page limits, not another copy of transcript content.
+The segment end is an upper bound: the transaction commits only through
+the last record the shared parser resolved. A new pass reads that cursor
+and rechecks admission. When the parser needs cross-segment lookahead
+or an oversized record, the importer uses the usual journal reader.
 Canonical identity is based on
 provider thread, turn, item, and component identifiers; content hashes validate
 observations but never establish identity. Koed writes the canonical row and its
@@ -131,7 +178,10 @@ Pi persistent sessions use `sourceKind=pi`, `sourceRuntime=pi`,
 Watcher journals complete LF-terminated records, verifies only the terminal
 covered segment on each pass, consumes bounded journal pages, and advances its
 independent durable live cursor only after raw ingestion and Projection succeed.
-Activation and historical-frontier line counts stream from disk. After a
+Activation and historical-frontier line counts stream from disk. Codex counts
+newline bytes in each buffer without decoding the text. The API verifies
+canonical Base64 by exact round trip and can parse a single verified journal
+buffer without concatenating a second copy. After a
 Capture Pause or disabled Capture Policy, the resume line comes from retained
 journal line metadata and, only when the offset is internal to a segment, one
 bounded verified segment; Koed does not replay the skipped transcript span.
@@ -933,6 +983,10 @@ source's durable work class and the same deterministic job identity used by
 initial Projection dispatch. PostgreSQL remains the retry source after
 Redis/BullMQ or the local queue rejects admission, exhausts retries, or
 restarts, without admitting the same source under a second normal-priority job.
+For the local queue, recovery skips embedding jobs already pending or active
+under the corresponding Projection job key. Session progress notifications
+request a targeted pass; they do not replace full recovery or downgrade a
+pending full pass.
 A complete
 embedding response replaces all chunks for that source atomically. Reconciliation
 and historical semantic-readiness counters require current model, dimensions,
@@ -956,6 +1010,11 @@ The returned source status still includes the queue position and capacity
 estimate, including when Koed recognises a replay. Each status query groups
 active embedding chunks by Memory Event and source hash. Only complete
 coverage of the current revision removes an event from the estimate.
+
+Historical page writes acquire Session locks before item and observation
+identities, including when a bulk write falls back to individual records.
+This lets live Capture and Projection finish work on a Session without
+waiting for an item held by a page queued behind them.
 
 Koed assigns work to four ordered classes: interactive Recall/Memory Questions,
 live Capture Projection, normal embedding/LCM work, and historical
@@ -1001,7 +1060,11 @@ that selection unit. Earlier complete units can commit and the remaining
 items stay pending for a later pass. Projection checks ordinary item revisions
 together under row locks in ID order. Logical items assembled from multiple
 records retain individual checks. Repeated plaintext display and event writes
-use named statements on the transaction connection. A tool name on the current item takes precedence
+use named statements on the transaction connection. Fresh historical
+plaintext messages are inserted in groups of up to 64. A conflict rolls
+back the group before applying the usual ordered identity checks and
+upserts. Encrypted display writes retain per-message payload handling.
+A tool name on the current item takes precedence
 over lookup by call ID. Historical plaintext tool writes resolve missing names
 in one query per pass, matching each call within its owner and session and
 preferring the earliest observed name. Evidence links are inserted together per event and
@@ -1074,9 +1137,10 @@ pauses only new historical production; it does not make `/ready` fail or stop
 live capture.
 
 For Codex, the Local AI Runtime groups the source setup transitions from
-discovered through importing into one admitted metadata pass. Each conditional
-request still uses the normal rate limiter and the preceding API response.
-An interruption resumes from the stored source state. Setup yields to the
+discovered through importing into one admitted metadata pass. The API checks
+Capture Policy under the same lock as settings changes, applies the three
+conditional transitions in one transaction and refreshes run counters once.
+An interruption leaves the source discovered or importing. Setup yields to the
 scheduler before any raw batch, which checks policy and admission again.
 
 The authenticated, local-only `GET /v1/embedding-state` contract reports the
@@ -1152,6 +1216,21 @@ Personal Selection reads owner and session IDs directly from source rows
 instead of converting complete transcript payloads to JSON. An edit still
 records the previous session before the new one, even when both are the same.
 Unchanged rows do not generate changes.
+
+Historical Import targets 4 MiB of journal data per pass. The default source
+upload limits are 500 items and 3,800,000 bytes. Historical Projection selects
+up to 500 rows and 4,000,000 bytes by default. Larger batches reduce round
+trips but can delay the first results. Live Capture keeps its own limits.
+
+For bundled-local PostgreSQL, Koed probes the running server at startup and
+requests LZ4 compression on its service connections when supported. It leaves
+external databases, explicit server compression settings and connections with
+Operator-supplied `PGOPTIONS` alone. This applies to new compressible large
+values (TOAST), not just Historical Import. It does not rewrite existing rows.
+LZ4 can modestly reduce Projection time and storage, depending on the data;
+it does not accelerate embedding inference. A physical database or backup
+containing LZ4 values needs an LZ4-capable PostgreSQL build to read them.
+Changing the default back does not convert those values.
 
 PostgreSQL ranks the pending segments using their ordering fields and byte
 counts, then reads the admitted payloads in the same database statement.

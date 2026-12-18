@@ -39,8 +39,8 @@ describe("resolveWorkerEnv", () => {
       collaborationReplayPruneBatchLimit: 1000,
       koedHome: resolve(homedir(), ".koed"),
       historicalImport: {
-        maxRows: 100,
-        maxBytes: 1_000_000,
+        maxRows: 500,
+        maxBytes: 4_000_000,
         maxRuntimeMs: 15_000,
         maxConcurrency: 1,
         maxLiveProjectionRows: 0

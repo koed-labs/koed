@@ -1120,8 +1120,8 @@ policy, or full URLs containing customer content.
 - `MEMORY_RAW_PROJECTION_ACTOR_LIMIT`: maximum memory owner scopes checked on each worker catch-up pass. Default `10`.
 - `KOED_PROJECTION_PASS_TIMINGS=1` enables an info-level Worker event for each Projection pass. It reports elapsed time, time between passes, stage durations, projected row counts and admission waits. These events exclude source content and identities. Enable it for a bounded investigation and unset it afterwards.
 
-- `MEMORY_HISTORICAL_IMPORT_BATCH_ROWS`: maximum raw rows selected for one historical Projection batch. Segments stay atomic: if the oldest pending segment alone is larger than this cap, Koed projects that segment by itself in its own batch, so it cannot block later segments. The same applies to the first segment after one still waiting for an agent seal. Default `100`; valid range `1`–`1000`.
-- `MEMORY_HISTORICAL_IMPORT_BATCH_BYTES`: maximum raw payload bytes selected for one historical Projection batch. An oldest segment larger than this cap is projected by itself, as for the row cap. Default `1000000`; valid range `1`–`10000000`.
+- `MEMORY_HISTORICAL_IMPORT_BATCH_ROWS`: maximum raw rows selected for one historical Projection batch. Segments stay atomic: if the oldest pending segment alone is larger than this cap, Koed projects that segment by itself in its own batch, so it cannot block later segments. The same applies to the first segment after one still waiting for an agent seal. Default `500`; valid range `1`–`1000`.
+- `MEMORY_HISTORICAL_IMPORT_BATCH_BYTES`: maximum raw payload bytes selected for one historical Projection batch. An oldest segment larger than this cap is projected by itself, as for the row cap. Default `4000000`; valid range `1`–`10000000`.
 - `MEMORY_HISTORICAL_IMPORT_BATCH_RUNTIME_MS`: historical Projection runtime budget. Koed yields between segments after this budget expires. If segments waiting for an agent seal use up the budget, Koed still processes the first actionable segment before yielding. Default `15000`; valid range `100`–`60000`.
 - `MEMORY_HISTORICAL_IMPORT_CONCURRENCY`: historical Projection worker slots. Must remain `1`; values outside `1`–`1` fail configuration validation.
 - `MEMORY_HISTORICAL_IMPORT_LIVE_BACKLOG_MAX`: live raw-Projection rows permitted before historical admission pauses. Default `0`; valid range `0`–`10000`. Rows that a Projection pass left waiting for an agent seal do not count while their turn stays open. An open turn has no completion signal and activity within `MEMORY_AGENT_TURN_STALE_MS`. Rows that Projection has not scanned yet, including user, system and raw-only rows, still count. Diagnostics report these rows as `parkedLiveProjectionRows`. Once a turn completes or goes stale, its rows count again.
@@ -1140,9 +1140,9 @@ policy, or full URLs containing customer content.
 - In **Settings → History**, use the slider or enter an exact day count for all connected AI Clients, including Antigravity CLI and App. If their inherited ranges differ, the field shows **Varies** until you choose a shared range. **Apply and restart** stops running local services, saves the preference, then restarts them. When services are stopped, **Save** leaves them stopped. A shorter range keeps previously imported Conversations. Choose **New** to stop automatic history imports while keeping live Capture. The shared range respects Capture Policy and any existing refusal to import Antigravity history.
 - `MEMORY_HISTORICAL_IMPORT_WINDOW_DAYS` sets the width of each window in whole days, default 7. Each window can span several pages of 50 Conversations. Empty weeks advance immediately. Restart the Local AI Runtime to apply a change. Completed sources keep their outcomes and ongoing sources keep their registered frontiers.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_ROWS`: maximum canonical raw items in
-  one Local AI Runtime historical upload. Default `100`; valid range `1`–`500`.
+  one Local AI Runtime historical upload. Default `500`; valid range `1`–`500`.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES`: maximum serialized canonical
-  raw-item bytes in one Local AI Runtime historical upload. Default `1000000`;
+  raw-item bytes in one Local AI Runtime historical upload. Default `3800000`;
   valid range `1024`–`3800000`. Codex historical import sends a single record
   that exceeds the row or byte limit in an upload of its own, up to the 1,000
   items and 4,000,000 bytes the API accepts. Codex writes such records, for
@@ -1155,8 +1155,11 @@ policy, or full URLs containing customer content.
 - `MEMORY_HISTORICAL_IMPORT_JOURNAL_BATCH_BYTES`: target complete source bytes
   appended to the Conversation Source Journal in one coordinator pass across
   every supported AI Client. One complete source record may exceed the target
-  up to the source-record ceiling. Default `1048576`; valid range
+  up to the source-record ceiling. Default `4194304`; valid range
   `1024`–`4194304`.
+- Explicit batch limits in an existing environment still take precedence. Smaller
+  batches can reduce peak memory and shorten individual transactions on busy
+  or memory-constrained machines, at the cost of more requests.
 - `MEMORY_RAG_ROLLUP_CANDIDATE_LIMIT`, `MEMORY_RAG_LEAF_CANDIDATE_LIMIT`, `MEMORY_RAG_FRESH_EVENT_CANDIDATE_LIMIT`, `MEMORY_RAG_RAW_FALLBACK_CANDIDATE_LIMIT`, `MEMORY_RAG_SCOPED_LEAF_CANDIDATE_LIMIT`: optional per-stage retrieval candidate limits. Leave blank to use code defaults derived from the requested result limit.
 - `MEMORY_RAG_ROLLUP_RESULT_LIMIT`: optional cap on rollup results admitted into final recall evidence.
 - `MEMORY_RAG_RAW_FALLBACK_ENABLED`: set `false` to disable raw fallback retrieval.

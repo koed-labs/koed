@@ -2694,6 +2694,10 @@ export interface MemorySourceRepository
       nextRetryAt?: string | null;
     }
   ): Promise<HistoricalImportSourceRecord | null>;
+  prepareHistoricalImportSource(
+    actor: ActorContext,
+    input: { sourceId: string; runId: string }
+  ): Promise<boolean>;
   ingestHistoricalImportBatch(
     actor: ActorContext,
     input: HistoricalImportBatchWriteInput
@@ -2704,7 +2708,7 @@ export interface MemorySourceRepository
   ): Promise<{ itemCount: number; replayed: boolean }>;
   getHistoricalImportSourceContext(
     actor: ActorContext,
-    sourceId: string
+    identity: string | HistoricalImportSourceIdentity
   ): Promise<HistoricalImportSourceContext | null>;
   getHistoricalImportSource(
     actor: ActorContext,
@@ -2841,7 +2845,8 @@ export interface MemorySourceRepository
     curatedMemory: CuratedMemoryExportRecords;
   }>;
   listSourcesNeedingEmbeddings(
-    limit?: number
+    limit?: number,
+    options?: { localProjectionQueue?: string }
   ): Promise<EmbeddableSourceRecord[]>;
   getEmbeddableSource(
     sourceType: EmbeddableSourceType,

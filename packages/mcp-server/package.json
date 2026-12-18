@@ -25,6 +25,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./codex-historical-batch": {
+      "types": "./dist/codex-historical-batch.d.ts",
+      "import": "./dist/codex-historical-batch.js"
+    },
     "./codex-transcript-parser": {
       "types": "./dist/codex-transcript-parser.d.ts",
       "import": "./dist/codex-transcript-parser.js"

@@ -54,6 +54,7 @@ export interface RawProjectionServiceConfig {
   actorLimit: number;
   batchLimit: number;
   embeddingDispatchKey: string;
+  localProjectionQueue?: boolean;
   enqueueLcmCompaction(
     requesterContext: { userId: string },
     visibility: Visibility,
@@ -272,7 +273,10 @@ const reconcileEmbeddingJobs = async (
   config: RawProjectionServiceConfig
 ): Promise<boolean> => {
   const sources = await config.repository.listSourcesNeedingEmbeddings(
-    config.batchLimit
+    config.batchLimit,
+    config.localProjectionQueue
+      ? { localProjectionQueue: memoryEmbedQueueName }
+      : undefined
   );
   const results = await Promise.allSettled(
     sources.map((source) =>
@@ -394,6 +398,11 @@ export const createRawProjectionService = (
   let processingRequested = false;
   let recoveryOnlyRequested = false;
   let runAgain = false;
+  let nextPassRecoveryOnly = true;
+  const repeat = (recoveryOnly: boolean) => {
+    runAgain = true;
+    nextPassRecoveryOnly &&= recoveryOnly;
+  };
   let stopped = false;
   let wakeClient: ProjectionWakeClient | null = null;
   let wakeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -661,7 +670,7 @@ export const createRawProjectionService = (
     // retry authoritative; the next pass rereads the durable backlog.
     if (recoveryTimer && recoveryAttempt > 0) return;
     if (currentRun) {
-      runAgain = true;
+      repeat(recoveryOnly);
       return;
     }
     if (processingRequested) {
@@ -675,7 +684,7 @@ export const createRawProjectionService = (
       processingRequested = false;
       recoveryOnlyRequested = false;
       if (stopped || currentRun) {
-        if (currentRun) runAgain = true;
+        if (currentRun) repeat(recoveryPass);
         return;
       }
       const joiningFollowUp = followUp.active;
@@ -729,7 +738,7 @@ export const createRawProjectionService = (
             Math.max(0, nextHistoricalRecoveryAt - Date.now())
           );
           historicalRecoveryTimer.unref?.();
-          if (result.continueImmediately) runAgain = true;
+          if (result.continueImmediately) repeat(false);
         })
         .catch(() => {
           if (stopped) return;
@@ -746,7 +755,9 @@ export const createRawProjectionService = (
           currentRun = null;
           if (runAgain) {
             runAgain = false;
-            requestProcessing();
+            const onlyRecovery = nextPassRecoveryOnly;
+            nextPassRecoveryOnly = true;
+            requestProcessing(onlyRecovery);
           }
         });
     });
@@ -796,7 +807,9 @@ export const createRawProjectionService = (
           /^history-session:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
         )?.[1];
         if (session) historySessions.add(session);
-        requestProcessing();
+        // Progress updates identify the affected session. The outbox still
+        // dispatches new work; don't rescan every embedding on each completion.
+        requestProcessing(Boolean(session));
       });
       requestProcessing();
     } catch {
@@ -817,6 +830,7 @@ export const createRawProjectionService = (
       stopped = true;
       processingRequested = false;
       runAgain = false;
+      nextPassRecoveryOnly = true;
       if (wakeReconnectTimer) clearTimeout(wakeReconnectTimer);
       wakeReconnectTimer = null;
       if (dueTimer) clearTimeout(dueTimer);

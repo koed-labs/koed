@@ -192,6 +192,7 @@ import {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   lcmLexicalAnchorGroundingPayloads,
   normalizeStoredLcmSummary,
+  resolveTokenEncodingForModel,
   structuredLcmSummarySchema,
   tokenCounterIdentity,
   validateLcmLexicalAnchors,
@@ -3845,10 +3846,23 @@ export const createMemorySourceRepository = (
   options: MemorySourceRepositoryOptions = {}
 ): MemorySourceRepository => buildMemorySourceRepository(pool, options);
 
+// Historical Projection and LCM often process the same event in quick
+// succession. Share only exact counts computed here, never text or a count
+// supplied by a synced event. Hash UTF-16 code units without replacement.
+const historicalCountKey = (owner: string, encoding: string, text: string) =>
+  createHash("sha256")
+    .update(owner)
+    .update(":")
+    .update(encoding)
+    .update(":")
+    .update(text, "utf16le")
+    .digest("base64");
+
 const buildMemorySourceRepository = (
   pool: pg.Pool,
   options: MemorySourceRepositoryOptions,
-  historicalBatch?: { deadlineAt: number | null }
+  historicalBatch?: { deadlineAt: number | null },
+  historicalCounts = new Map<string, number>()
 ): MemorySourceRepository => {
   const countTokensForModel = historicalBatch
     ? createProjectionTokenCounter()
@@ -3906,6 +3920,20 @@ const buildMemorySourceRepository = (
       model: input.tokenModel ?? "gpt-5.4-mini"
     });
     const tokenCount = tokenCountResult.tokens;
+    if (
+      historicalBatch &&
+      tokenCountResult.tokenizer === "js-tiktoken" &&
+      input.metadata?.includeInLcm !== false
+    ) {
+      const key = historicalCountKey(
+        ownerUserId,
+        tokenCountResult.encoding,
+        input.content
+      );
+      historicalCounts.set(key, tokenCount);
+      if (historicalCounts.size > 2048)
+        historicalCounts.delete(historicalCounts.keys().next().value!);
+    }
     const includeInEmbedding = input.metadata?.includeInEmbedding !== false;
     const includeInLcm = input.metadata?.includeInLcm !== false;
     const projectionPolicyKey =
@@ -5229,7 +5257,8 @@ const buildMemorySourceRepository = (
             const repository = buildMemorySourceRepository(
               createSavepointPool(client, "historical_projection"),
               options,
-              { deadlineAt }
+              { deadlineAt },
+              historicalCounts
             );
             const projected = await repository.projectPendingConversationItems(
               actor,
@@ -5878,6 +5907,49 @@ const buildMemorySourceRepository = (
           }
         };
 
+        const pendingMessages:
+          | { values: unknown[]; persist: () => Promise<void> }[]
+          | null =
+          historicalBatch && !suppressPlaintextDisplayPayloads ? [] : null;
+        const flushMessages = async () => {
+          if (!pendingMessages?.length) return;
+          const values: unknown[] = [];
+          const tuples = pendingMessages.map(
+            (message) =>
+              "(" +
+              message.values
+                .map((value) => "$" + values.push(value))
+                .join(",") +
+              ")"
+          );
+          try {
+            await pool.query("savepoint historical_messages");
+            const inserted = await pool.query(
+              `insert into messages (
+                session_id, turn_id, owner_user_id, visibility,
+                role, content, content_json, source_runtime, capture_method,
+                transcript_item_id, idempotency_key, source_hash, token_count,
+                source_event_time, captured_at, recall_eligible, projection_policy_key,
+                projection_policy_revision, presentation_policy_key,
+                presentation_policy_revision, presentation_mode, presentation_renderer
+              ) values ${tuples.join(",")} on conflict do nothing`,
+              values
+            );
+            if (inserted.rowCount === pendingMessages.length) {
+              result.messagesCreated += inserted.rowCount;
+            } else {
+              // A replay may match by more than one identity. Keep ordered upserts.
+              await pool.query("rollback to savepoint historical_messages");
+              for (const message of pendingMessages) await message.persist();
+            }
+            await pool.query("release savepoint historical_messages");
+            pendingMessages.length = 0;
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical message writes", {
+              cause: error
+            });
+          }
+        };
         const pendingUsage: WorkflowTokenUsageInput[] = [];
         const recordUsage = async (
           owner: ActorContext,
@@ -6643,12 +6715,39 @@ const buildMemorySourceRepository = (
                 suppressPlaintextDisplayPayloads
                   ? encryptedDisplayPayloadMarker("messages")
                   : row.raw_json;
-              const inserted = await runDisplayRowUpsert<{
-                id: string;
-                inserted: boolean;
-              }>(
-                "koed_projection_message",
-                `
+              const values = [
+                row.session_id,
+                row.turn_id,
+                ownerUserId,
+                row.visibility,
+                messageRole,
+                messageContentForStorage,
+                messageContentJsonForStorage,
+                conversationSourceRuntime(row.source_kind, row.metadata),
+                captureMethodForConversationItem({
+                  sourceTransport: row.source_transport
+                }),
+                projectionTranscriptItemId,
+                `message:${logicalItem.sourceIdentity}`,
+                `message:${logicalItem.sourceHash}`,
+                estimateProjectionTokens(content),
+                row.event_time,
+                row.observed_at,
+                projectionPolicy.createMemoryEvent,
+                projectionPolicy.policyKey,
+                projectionPolicySnapshot.revision,
+                projectionPolicy.presentation.policyKey,
+                projectionPolicy.presentation.policyRevision,
+                projectionPolicy.presentation.mode,
+                projectionPolicy.presentation.renderer
+              ];
+              const persist = async () => {
+                const inserted = await runDisplayRowUpsert<{
+                  id: string;
+                  inserted: boolean;
+                }>(
+                  "koed_projection_message",
+                  `
 	              with existing as (
 	                update messages
                 set
@@ -6756,80 +6855,60 @@ const buildMemorySourceRepository = (
               select * from fallback
               limit 1
             `,
-                [
-                  row.session_id,
-                  row.turn_id,
-                  ownerUserId,
-                  row.visibility,
-                  messageRole,
-                  messageContentForStorage,
-                  messageContentJsonForStorage,
-                  conversationSourceRuntime(row.source_kind, row.metadata),
-                  captureMethodForConversationItem({
-                    sourceTransport: row.source_transport
-                  }),
-                  projectionTranscriptItemId,
-                  `message:${logicalItem.sourceIdentity}`,
-                  `message:${logicalItem.sourceHash}`,
-                  estimateProjectionTokens(content),
-                  row.event_time,
-                  row.observed_at,
-                  projectionPolicy.createMemoryEvent,
-                  projectionPolicy.policyKey,
-                  projectionPolicySnapshot.revision,
-                  projectionPolicy.presentation.policyKey,
-                  projectionPolicy.presentation.policyRevision,
-                  projectionPolicy.presentation.mode,
-                  projectionPolicy.presentation.renderer
-                ],
-                async (client, message) => {
-                  await upsertEncryptedFieldPayloadWithClient(
-                    client,
-                    { userId: ownerUserId },
-                    options.envelopeEncryptionProvider!,
-                    {
-                      sourceTable: "messages",
-                      sourceId: message.id,
-                      sourceColumn: "content",
-                      plaintext: content,
-                      rowFamily: "message",
-                      scope: {
-                        tenantId: ownerUserId,
-                        projectId: row.session_project_id,
-                        objectClass: "message"
-                      },
-                      aad: {
-                        sessionId: row.session_id,
-                        transcriptItemId: projectionTranscriptItemId
+                  values,
+                  async (client, message) => {
+                    await upsertEncryptedFieldPayloadWithClient(
+                      client,
+                      { userId: ownerUserId },
+                      options.envelopeEncryptionProvider!,
+                      {
+                        sourceTable: "messages",
+                        sourceId: message.id,
+                        sourceColumn: "content",
+                        plaintext: content,
+                        rowFamily: "message",
+                        scope: {
+                          tenantId: ownerUserId,
+                          projectId: row.session_project_id,
+                          objectClass: "message"
+                        },
+                        aad: {
+                          sessionId: row.session_id,
+                          transcriptItemId: projectionTranscriptItemId
+                        }
                       }
-                    }
-                  );
-                  await upsertEncryptedFieldPayloadWithClient(
-                    client,
-                    { userId: ownerUserId },
-                    options.envelopeEncryptionProvider!,
-                    {
-                      sourceTable: "messages",
-                      sourceId: message.id,
-                      sourceColumn: "content_json",
-                      plaintext: row.raw_json,
-                      rowFamily: "message",
-                      scope: {
-                        tenantId: ownerUserId,
-                        projectId: row.session_project_id,
-                        objectClass: "message"
-                      },
-                      aad: {
-                        sessionId: row.session_id,
-                        transcriptItemId: projectionTranscriptItemId
+                    );
+                    await upsertEncryptedFieldPayloadWithClient(
+                      client,
+                      { userId: ownerUserId },
+                      options.envelopeEncryptionProvider!,
+                      {
+                        sourceTable: "messages",
+                        sourceId: message.id,
+                        sourceColumn: "content_json",
+                        plaintext: row.raw_json,
+                        rowFamily: "message",
+                        scope: {
+                          tenantId: ownerUserId,
+                          projectId: row.session_project_id,
+                          objectClass: "message"
+                        },
+                        aad: {
+                          sessionId: row.session_id,
+                          transcriptItemId: projectionTranscriptItemId
+                        }
                       }
-                    }
-                  );
+                    );
+                  }
+                );
+                if (inserted.rows.some((message) => message.inserted)) {
+                  result.messagesCreated += 1;
                 }
-              );
-              if (inserted.rows.some((message) => message.inserted)) {
-                result.messagesCreated += 1;
-              }
+              };
+              if (pendingMessages) {
+                pendingMessages.push({ values, persist });
+                if (pendingMessages.length === 64) await flushMessages();
+              } else await persist();
             }
 
             if (row.session_id && projectionPolicy.createToolEvent) {
@@ -7182,6 +7261,7 @@ const buildMemorySourceRepository = (
             await markProjectionError(sourceIds, error);
           }
         }
+        await flushMessages();
         if (pendingTools?.length) {
           try {
             await resolveLinkedToolNames(pool, pendingToolNames);
@@ -9607,7 +9687,7 @@ const buildMemorySourceRepository = (
       };
     },
 
-    async listSourcesNeedingEmbeddings(limit = 100) {
+    async listSourcesNeedingEmbeddings(limit = 100, options) {
       const embeddingModelConfig = resolveSupportedEmbeddingModelConfig(
         process.env.EMBEDDING_MODEL
       );
@@ -9699,6 +9779,15 @@ const buildMemorySourceRepository = (
           left join conversation_projection_processing_outbox processing
             on processing.event_id = me.id
           where me.invalidated_at is null
+            -- Reconciliation uses the same key as the durable local outbox.
+            -- Only skip jobs the local queue still owns, before applying LIMIT.
+            and not exists (
+              select 1 from local_work_queue queued
+              where queued.queue_name = $6::text
+                and processing.event_id is not null
+                and queued.job_key = 'projection-embed-' || me.id::text
+                and queued.status in ('pending', 'active')
+            )
             and pds_session_recall_ready(me.session_id)
             and me.personal_deleted_at is null
             and ${semanticMemoryEventEligibleSql("me")}
@@ -9896,7 +9985,8 @@ const buildMemorySourceRepository = (
           localEmbeddingDimensions(),
           localEmbeddingVersion(),
           limit,
-          portableEmbeddingContractHash
+          portableEmbeddingContractHash,
+          options?.localProjectionQueue ?? null
         ]
       );
 
@@ -13718,24 +13808,30 @@ const buildMemorySourceRepository = (
         const eventThreshold = lcmLeafEventThreshold();
         const tokenThreshold = lcmLeafTokenThreshold();
         const tokenModel = lcmSummaryModel();
+        const historicalEncoding =
+          workClass === "historical_import_backfill" && historicalCounts.size
+            ? resolveTokenEncodingForModel(tokenModel).encoding
+            : undefined;
         const leafNodeIds: string[] = [];
 
-        const spans: (typeof events)[] = [];
+        const spans: { span: typeof events; tokenEstimate: number }[] = [];
         for (const sessionEvents of groupByLcmSessionKey(events)) {
           let currentSpan: typeof events = [];
           let currentTokens = 0;
           for (const event of sessionEvents) {
-            const eventTokens = estimateTokens(
-              memoryEventLcmContent(event.payload) ?? "",
-              {
-                model: tokenModel
-              }
-            );
+            const text = memoryEventLcmContent(event.payload) ?? "";
+            const cached = historicalEncoding
+              ? historicalCounts.get(
+                  historicalCountKey(ownerUserId, historicalEncoding, text)
+                )
+              : undefined;
+            const eventTokens =
+              cached ?? estimateTokens(text, { model: tokenModel });
             if (
               currentSpan.length > 0 &&
               currentTokens + eventTokens > tokenThreshold
             ) {
-              spans.push(currentSpan);
+              spans.push({ span: currentSpan, tokenEstimate: currentTokens });
               currentSpan = [];
               currentTokens = 0;
             }
@@ -13745,32 +13841,17 @@ const buildMemorySourceRepository = (
               currentSpan.length >= eventThreshold ||
               currentTokens >= tokenThreshold
             ) {
-              spans.push(currentSpan);
+              spans.push({ span: currentSpan, tokenEstimate: currentTokens });
               currentSpan = [];
               currentTokens = 0;
             }
           }
-          if (currentSpan.length > 0) {
-            const remainingTokens = currentSpan.reduce(
-              (sum, event) =>
-                sum +
-                estimateTokens(memoryEventLcmContent(event.payload) ?? "", {
-                  model: tokenModel
-                }),
-              0
-            );
-            if (
-              input.finalize ||
-              input.force ||
-              currentSpan.length >= eventThreshold ||
-              remainingTokens >= tokenThreshold
-            ) {
-              spans.push(currentSpan);
-            }
+          if (currentSpan.length > 0 && (input.finalize || input.force)) {
+            spans.push({ span: currentSpan, tokenEstimate: currentTokens });
           }
         }
 
-        for (const span of spans) {
+        for (const { span, tokenEstimate } of spans) {
           if (span.length === 0) {
             continue;
           }
@@ -13791,10 +13872,6 @@ const buildMemorySourceRepository = (
             position
           }));
           const summaryText = leafSummaryText(sourceItems);
-          const tokenEstimate = sourceItemsTokenEstimate(
-            sourceItems,
-            tokenModel
-          );
           const sourceItemsForStorage = suppressPlaintextPayload
             ? encryptedMemoryNodeJsonMarker()
             : sourceItems;

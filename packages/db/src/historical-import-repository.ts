@@ -61,6 +61,10 @@ export interface HistoricalImportRepository {
     actor: ActorContext,
     input: TransitionHistoricalImportSourceInput
   ): Promise<HistoricalImportSourceRecord | null>;
+  prepareHistoricalImportSource(
+    actor: ActorContext,
+    input: { sourceId: string; runId: string }
+  ): Promise<boolean>;
   ingestHistoricalImportBatch(
     actor: ActorContext,
     input: HistoricalImportBatchWriteInput
@@ -71,7 +75,7 @@ export interface HistoricalImportRepository {
   ): Promise<{ itemCount: number; replayed: boolean }>;
   getHistoricalImportSourceContext(
     actor: ActorContext,
-    sourceId: string
+    identity: string | HistoricalImportSourceIdentity
   ): Promise<HistoricalImportSourceContext | null>;
   getHistoricalImportSource(
     actor: ActorContext,
@@ -666,10 +670,20 @@ const lockImportOwner = (client: pg.PoolClient, ownerUserId: string) =>
     `historical-import-owner:${ownerUserId}`
   ]);
 
-const lockCapturePolicy = (client: pg.PoolClient, ownerUserId: string) =>
-  client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [
-    `capture-policy-owner:${ownerUserId}`
+// Hold the same key as settings writes before reading policy. Source transitions
+// and reconciliation take the exclusive import lock; pages can share it.
+const lockCapturePolicy = async (
+  client: pg.PoolClient,
+  ownerUserId: string,
+  concurrent: boolean
+) => {
+  const policyLock = concurrent
+    ? "pg_advisory_xact_lock_shared"
+    : "pg_advisory_xact_lock";
+  await client.query(`select ${policyLock}(hashtextextended($1, 0))`, [
+    `capture-policy:${ownerUserId}`
   ]);
+};
 
 const sourceQuery = async (
   client: pg.Pool | pg.PoolClient,
@@ -809,155 +823,7 @@ const sourceProgressJoin = (embedding: HistoricalEmbeddingConfig) => `
        select scope.id,
          (select count(*)::int from source_observations
           where projection_terminal) as projected_count,
-         (select count(*)::int
-          from memory_events event
-          where event.session_id = scope.session_id
-            and event.invalidated_at is null
-            and event.personal_deleted_at is null
-            and event.include_in_embedding
-            and event.id in (select memory_event_id from session_history_events)
-         ) as embedding_eligible_count,
-         (select coalesce(sum(greatest(coalesce(event.token_count, 0), 0)), 0)::bigint
-          from memory_events event
-          where event.session_id = scope.session_id
-            and event.invalidated_at is null
-            and event.personal_deleted_at is null
-            and event.include_in_embedding
-            and event.id in (select memory_event_id from session_history_events)
-         ) as embedding_eligible_tokens,
-         (select count(*)::int
-          from memory_events event
-          where event.session_id = scope.session_id
-            and event.invalidated_at is null
-            and event.personal_deleted_at is null
-            and event.include_in_embedding
-            and event.id in (select memory_event_id from session_history_events)
-            and exists (
-              select 1
-              from memory_embeddings embedding
-              join ${embedding.table} vector
-                on vector.memory_embedding_id = embedding.id
-              where embedding.memory_event_id = event.id
-                and embedding.invalidated_at is null
-                and embedding.personal_deleted_at is null
-                and embedding.embedding_model = $3
-                and embedding.embedding_dimensions = $4
-                and embedding.embedding_version = $5
-                and embedding.source_hash = event.source_hash
-              group by embedding.memory_event_id, embedding.source_hash
-              having count(*) = max(embedding.source_chunk_count)
-                and count(distinct embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count)
-                and min(embedding.source_chunk_index) = 0
-                and max(embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count) - 1
-            )) as embedded_count,
-         (select coalesce(sum(complete.measured_tokens), 0)::bigint
-          from memory_events event
-          join lateral (
-            select sum(embedding.input_token_count)::bigint as measured_tokens
-            from memory_embeddings embedding
-            join ${embedding.table} vector on vector.memory_embedding_id = embedding.id
-            where embedding.memory_event_id = event.id
-              and embedding.invalidated_at is null
-              and embedding.personal_deleted_at is null
-              and embedding.embedding_model = $3
-              and embedding.embedding_dimensions = $4
-              and embedding.embedding_version = $5
-              and embedding.source_hash = event.source_hash
-            group by embedding.memory_event_id, embedding.source_hash
-            having count(*) = max(embedding.source_chunk_count)
-              and count(distinct embedding.source_chunk_index) = max(embedding.source_chunk_count)
-              and min(embedding.source_chunk_index) = 0
-              and max(embedding.source_chunk_index) = max(embedding.source_chunk_count) - 1
-          ) complete on true
-          where event.session_id = scope.session_id
-            and event.invalidated_at is null
-            and event.personal_deleted_at is null
-            and event.include_in_embedding
-            and event.id in (select memory_event_id from session_history_events)
-         ) as embedded_tokens,
-         (select coalesce(sum(greatest(coalesce(event.token_count, 0), 0)), 0)::bigint
-          from memory_events event
-          where event.session_id = scope.session_id
-            and event.invalidated_at is null
-            and event.personal_deleted_at is null
-            and event.include_in_embedding
-            and event.id in (select memory_event_id from session_history_events)
-            and not exists (
-              select 1
-              from memory_embeddings embedding
-              join ${embedding.table} vector
-                on vector.memory_embedding_id = embedding.id
-              where embedding.memory_event_id = event.id
-                and embedding.invalidated_at is null
-                and embedding.personal_deleted_at is null
-                and embedding.embedding_model = $3
-                and embedding.embedding_dimensions = $4
-                and embedding.embedding_version = $5
-                and embedding.source_hash = event.source_hash
-              group by embedding.memory_event_id, embedding.source_hash
-              having count(*) = max(embedding.source_chunk_count)
-                and count(distinct embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count)
-                and min(embedding.source_chunk_index) = 0
-                and max(embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count) - 1
-            )) as pending_embedding_estimated_tokens,
-         (select min(event.source_event_time)
-          from memory_events event
-          where event.session_id = scope.session_id
-            and event.invalidated_at is null
-            and event.personal_deleted_at is null
-            and event.include_in_embedding
-            and event.id in (select memory_event_id from session_history_events)
-            and exists (
-              select 1
-              from memory_embeddings embedding
-              join ${embedding.table} vector
-                on vector.memory_embedding_id = embedding.id
-              where embedding.memory_event_id = event.id
-                and embedding.invalidated_at is null
-                and embedding.personal_deleted_at is null
-                and embedding.embedding_model = $3
-                and embedding.embedding_dimensions = $4
-                and embedding.embedding_version = $5
-                and embedding.source_hash = event.source_hash
-              group by embedding.memory_event_id, embedding.source_hash
-              having count(*) = max(embedding.source_chunk_count)
-                and count(distinct embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count)
-                and min(embedding.source_chunk_index) = 0
-                and max(embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count) - 1
-            )) as oldest_embedded_source_time,
-         (select max(event.source_event_time)
-          from memory_events event
-          where event.session_id = scope.session_id
-            and event.invalidated_at is null
-            and event.personal_deleted_at is null
-            and event.include_in_embedding
-            and event.id in (select memory_event_id from session_history_events)
-            and exists (
-              select 1
-              from memory_embeddings embedding
-              join ${embedding.table} vector
-                on vector.memory_embedding_id = embedding.id
-              where embedding.memory_event_id = event.id
-                and embedding.invalidated_at is null
-                and embedding.personal_deleted_at is null
-                and embedding.embedding_model = $3
-                and embedding.embedding_dimensions = $4
-                and embedding.embedding_version = $5
-                and embedding.source_hash = event.source_hash
-              group by embedding.memory_event_id, embedding.source_hash
-              having count(*) = max(embedding.source_chunk_count)
-                and count(distinct embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count)
-                and min(embedding.source_chunk_index) = 0
-                and max(embedding.source_chunk_index) =
-                  max(embedding.source_chunk_count) - 1
-            )) as newest_embedded_source_time,
+         embedding_stats.*,
          (select count(*)::int
           from memory_events event
           where event.session_id = scope.session_id
@@ -979,6 +845,39 @@ const sourceProgressJoin = (embedding: HistoricalEmbeddingConfig) => `
             and event.id in (select memory_event_id from session_history_events)
          ) as lcm_completed_count
        from source_scope scope
+       cross join lateral (
+          select count(*)::int as embedding_eligible_count,
+            coalesce(sum(greatest(event.token_count, 0)), 0)::bigint as embedding_eligible_tokens,
+            count(complete.ready)::int as embedded_count,
+            coalesce(sum(complete.measured_tokens), 0)::bigint as embedded_tokens,
+            coalesce(sum(greatest(event.token_count, 0)) filter (where complete.ready is null), 0)::bigint
+              as pending_embedding_estimated_tokens,
+            min(event.source_event_time) filter (where complete.ready) as oldest_embedded_source_time,
+            max(event.source_event_time) filter (where complete.ready) as newest_embedded_source_time
+          from memory_events event
+          left join lateral (
+            select true as ready, sum(embedding.input_token_count)::bigint as measured_tokens
+            from memory_embeddings embedding
+            join ${embedding.table} vector on vector.memory_embedding_id = embedding.id
+            where embedding.memory_event_id = event.id
+              and embedding.invalidated_at is null
+              and embedding.personal_deleted_at is null
+              and embedding.embedding_model = $3
+              and embedding.embedding_dimensions = $4
+              and embedding.embedding_version = $5
+              and embedding.source_hash = event.source_hash
+            group by embedding.memory_event_id, embedding.source_hash
+            having count(*) = max(embedding.source_chunk_count)
+              and count(distinct embedding.source_chunk_index) = max(embedding.source_chunk_count)
+              and min(embedding.source_chunk_index) = 0
+              and max(embedding.source_chunk_index) = max(embedding.source_chunk_count) - 1
+          ) complete on true
+          where event.session_id = scope.session_id
+            and event.invalidated_at is null
+            and event.personal_deleted_at is null
+            and event.include_in_embedding
+            and event.id in (select memory_event_id from session_history_events)
+       ) embedding_stats
      )
      select progress.*,
        (${sourceProjectionComplete("progress.projected_count")}) as projection_complete
@@ -1091,13 +990,14 @@ const requireImportPolicy = async (
 const requireWritableRun = async (
   client: pg.PoolClient,
   actor: ActorContext,
-  runId: string
+  runId: string,
+  lock: boolean
 ): Promise<void> => {
   const result = await client.query(
     `select id from historical_import_runs
       where owner_user_id = $1 and id = $2
         and state in ('queued', 'importing', 'paused')
-      for update`,
+      ${lock ? "for update" : ""}`,
     [actor.userId, runId]
   );
   if (result.rowCount === 0) {
@@ -1359,7 +1259,8 @@ const transitionRunRecord = (
 const updateSourceState = async (
   client: pg.PoolClient,
   actor: ActorContext,
-  input: TransitionHistoricalImportSourceInput
+  input: TransitionHistoricalImportSourceInput,
+  recount = true
 ) => {
   const result = await client.query<{ id: string; run_id: string }>(
     `update historical_import_sources set
@@ -1382,7 +1283,8 @@ const updateSourceState = async (
     ]
   );
   const row = result.rows[0];
-  if (row) await refreshRunCounters(client, actor.userId, row.run_id);
+  if (row && recount)
+    await refreshRunCounters(client, actor.userId, row.run_id);
   return row ?? null;
 };
 
@@ -1438,15 +1340,21 @@ const ingestBatchRecord = <T>(
   ) => Promise<T>
 ): Promise<T> =>
   withTransaction(pool, async (client) => {
-    await lockCapturePolicy(client, actor.userId);
-    await lockImportOwner(client, actor.userId);
+    // Larger journal ranges use the serial path rather than reserving an
+    // unbounded number of advisory locks for observation identities.
+    const concurrent = input.items.length <= 500;
+    await lockCapturePolicy(client, actor.userId, concurrent);
+    await client.query(
+      "select pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+      [`historical-import-owner:${actor.userId}`]
+    );
     const source = await requireSourceForUpdate(client, actor, input.sourceId);
     const action = await validateBatchBoundary(client, source, input);
     const policy = await requireImportPolicy(client, actor, source);
     if (action === "replay") {
       return respond(client, { items: [], policy, replayed: true });
     }
-    await requireWritableRun(client, actor, source.runId);
+    await requireWritableRun(client, actor, source.runId, false);
     if (!["queued", "importing"].includes(source.state)) {
       throw Object.assign(
         new Error("Historical import source is not writable"),
@@ -1459,7 +1367,7 @@ const ingestBatchRecord = <T>(
     const observedAt = new Date().toISOString();
     const items = await createConversationItemRepository(
       client as unknown as pg.Pool,
-      { transactionClient: client }
+      { transactionClient: client, historicalPage: concurrent }
     ).createConversationItems(actor, {
       items: input.items.map((item) => importedItem(item, source, observedAt))
     });
@@ -1535,6 +1443,9 @@ const ingestBatchRecord = <T>(
         sessionId: source.sessionId
       });
     }
+    // Serialize only the recount. Its statement must see the previous writer's
+    // commit, so acquire the run lock in a separate statement first.
+    await requireWritableRun(client, actor, source.runId, true);
     await refreshRunCounters(client, actor.userId, source.runId);
     return respond(client, { items, policy, replayed: false });
   });
@@ -1872,6 +1783,38 @@ export const createHistoricalImportRepository = (
     transitionRunRecord(pool, actor, input),
   transitionHistoricalImportSource: (actor, input) =>
     transitionSourceRecord(pool, actor, input),
+  prepareHistoricalImportSource: (actor, { sourceId, runId }) =>
+    withTransaction(pool, async (client) => {
+      await lockCapturePolicy(client, actor.userId, true);
+      await lockImportOwner(client, actor.userId);
+      const source = await requireSourceForUpdate(client, actor, sourceId);
+      if (
+        source.runId !== runId ||
+        source.state !== "discovered" ||
+        source.sourceKind !== "codex"
+      )
+        return false;
+      await requireWritableRun(client, actor, runId, true);
+      await requireImportPolicy(client, actor, source);
+      // The policy and source are locked for all three edges. No intermediate
+      // state is visible, so only the last update needs to recount the run.
+      for (const [expectedState, state] of [
+        ["discovered", "eligible"],
+        ["eligible", "queued"],
+        ["queued", "importing"]
+      ] as const) {
+        validateHistoricalImportTransition(expectedState, state);
+        const updated = await updateSourceState(
+          client,
+          actor,
+          { sourceId, expectedState, state },
+          state === "importing"
+        );
+        if (!updated)
+          throw new Error("Historical import source changed during setup");
+      }
+      return true;
+    }),
   ingestHistoricalImportBatch: (actor, input) =>
     ingestBatchRecord(pool, actor, input, async (client, result) => {
       const source = await sourceQuery(
@@ -1888,20 +1831,27 @@ export const createHistoricalImportRepository = (
     ingestBatchRecord(pool, actor, input, (_, { items, replayed }) =>
       Promise.resolve({ itemCount: items.length, replayed })
     ),
-  getHistoricalImportSourceContext: async (actor, sourceId) => {
+  getHistoricalImportSourceContext: async (actor, identity) => {
+    const byId = typeof identity === "string";
     const {
       rows: [row]
     } = await pool.query<
-      SourceWriteRow & Pick<SourceRow, "historical_cursor_parser_state">
+      SourceWriteRow &
+        Pick<
+          SourceRow,
+          "historical_cursor_parser_state" | "raw_ingested_record_count"
+        >
     >(
-      `select ${SOURCE_WRITE_FIELDS}, historical_cursor.parser_state as historical_cursor_parser_state
+      `select ${SOURCE_WRITE_FIELDS}, source.raw_ingested_record_count,
+         historical_cursor.parser_state as historical_cursor_parser_state
        ${SOURCE_SCOPE_JOINS}
-       where source.owner_user_id = $1 and source.id = $2`,
-      [actor.userId, sourceId]
+       where source.owner_user_id = $1 and ${byId ? "source.id" : "source.artifact_id"} = $2`,
+      [actor.userId, byId ? identity : identity.artifactId]
     );
     return row
       ? {
           ...mapSourceForWrite(row),
+          rawIngestedRecordCount: row.raw_ingested_record_count,
           historicalCursorParserState: row.historical_cursor_parser_state ?? {}
         }
       : null;

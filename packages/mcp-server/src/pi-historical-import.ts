@@ -840,11 +840,11 @@ export const createPiHistoricalProviderAdapter = (input: {
     maxRows:
       Number.isSafeInteger(configuredRows) && configuredRows >= 1
         ? Math.min(configuredRows, 500)
-        : 100,
+        : 500,
     maxBytes:
       Number.isSafeInteger(configuredBytes) && configuredBytes >= 1_024
         ? Math.min(configuredBytes, 3_800_000)
-        : 1_000_000
+        : 3_800_000
   };
   const maxJournalBytesPerPass =
     resolveAutomaticHistoricalJournalBatchBytes(env);

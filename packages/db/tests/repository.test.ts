@@ -32862,6 +32862,19 @@ describeDb("memory repository visibility", () => {
           job
         ]);
         expect(await queued()).toEqual([{ status: "pending" }]);
+        const needsRecovery = async (localProjectionQueue?: string) =>
+          (
+            await repo.listSourcesNeedingEmbeddings(100, {
+              localProjectionQueue
+            })
+          ).some((source) => source.sourceId === projection.memoryEventIds[0]);
+        expect(await needsRecovery(job.queueName)).toBe(false);
+        expect(await needsRecovery()).toBe(true);
+        await pool.query(
+          "update local_work_queue set status = 'failed', failed_at = now() where job_key = $1",
+          [job.jobKey]
+        );
+        expect(await needsRecovery(job.queueName)).toBe(true);
       } else {
         await expect(
           repo.markConversationProjectionProcessingDispatched(
@@ -32912,6 +32925,36 @@ describeDb("memory repository visibility", () => {
     );
     return { actor, session };
   };
+
+  it("preserves existing message identity when historical Projection mixes replay and new input", async () => {
+    const { actor, session } = await historicalMessages();
+    const workClass = "historical_import_backfill" as const;
+    const first = await repo.projectPendingConversationItems(actor, {
+      workClass,
+      limit: 1
+    });
+    expect(first.messagesCreated).toBe(1);
+    const read = async () =>
+      (
+        await pool.query<{ id: string; content: string }>(
+          "select id,content from messages where session_id=$1 order by content",
+          [session.id]
+        )
+      ).rows;
+    const [original] = await read();
+    await pool.query(
+      "update conversation_items set projection_status='pending' where session_id=$1",
+      [session.id]
+    );
+    const replay = await repo.projectPendingConversationItems(actor, {
+      workClass
+    });
+    expect(replay.messagesCreated).toBe(1);
+    expect(await read()).toEqual([
+      original,
+      expect.objectContaining({ content: "rejected" })
+    ]);
+  });
 
   it.each(["57014", "40P01", "55P03"] as const)(
     "keeps a historical page pending after a transient write failure (%s)",

@@ -2,7 +2,6 @@ import type {
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
   HistoricalImportSourceContext,
-  HistoricalImportSourceRecord,
   MemorySourceRepository
 } from "@koed-labs/db";
 import {
@@ -14,6 +13,11 @@ import {
   type AntigravitySourceAdapter
 } from "@koed-labs/shared";
 import { buildAntigravityHistoricalJournalRange } from "@koed-labs/mcp-server/antigravity-transcript-adapter";
+import {
+  nextLineBoundary,
+  refusedHistoryCodes,
+  oversizedRecordCode
+} from "@koed-labs/mcp-server/codex-historical-batch";
 import { parseClaudeHistoricalImportBytes } from "@koed-labs/mcp-server/claude-transcript-parser";
 import {
   buildCodexHistoricalJournalRange,
@@ -26,6 +30,7 @@ import {
 import type { FastifyInstance } from "fastify";
 import { z, ZodError } from "zod";
 import type { ApiRouteContext } from "../server/context.js";
+import { parseCodexPage } from "./codex-page.js";
 import {
   readConversationSourceSegmentBytes,
   requireAntigravityWorkspaceIdentity,
@@ -68,7 +73,9 @@ const safeProjectProvenance = (
   );
 
 const presentSource = (
-  source: HistoricalImportSourceRecord,
+  source: HistoricalImportSourceContext & {
+    historicalCursorCurrentTurnId?: string;
+  },
   options: { includeResumeState?: boolean } = {}
 ) => {
   const safe = Object.fromEntries(
@@ -439,6 +446,12 @@ const journalRangeBatch = async (
     );
   }
   adapter.checkRequest(input);
+  if (
+    input.codexPage &&
+    (adapter !== codexJournalRangeAdapter || input.assistantMessagePreference)
+  ) {
+    throw journalRangeInvalid("Page limits require a Codex journal segment");
+  }
   // Refuse before reading stored content. The repository repeats both checks
   // in the transaction that writes the items.
   await requireImportPolicy(context, repo, userId, source);
@@ -498,19 +511,15 @@ const journalRangeBatch = async (
     }
   }
   const firstSegment = segments[0]!;
-  const segmentBytes = Buffer.concat(
-    await Promise.all(
-      segments.map(async (current) =>
-        Buffer.from(
-          await readConversationSourceSegmentBytes(
-            context,
-            journalStorage(),
-            current
-          )
-        )
-      )
+  const verified = await Promise.all(
+    segments.map((current) =>
+      readConversationSourceSegmentBytes(context, journalStorage(), current)
     )
   );
+  const segmentBytes =
+    verified.length === 1 && Buffer.isBuffer(verified[0])
+      ? verified[0]
+      : Buffer.concat(verified);
   const start = input.expectedSourceOffset - firstSegment.sourceStartOffset;
   const records = segmentBytes.subarray(
     start,
@@ -548,6 +557,54 @@ const journalRangeBatch = async (
       "historical_import_cursor_conflict",
       "Historical import cursor conflict"
     );
+  }
+  if (input.codexPage) {
+    const fallback = () =>
+      journalRangeError(
+        422,
+        "historical_import_page_needs_client",
+        "Continue with the journal reader"
+      );
+    if (segments.length !== 1) throw fallback();
+    const limits = input.codexPage;
+    let page: ReturnType<typeof parseCodexPage>;
+    try {
+      page = parseCodexPage({
+        segmentIndex: range.segmentIndex,
+        lastVerifiedDigest: range.lastVerifiedDigest,
+        bytes: records.subarray(
+          0,
+          nextLineBoundary(records, limits.maxBatchBytes)
+        ),
+        absoluteStartOffset: input.expectedSourceOffset,
+        lineIndexOffset: source.historicalCursorLine,
+        prior: safeHistoricalCursorParserState(
+          source.historicalCursorParserState
+        ) as TranscriptJournalParserState,
+        source: {
+          sessionId: source.sessionId,
+          sourceSessionId: source.sourceSessionId,
+          sourceFingerprint: source.sourceFingerprint
+        },
+        selection: {
+          adapterState: {
+            threadKind: input.threadKind,
+            parentThreadId: input.parentThreadId
+          }
+        },
+        config: { ...limits, maxJournalBytesPerBatch: records.length }
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (refusedHistoryCodes.has(error.message) ||
+          error.message === oversizedRecordCode)
+      )
+        throw fallback();
+      throw error;
+    }
+    if (!page) throw fallback();
+    return page;
   }
   const artifact = await repo.getConversationSourceArtifact(
     actor,
@@ -778,7 +835,15 @@ const registerCreateSourceRoute = (
         });
       }
       return {
-        source: presentSource(source, { includeResumeState: true })
+        source: {
+          ...presentSource(source, { includeResumeState: true }),
+          ...((request.query as { response?: unknown }).response === "resume" &&
+          source.aiClient === "codex" &&
+          journalRangeAdapters[source.sourceAdapterVersion] ===
+            codexJournalRangeAdapter
+            ? { codexAdvance: true }
+            : {})
+        }
       };
     }
   );
@@ -794,17 +859,43 @@ const registerSourceLookupRoute = (
     async (request) => {
       requireLocalImportSurface(context);
       const user = await context.auth.authenticate(request);
-      const identity = historicalImportSourceLookupSchema.parse(request.query);
-      const source = await context
-        .requireRepository()
-        .getHistoricalImportSourceByIdentity({ userId: user.id }, identity);
+      const { response, ...identity } =
+        historicalImportSourceLookupSchema.parse(request.query);
+      const repo = context.requireRepository();
+      const actor = { userId: user.id };
+      // Only an exhausted source needs live downstream completion counters.
+      let source: HistoricalImportSourceContext | null;
+      if (response === "resume") {
+        source = await repo.getHistoricalImportSourceContext(actor, identity);
+        if (
+          source?.state === "importing" &&
+          source.historicalCursorOffset >= source.registrationFrontierOffset
+        ) {
+          source = await repo.getHistoricalImportSourceByIdentity(
+            actor,
+            identity
+          );
+        }
+      } else {
+        source = await repo.getHistoricalImportSourceByIdentity(
+          actor,
+          identity
+        );
+      }
       if (!source) {
         throw Object.assign(new Error("Historical import source not found"), {
           statusCode: 404
         });
       }
       return {
-        source: presentSource(source, { includeResumeState: true })
+        source: {
+          ...presentSource(source, { includeResumeState: true }),
+          ...(response === "resume" &&
+          journalRangeAdapters[source.sourceAdapterVersion] ===
+            codexJournalRangeAdapter
+            ? { codexJournalPages: true, codexAdvance: true }
+            : {})
+        }
       };
     }
   );
@@ -910,10 +1001,11 @@ const ingestHistoricalBatch = async (
   userId: string,
   sourceId: string,
   request: HistoricalBatchInput | HistoricalJournalRangeInput,
-  receipt: boolean
+  receipt: boolean,
+  snapshot?: HistoricalImportSourceContext
 ) => {
   const repo = context.requireRepository();
-  const source = await requireSource(repo, userId, sourceId);
+  const source = snapshot ?? (await requireSource(repo, userId, sourceId));
   const checkConsent = () =>
     requireAntigravityHistoricalImportConsent(
       context.config.koedHome,
@@ -947,9 +1039,109 @@ const ingestHistoricalBatch = async (
       sourceTransport: "historical_import" as const
     }))
   };
-  return receipt && !("kind" in request)
+  if (snapshot) {
+    const committed = await repo.ingestHistoricalImportBatchReceipt(
+      { userId },
+      batch
+    );
+    return { ...committed, sourceOffset: batch.sourceOffset };
+  }
+  return receipt && (!("kind" in request) || request.codexPage)
     ? repo.ingestHistoricalImportBatchReceipt({ userId }, batch)
     : repo.ingestHistoricalImportBatch({ userId }, batch);
+};
+
+const advanceSchema = z
+  .object({
+    kind: z.literal("advance_codex"),
+    prepareRunId: z.string().uuid().optional(),
+    artifactId: z.string().uuid(),
+    threadId: z.string().min(1),
+    projectId: z.string().min(1).optional(),
+    expectedSourceOffset:
+      historicalImportJournalRangeSchema.shape.expectedSourceOffset,
+    frontier: historicalImportJournalRangeSchema.shape.sourceOffset,
+    threadKind: historicalImportJournalRangeSchema.shape.threadKind.unwrap(),
+    parentThreadId: historicalImportJournalRangeSchema.shape.parentThreadId,
+    codexPage: historicalImportJournalRangeSchema.shape.codexPage.unwrap()
+  })
+  .strict();
+
+// A receipt is a hint, not a lease. Re-read all mutable state on each
+// admission and use the normal journal verifier and transactional cursor.
+const advanceCodex = async (
+  context: ApiRouteContext,
+  storage: () => ConversationSourceStorage,
+  userId: string,
+  sourceId: string,
+  input: z.infer<typeof advanceSchema>
+) => {
+  const repo = context.requireRepository();
+  const actor = { userId };
+  const source = await requireSource(repo, userId, sourceId);
+  if (
+    (input.prepareRunId
+      ? source.state !== "discovered" || source.runId !== input.prepareRunId
+      : source.state !== "importing") ||
+    source.artifactId !== input.artifactId ||
+    source.sourceSessionId !== input.threadId ||
+    journalRangeAdapters[source.sourceAdapterVersion] !==
+      codexJournalRangeAdapter ||
+    source.registrationFrontierOffset !== input.frontier ||
+    source.historicalCursorOffset !== input.expectedSourceOffset ||
+    input.expectedSourceOffset >= input.frontier
+  )
+    return { resume: true };
+  const policy = await repo.getEffectiveCapturePolicy(actor, {
+    threadId: input.threadId,
+    ...(input.projectId ? { projectId: input.projectId } : {})
+  });
+  if (
+    policy.visibility !== "personal" ||
+    policy.captureState !== "enabled" ||
+    policy.paused
+  )
+    return { waitReason: "capture_policy" };
+  const admission = await context.historicalImport.admission();
+  if (!admission.admitted) return { waitReason: admission.reason };
+  if (input.prepareRunId) {
+    await requireImportPolicy(context, repo, userId, source);
+    const prepared = await repo.prepareHistoricalImportSource(actor, {
+      sourceId,
+      runId: input.prepareRunId
+    });
+    return prepared ? { prepared: true } : { resume: true };
+  }
+  const [segment] = await repo.listConversationSourceSegments(actor, {
+    artifactId: source.artifactId,
+    afterOffset: input.expectedSourceOffset,
+    limit: 1
+  });
+  if (
+    !segment ||
+    segment.sourceStartOffset > input.expectedSourceOffset ||
+    segment.sourceEndOffset <= input.expectedSourceOffset ||
+    segment.sourceEndOffset > input.frontier
+  )
+    return { resume: true };
+  return ingestHistoricalBatch(
+    context,
+    storage,
+    userId,
+    sourceId,
+    {
+      kind: "journal_range",
+      expectedSourceOffset: input.expectedSourceOffset,
+      sourceOffset: segment.sourceEndOffset,
+      segmentIndex: segment.segmentIndex,
+      lastVerifiedDigest: segment.plaintextDigest,
+      threadKind: input.threadKind,
+      parentThreadId: input.parentThreadId,
+      codexPage: input.codexPage
+    },
+    true,
+    source
+  );
 };
 
 const registerBatchRoute = (
@@ -975,6 +1167,20 @@ const registerBatchRoute = (
       // The batch kind picks the schema, so an item batch keeps reporting
       // the path of the field that is wrong.
       const body = request.body;
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "kind" in body &&
+        body.kind === "advance_codex"
+      ) {
+        return advanceCodex(
+          context,
+          storageForJournalRange,
+          user.id,
+          sourceId,
+          advanceSchema.parse(body)
+        );
+      }
       const input =
         typeof body === "object" && body !== null && "kind" in body
           ? historicalImportJournalRangeSchema.parse(body)

@@ -477,7 +477,8 @@ export const startDefaultLocalAiRuntimeServices = async (
   }
   const backgroundClient = new MemoryApiClient({
     ...apiClient.config,
-    requestClass: "background"
+    requestClass: "background",
+    localBackgroundQueue: true
   });
   const lcmSummaryService = dependencies.startLcmSummaryService(
     backgroundClient,

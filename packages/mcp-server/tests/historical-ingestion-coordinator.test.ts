@@ -1076,7 +1076,10 @@ describe("provider-owned historical discovery", () => {
     await expect(
       adapter.processNextBatch({ selection: saved, runId: "stable" })
     ).resolves.toMatchObject({ state: "completed", runId: "stable" });
-    expect(lookupHistoricalImportSource).toHaveBeenCalledWith("saved");
+    expect(lookupHistoricalImportSource).toHaveBeenCalledWith(
+      "saved",
+      "resume"
+    );
   });
 
   it("checkpoints completions that need the local transcript before starting another source", async () => {
@@ -2022,7 +2025,7 @@ describe("bounded Codex historical parsing", () => {
   });
 
   it("yields on byte and runtime caps only after complete records", () => {
-    const lines = ["first bounded record", "second bounded record"].map(
+    const lines = ["first bounded record", "second \u00e9 bounded record"].map(
       (message, index) =>
         JSON.stringify({
           timestamp: `2026-08-17T00:00:0${index + 1}.000Z`,
@@ -2075,6 +2078,19 @@ describe("bounded Codex historical parsing", () => {
 
     expect(byteBounded.bytesConsumed).toBe(firstRecordBytes);
     expect(runtimeBounded.bytesConsumed).toBe(firstRecordBytes);
+    const build = (maxBatchBytes: number) =>
+      buildCodexHistoricalBatch({
+        bytes,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        source,
+        selection,
+        config: { ...baseConfig, maxBatchBytes }
+      });
+    const exactBytes = Buffer.byteLength(JSON.stringify(build(100_000).items));
+    expect(build(exactBytes).bytesConsumed).toBe(bytes.length);
+    expect(build(exactBytes - 1).bytesConsumed).toBe(firstRecordBytes);
   });
 
   it("keeps the resolved prefix when the runtime budget expires during look-ahead", () => {
@@ -2359,6 +2375,56 @@ class FakeHistoricalSourceClient {
 }
 
 describe("restarting Codex historical import between journal pages", () => {
+  it("resumes at the committed offset when a page receipt is lost", async () => {
+    const client = new FakeHistoricalSourceClient();
+    const bytes = Buffer.from("one\ntwo\n");
+    const selection = {
+      aiClient: "codex",
+      candidateId: "session",
+      artifactId: "artifact",
+      frontierOffset: bytes.length,
+      frontierLine: 2,
+      latestActivityAt: "2026-08-17T00:00:00.000Z"
+    };
+    const source = {
+      id: "source",
+      artifactId: selection.artifactId,
+      runId: "run",
+      state: "queued",
+      historicalCursorOffset: 0,
+      historicalCursorLine: 0,
+      registrationFrontierOffset: bytes.length,
+      codexAdvance: true,
+      codexJournalPages: true
+    };
+    client.seedSource(selection.artifactId, source, bytes);
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient
+    });
+    const step = () =>
+      adapter.processNextBatch({ selection, runId: source.runId });
+    await expect(step()).resolves.toMatchObject({ state: "progress" });
+    const commit = client.ingestHistoricalImportBatch.bind(client);
+    vi.spyOn(client, "ingestHistoricalImportBatch").mockImplementationOnce(
+      async (id, request) => {
+        await commit(id, {
+          ...request,
+          kind: "journal_range",
+          sourceOffset: 4
+        });
+        throw new Error("receipt lost");
+      }
+    );
+    await expect(step()).rejects.toThrow("receipt lost");
+    expect(source.historicalCursorOffset).toBe(4);
+    await expect(step()).resolves.toMatchObject({ state: "progress" });
+    expect(
+      client.ingestCalls.map(({ input }) => input.expectedSourceOffset)
+    ).toEqual([0, 4]);
+    expect(source.historicalCursorOffset).toBe(bytes.length);
+    expect(source.historicalCursorLine).toBe(2);
+  });
+
   it("resumes interrupted setup from the API and checks admission again before raw work", async () => {
     const client = new FakeHistoricalSourceClient();
     const selection = {
@@ -2714,6 +2780,25 @@ const oversizedUserMessageRecord = (
   );
 
 describe("bounded Codex historical batch failures", () => {
+  it("uses larger historical pages by default and respects smaller operator limits", () => {
+    expect(resolveCodexHistoricalIngestionConfig({})).toMatchObject({
+      maxBatchRows: 500,
+      maxBatchBytes: 3_800_000,
+      maxJournalBytesPerBatch: 4_194_304
+    });
+    expect(
+      resolveCodexHistoricalIngestionConfig({
+        MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_ROWS: "100",
+        MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: "1000000",
+        MEMORY_HISTORICAL_IMPORT_JOURNAL_BATCH_BYTES: "1048576"
+      })
+    ).toMatchObject({
+      maxBatchRows: 100,
+      maxBatchBytes: 1_000_000,
+      maxJournalBytesPerBatch: 1_048_576
+    });
+  });
+
   const seedImport = (
     bytes: Buffer,
     frontierLine: number,
@@ -3083,7 +3168,10 @@ describe("Codex records that cannot fit an item batch", () => {
       client,
       source,
       adapter: createCodexHistoricalProviderAdapter({
-        client: client as unknown as MemoryApiClient
+        client: client as unknown as MemoryApiClient,
+        config: resolveCodexHistoricalIngestionConfig({
+          MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: "1000000"
+        })
       }),
       selection: {
         aiClient: "codex",
@@ -3540,7 +3628,11 @@ describe("resumed paginated Codex history", () => {
       { type: "UserMessage", id, content: [{ type: "text", text }] },
       ordinal
     );
-  const importRecords = async (records: unknown[], maxBatchRows: number) => {
+  const importRecords = async (
+    records: unknown[],
+    maxBatchRows: number,
+    maxBatchBytes?: number
+  ) => {
     const bytes = Buffer.from(records.map(line).join(""));
     const client = new FakeHistoricalSourceClient();
     client.seedSource(
@@ -3561,7 +3653,12 @@ describe("resumed paginated Codex history", () => {
     );
     const adapter = createCodexHistoricalProviderAdapter({
       client: client as unknown as MemoryApiClient,
-      config: { ...resolveCodexHistoricalIngestionConfig({}), maxBatchRows }
+      config: {
+        ...resolveCodexHistoricalIngestionConfig({
+          MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: maxBatchBytes?.toString()
+        }),
+        maxBatchRows
+      }
     });
     let selection: HistoricalCandidateSelection = {
       aiClient: "codex",
@@ -3870,7 +3967,8 @@ describe("resumed paginated Codex history", () => {
     };
     const { client, processNextBatch } = await importRecords(
       [user, prefix, sessionHeader()],
-      100
+      100,
+      1_000_000
     );
 
     await expect(processNextBatch()).resolves.toMatchObject({
@@ -3956,6 +4054,48 @@ describe("resumed paginated Codex history", () => {
     ]);
     expect(refused.state).toBe("skipped");
   });
+});
+
+it("waits for downstream readiness and confirms Codex completion with the server", async () => {
+  const client = new FakeHistoricalSourceClient();
+  const source = {
+    id: "source-ready",
+    runId: "run-ready",
+    artifactId: "artifact-ready",
+    state: "importing",
+    historicalCursorOffset: 2,
+    historicalCursorLine: 1,
+    registrationFrontierOffset: 2,
+    semanticReady: false,
+    lcmComplete: false
+  };
+  client.seedSource(source.artifactId, source, Buffer.from("1\n"));
+  const adapter = createCodexHistoricalProviderAdapter({
+    client: client as unknown as MemoryApiClient
+  });
+  const step = () =>
+    adapter.processNextBatch({
+      selection: {
+        aiClient: "codex",
+        candidateId: "ready",
+        artifactId: source.artifactId,
+        frontierOffset: 2,
+        frontierLine: 1,
+        latestActivityAt: "2026-08-17T00:00:00.000Z"
+      },
+      runId: source.runId
+    });
+  expect((await step()).state).toBe("source_exhausted");
+  source.semanticReady = true;
+  expect(await step()).toMatchObject({
+    state: "source_exhausted",
+    waitReason: "lcm_summary"
+  });
+  source.lcmComplete = true;
+  expect((await step()).state).toBe("completed");
+  expect(client.transitionCalls).toEqual([
+    { sourceId: source.id, expectedState: "importing", state: "completed" }
+  ]);
 });
 
 describe("rejected Codex historical batches", () => {
