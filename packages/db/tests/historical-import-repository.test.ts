@@ -1877,6 +1877,97 @@ describeDb("journal-backed historical import repository", () => {
     ).resolves.not.toContainEqual({ userId: owner.id });
   });
 
+  it("keeps old agent output together across import batches and seals the last response at the saved frontier", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: `seal-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const fixture = await createJournalFixture(repo, { ownerId: owner.id });
+    const run = await repo.createHistoricalImportRun(actor);
+    const source = await repo.createHistoricalImportSource(actor, {
+      runId: run.id,
+      artifactId: fixture.artifactId,
+      aiClient: "codex"
+    });
+    for (const [expectedState, state] of [
+      ["discovered", "eligible"],
+      ["eligible", "queued"]
+    ] as const) {
+      await repo.transitionHistoricalImportRun(actor, {
+        runId: run.id,
+        expectedState,
+        state
+      });
+      await repo.transitionHistoricalImportSource(actor, {
+        sourceId: source!.id,
+        expectedState,
+        state
+      });
+    }
+    const append = async (
+      start: number,
+      end: number,
+      line: number,
+      message: string
+    ) => {
+      const item = sourceItem({
+        externalSessionId: fixture.externalSessionId,
+        byteOffset: start,
+        rawText: message
+      });
+      await repo.ingestHistoricalImportBatch(actor, {
+        sourceId: source!.id,
+        expectedSourceOffset: start,
+        sourceOffset: end,
+        sourceLine: line,
+        segmentIndex: fixture.segmentIndex,
+        lastVerifiedDigest: fixture.segmentDigest,
+        items: [
+          {
+            ...item,
+            sourceLineNumber: line,
+            sourceSequence: line,
+            sourceEventType: "agent_message",
+            rawJson: {
+              type: "event_msg",
+              payload: { type: "agent_message", message }
+            },
+            metadata: {
+              ...item.metadata,
+              transcriptType: "agent_message",
+              transcriptItemDiscriminator: "primary:codex_transcript_agent"
+            }
+          }
+        ]
+      });
+    };
+    const project = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        maxRuntimeMs: 15000
+      });
+    await append(0, 64, 1, "I found the print setting.");
+    const partial = await project();
+    expect(partial.memoryEventsCreated).toBe(0);
+    expect(partial.rawItemsWaitingForAgentSeal).toBe(1);
+    expect(partial.nextAgentSealAtMs).toBeUndefined();
+    await append(64, fixture.frontier, 2, "Use printMode in printer.ts.");
+    const result = await project();
+    expect(result.rawItemsProjected).toBe(2);
+    expect(result.memoryEventsCreated).toBe(1);
+    const links = await pool.query<{ raw_text: string }>(
+      `select ci.raw_text from memory_event_sources link
+       join conversation_items ci on ci.id = link.conversation_item_id
+       where link.memory_event_id = $1 order by link.source_order`,
+      [result.memoryEventIds[0]]
+    );
+    expect(links.rows.map((row) => row.raw_text)).toEqual([
+      "I found the print setting.",
+      "Use printMode in printer.ts."
+    ]);
+  });
+
   it("advances canonical historical ingestion and source counters atomically", async () => {
     const repo = createMemorySourceRepository(pool);
     const owner = await repo.createUser({
