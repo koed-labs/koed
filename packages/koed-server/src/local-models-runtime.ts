@@ -1,3 +1,10 @@
+import { installedEmbeddingRuntime } from "./embedding-selection.js";
+import {
+  installMlxBundle,
+  mlxBundleStatus,
+  mlxManifest
+} from "./mlx-model-bundle.js";
+import type { mlxCheckpoint } from "@koed-labs/shared";
 import { createHash } from "node:crypto";
 import {
   constants,
@@ -22,6 +29,7 @@ export type LocalModelState =
   | "not_configured";
 
 export interface LocalModelManifest {
+  bundle?: typeof mlxCheckpoint;
   kind: LocalModelKind;
   key: string;
   filename: string;
@@ -50,6 +58,7 @@ export interface LocalModelInstallResult extends LocalModelStatus {
 }
 
 export interface LocalModelInstallDependencies {
+  signal?: AbortSignal;
   fetch?: typeof fetch;
   onProgress?: (progress: LocalModelInstallProgress) => void;
 }
@@ -126,6 +135,12 @@ export const resolveLocalModelManifest = (
   kind: LocalModelKind = "embedding",
   environment: NodeJS.ProcessEnv = process.env
 ): LocalModelManifest => {
+  if (
+    dependencyMode(environment) !== "external" &&
+    installedEmbeddingRuntime(paths) === "swift-mlx"
+  ) {
+    return mlxManifest(paths.modelsDir);
+  }
   const definition = MODEL_DEFINITIONS[kind];
   const explicitPath = trimEnv(environment, definition.pathEnv);
   return {
@@ -171,6 +186,7 @@ export const collectLocalModelStatus = async (
 ): Promise<LocalModelStatus> => {
   const manifest = resolveLocalModelManifest(paths, kind, environment);
   const mode = dependencyMode(environment);
+  if (manifest.bundle) return mlxBundleStatus(manifest, signal);
   const file = statSync(manifest.modelPath, { throwIfNoEntry: false });
   if (!file) {
     // A dangling link (for example after its target was cleaned up) is reported
@@ -236,7 +252,8 @@ export const installLocalModel = async (
   environment: NodeJS.ProcessEnv = process.env,
   {
     fetch: fetcher = globalThis.fetch.bind(globalThis),
-    onProgress
+    onProgress,
+    signal
   }: LocalModelInstallDependencies = {}
 ): Promise<LocalModelInstallResult> => {
   const manifest = resolveLocalModelManifest(paths, kind, environment);
@@ -251,6 +268,8 @@ export const installLocalModel = async (
       manifest
     };
   }
+  if (manifest.bundle)
+    return installMlxBundle(manifest, { fetch: fetcher, onProgress, signal });
   if (!manifest.url) {
     return {
       ok: false,
