@@ -13,7 +13,7 @@ export function createAccelerationValidation(
   const device = query.get("device") ?? "cpu";
   const snapshot = accelerationSnapshot();
   snapshot.hardware.name = "NVIDIA GeForce RTX 3070";
-  if (device === "metal") {
+  if (device === "metal" || device === "mlx") {
     snapshot.hardware = {
       state: "available",
       backend: "metal",
@@ -22,8 +22,38 @@ export function createAccelerationValidation(
       reason: "Metal is available on this Mac.",
       verification: "host"
     };
+    snapshot.model.runtimeKind = "llama-server";
     snapshot.recommendedPreference = "auto";
     snapshot.cuda.state = "not-applicable";
+    if (device === "mlx") {
+      if (["existing", "unverified"].includes(query.get("scenario") ?? "")) {
+        snapshot.model.present = true;
+        snapshot.mlxTransition =
+          query.get("scenario") === "existing"
+            ? {
+                allowed: true,
+                planId: "c".repeat(64),
+                downloadBytes: 754_771_935,
+                requiredFreeBytes: 1_245_000_000
+              }
+            : {
+                allowed: false,
+                reason:
+                  "Koed couldn’t verify all stored memories for this switch. Keep using GGUF."
+              };
+      } else {
+        snapshot.freshMacSetup = {
+          mlxDownloadBytes: 110_195_332 + 644_576_603,
+          cpuDownloadBytes: 34_170_392 + 639_150_592
+        };
+      }
+      if (query.get("scenario") === "managed") {
+        snapshot.source = "environment";
+        snapshot.effectivePolicy = "cpu";
+        snapshot.preference = "cpu";
+        snapshot.readOnlyReason = "Your Operator manages local processing.";
+      }
+    }
   } else if (["cpu", "unknown", "driver"].includes(device)) {
     snapshot.hardware = {
       state:
@@ -67,7 +97,21 @@ export function createAccelerationValidation(
   const pending: Array<() => void> = [];
   const clone = () => structuredClone(state);
   const api: DesktopAccelerationApi = {
-    inspect: async () => {
+    inspect: async (refresh) => {
+      if (
+        refresh &&
+        snapshot.mlxTransition?.allowed &&
+        query.get("check") === "space"
+      ) {
+        const next = clone();
+        next.snapshot!.mlxTransition = {
+          allowed: false,
+          downloadBytes: snapshot.mlxTransition.downloadBytes,
+          reason:
+            "There isn’t enough space for MLX. Free up 480 MB on this Mac and try again."
+        };
+        return next;
+      }
       if (checking) await new Promise<void>((resolve) => pending.push(resolve));
       return clone();
     },
@@ -140,6 +184,15 @@ export function createAccelerationValidation(
       if (choice?.installCuda) {
         snapshot.cuda.state = "installed";
         snapshot.cuda.validation = "inference";
+      }
+      if (snapshot.freshMacSetup || choice?.confirmMlxSwitch) {
+        delete snapshot.mlxTransition;
+        if (snapshot.preference === "auto") {
+          snapshot.model.runtimeKind = "swift-mlx";
+          snapshot.model.label = "Qwen3 Embedding · 0.6B · MLX 8-bit";
+          snapshot.model.key = "qwen3-0.6b-mlx-8bit";
+        }
+        delete snapshot.freshMacSetup;
       }
       snapshot.model.present = true;
       snapshot.embedding = {
