@@ -1,5 +1,11 @@
 # @koed/koed
 
+## 1.10.1
+
+### Patch Changes
+
+- 742f471: Fix macOS updates hanging when Floating Kin is enabled. After the new version opens, Koed Desktop shows startup progress while it restores local services instead of asking you to start them again.
+
 ## 1.10.0
 
 ### Minor Changes
