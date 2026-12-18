@@ -533,6 +533,10 @@ export const createEmbeddingWorkflow = (
           throw new Error("embedding service returned no chunks for source");
         }
         const stored = await config.repository().replaceSourceEmbeddings({
+          ...(process.env.KOED_LOCAL_GGUF_EPOCH &&
+          config.env.embeddingVersion === "qwen3-0.6b"
+            ? { localProcessingContract: process.env.KOED_LOCAL_GGUF_EPOCH }
+            : {}),
           source,
           model: config.env.embeddingVersion,
           modelArtifactHash: config.env.embeddingModelArtifactHash,

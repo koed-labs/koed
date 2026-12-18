@@ -2925,6 +2925,7 @@ export interface MemorySourceRepository
     sourceText?: string;
   }): Promise<{ id: string; inserted: boolean }>;
   replaceSourceEmbeddings(input: {
+    localProcessingContract?: string;
     source: EmbeddableSourceRecord;
     hostedPersonalAuthority?: {
       ownerUserId: string;

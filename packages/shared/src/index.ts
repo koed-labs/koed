@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { mlxModelConfig } from "./embedding-runtime.js";
 export * from "./embedding-runtime.js";
 export * from "./personal-project-default-contract.js";
@@ -1803,6 +1804,47 @@ export const SUPPORTED_EMBEDDING_MODELS: Record<
     normalization: "l2"
   }
 };
+
+// ADR 0031. Bump this epoch before changing serialization, chunking or EOS
+// semantics. Neither model keys nor vector dimensions attest to these inputs.
+export const localGgufEpoch = createHash("sha256")
+  .update(
+    JSON.stringify({
+      epoch: 1,
+      serialization: "source-segments-v1",
+      model: SUPPORTED_EMBEDDING_MODELS["qwen3-0.6b"],
+      query: EMBEDDING_RETRIEVAL_QUERY_TRANSFORM,
+      instruction: DEFAULT_EMBEDDING_QUERY_INSTRUCTION,
+      document: EMBEDDING_RETRIEVAL_DOCUMENT_TRANSFORM,
+      chunking: "qwen3-token-chunks-4096-v1",
+      eos: "qwen3-last-token-v1",
+      output: "float32",
+      implementation: "llama.cpp-b10514"
+    })
+  )
+  .digest("hex");
+export const localMlxRule = createHash("sha256")
+  .update(
+    JSON.stringify({
+      version: 1,
+      from: localGgufEpoch,
+      to: mlxModelConfig,
+      inference: "swift-mlx-0.33.0-v1"
+    })
+  )
+  .digest("hex");
+
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const localRetrievalSchema = z
+  .object({
+    version: z.literal(1),
+    rule: z.literal(localMlxRule),
+    sourceSelection: digest,
+    database: digest,
+    indexDigest: digest
+  })
+  .strict();
+export type LocalRetrieval = z.infer<typeof localRetrievalSchema>;
 
 export const resolveSupportedEmbeddingModelConfig = (
   key: string | undefined = DEFAULT_EMBEDDING_MODEL_KEY

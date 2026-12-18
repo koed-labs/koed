@@ -10915,7 +10915,7 @@ export const createMemorySourceRepository = (
                 pooling,
                 normalization,
                 embedding_source_content_hash,
-                embedding_input_hash
+                embedding_input_hash, local_processing_contract
               )
               values (
                 case when $1 = 'memory_node' then $2::uuid else null end,
@@ -10923,7 +10923,7 @@ export const createMemorySourceRepository = (
                 case when $1 = 'message' then $2::uuid else null end,
                 case when $1 = 'curated_memory' then $2::uuid else null end,
                 $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                $13, $14, $15, $16, $17, $18, $19
+                $13, $14, $15, $16, $17, $18, $19, $20
               )
               returning id
             `,
@@ -10950,7 +10950,10 @@ export const createMemorySourceRepository = (
                 .digest("base64url"),
               createHash("sha256")
                 .update(chunk.sourceText, "utf8")
-                .digest("base64url")
+                .digest("base64url"),
+              input.hostedPersonalAuthority
+                ? null
+                : (input.localProcessingContract ?? null)
             ]
           );
           const id = embedding.rows[0]?.id;

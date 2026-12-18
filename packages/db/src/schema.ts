@@ -2571,6 +2571,7 @@ export const memoryEmbeddings = pgTable(
     visibility: visibilityScope("visibility").notNull(),
     embeddingModel: text("embedding_model").notNull(),
     modelArtifactHash: text("model_artifact_hash"),
+    localProcessingContract: text("local_processing_contract"),
     embeddingDimensions: integer("embedding_dimensions").notNull(),
     embeddingVersion: text("embedding_version").notNull(),
     tokenizer: text("tokenizer"),
