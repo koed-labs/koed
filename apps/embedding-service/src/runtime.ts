@@ -170,13 +170,41 @@ export class EmbeddingRuntime {
       ];
     } else {
       const chunkTexts: Array<{ text: string; tokenCount: number }> = [];
-      for (let start = 0; start < pieces.length; start += maxTokens) {
-        const chunkPieces = pieces.slice(start, start + maxTokens);
-        const tokenIds = chunkPieces.map((piece) => piece.tokenId);
-        const chunk = (await server.detokenize(tokenIds)).trim();
-        if (chunk) {
-          chunkTexts.push({ text: chunk, tokenCount: chunkPieces.length });
+      // A token can end partway through a UTF-8 character. Both servers
+      // decode partial characters as U+FFFD, which can also be literal input.
+      // Accept only exact source prefixes, backing off at most three bytes.
+      let offset = 0;
+      for (let start = 0; start < pieces.length;) {
+        const tokenIds = pieces
+          .slice(start, start + maxTokens)
+          .map((piece) => piece.tokenId);
+        let decoded = await server.detokenize(tokenIds);
+        for (
+          let retry = 0;
+          !decoded || !stripped.startsWith(decoded, offset);
+          retry++
+        ) {
+          if (
+            retry === 3 ||
+            tokenIds.length === 1 ||
+            !decoded.endsWith("\uFFFD")
+          ) {
+            throw new Error(
+              "Embedding tokens do not reconstruct the source text"
+            );
+          }
+          tokenIds.pop();
+          decoded = await server.detokenize(tokenIds);
         }
+        offset += decoded.length;
+        start += tokenIds.length;
+        const chunk = decoded.trim();
+        if (chunk) {
+          chunkTexts.push({ text: chunk, tokenCount: tokenIds.length });
+        }
+      }
+      if (offset !== stripped.length) {
+        throw new Error("Embedding tokens do not reconstruct the source text");
       }
       chunks = chunkTexts.map((chunk, index) => ({
         inputIndex,

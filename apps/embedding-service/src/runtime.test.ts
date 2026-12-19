@@ -173,7 +173,7 @@ describe("EmbeddingRuntime", () => {
           { tokenId: 101, text: "caf" },
           { tokenId: 102, text: "�" },
           { tokenId: 103, text: " " },
-          { tokenId: 104, text: " au" },
+          { tokenId: 104, text: " " },
           { tokenId: 105, text: " lait" }
         ];
       }
@@ -181,8 +181,8 @@ describe("EmbeddingRuntime", () => {
       override async detokenize(tokenIds: number[]): Promise<string> {
         const mapping = new Map([
           ["101,102", "café"],
-          ["103,104", " "],
-          ["105", "lait"]
+          ["103,104", "  "],
+          ["105", " lait"]
         ]);
         return mapping.get(tokenIds.join(",")) ?? "";
       }
@@ -193,11 +193,53 @@ describe("EmbeddingRuntime", () => {
     );
     runtime.embeddingServer = new UnicodeSplitServer();
 
-    const chunks = await runtime.splitTextByEmbeddingTokens("café au lait", 0);
+    const chunks = await runtime.splitTextByEmbeddingTokens("café   lait", 0);
 
     expect(chunks.map((chunk) => chunk.text)).toEqual(["café", "lait"]);
     expect(chunks.map((chunk) => chunk.tokenCount)).toEqual([2, 1]);
     expect(chunks.map((chunk) => chunk.chunkCount)).toEqual([2, 2]);
+  });
+
+  it.each([1, 2, 3])(
+    "backs off %i partial UTF-8 bytes without losing tokens",
+    async (partial) => {
+      const server = new FakeLlamaServer();
+      const source = "x".repeat(4 - partial) + "🪻y";
+      const bytes = Buffer.from(source);
+      server.tokenize = async () =>
+        Array.from(bytes, (tokenId) => ({
+          tokenId,
+          text: Buffer.from([tokenId]).toString()
+        }));
+      server.detokenize = async (ids) => Buffer.from(ids).toString();
+      const runtime = new EmbeddingRuntime(
+        testConfig({ embeddingMaxTokens: 4 }),
+        testLogger()
+      );
+      runtime.embeddingServer = server;
+      const chunks = await runtime.splitTextByEmbeddingTokens(source, 0);
+      expect(chunks.map((c) => c.text)).toEqual([
+        "x".repeat(4 - partial),
+        "🪻",
+        "y"
+      ]);
+      expect(chunks.map((c) => c.tokenCount)).toEqual([4 - partial, 4, 1]);
+    }
+  );
+
+  it("preserves a literal replacement character and rejects lossy decoding", async () => {
+    const server = new FakeLlamaServer();
+    const runtime = new EmbeddingRuntime(
+      testConfig({ embeddingMaxTokens: 1 }),
+      testLogger()
+    );
+    runtime.embeddingServer = server;
+    const chunks = await runtime.splitTextByEmbeddingTokens("� y", 0);
+    expect(chunks.map((c) => c.text)).toEqual(["�", "y"]);
+    server.detokenize = async () => "�";
+    await expect(runtime.splitTextByEmbeddingTokens("x y", 0)).rejects.toThrow(
+      "reconstruct"
+    );
   });
 
   it("respects batch token headroom for splitting and groups", async () => {
