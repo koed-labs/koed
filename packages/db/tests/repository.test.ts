@@ -4987,6 +4987,7 @@ describeDb("memory repository visibility", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await pool.query(
       `
         truncate table
@@ -19690,8 +19691,8 @@ describeDb("memory repository visibility", () => {
   it.each(["qwen3-0.6b", "qwen3-0.6b-mlx-8bit"])(
     "isolates Personal ranking from higher-scoring same-width vectors for %s",
     async (key) => {
-      process.env.EMBEDDING_MODEL = key;
-      process.env.EMBEDDING_SERVICE_URL = "http://embedding.test";
+      vi.stubEnv("EMBEDDING_MODEL", key);
+      vi.stubEnv("EMBEDDING_SERVICE_URL", "http://embedding.test");
       const owner = await repo.createUser({
         email: `ranking-${randomUUID()}@example.com`
       });
