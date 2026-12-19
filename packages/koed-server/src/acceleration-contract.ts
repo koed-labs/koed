@@ -1,3 +1,9 @@
+import type {
+  SwitchTarget,
+  SwitchConsent,
+  SwitchPreview
+} from "./embedding-switch.js";
+
 // Renderer-safe observations. Package presence, host capability and live execution
 // are intentionally independent: none of them implies the other two.
 export type AccelerationPreference = "auto" | "cpu";
@@ -64,6 +70,7 @@ export interface AccelerationSnapshot {
     mlxDownloadBytes: number;
     cpuDownloadBytes: number;
   };
+  switchTargets?: SwitchTarget[];
   mlxTransition?: MlxTransition;
   cpuTransition?: {
     allowed: boolean;
@@ -96,6 +103,7 @@ export interface AccelerationChoice {
   installCuda: boolean;
   confirmCpuSwitch?: boolean;
   confirmMlxSwitch?: string;
+  confirmEmbeddingSwitch?: SwitchConsent;
   expectedRevision: string;
 }
 
@@ -126,6 +134,11 @@ export interface DesktopAccelerationState {
 
 export interface DesktopAccelerationApi {
   inspect: (refresh?: boolean) => Promise<DesktopAccelerationState>;
+  previewSwitch?: (
+    target: SwitchTarget,
+    expectedRevision: string,
+    runtimeEpoch: string
+  ) => Promise<SwitchPreview>;
   apply: (choice: AccelerationChoice) => Promise<DesktopAccelerationState>;
   cancel: (operationId: string) => Promise<DesktopAccelerationState>;
 }

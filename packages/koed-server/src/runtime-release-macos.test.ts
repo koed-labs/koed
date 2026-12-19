@@ -1,3 +1,10 @@
+import * as shared from "@koed-labs/shared";
+import * as admission from "./native-payload-admission.js";
+import {
+  previewEmbeddingSwitch,
+  type SwitchTarget
+} from "./embedding-switch.js";
+import { resolveKoedRuntimeOwner } from "./app-runtime.js";
 import { createAccelerationManagement } from "./acceleration-management.js";
 import * as migration from "./mlx-migration.js";
 import { localMlxRule, mlxModelKey } from "@koed-labs/shared";
@@ -284,6 +291,386 @@ describe("synthetic macOS release lifecycle", () => {
     const catalog = bundle([host]);
     return { catalog, paths, host, gguf, swift, bundle, source, target };
   }
+  it("requires separate approvals and fresh consent on both legs of a populated Mac switch", async () => {
+    const { paths, host, source, target, gguf, swift } = pairedMac();
+    const choices: SwitchTarget[] = ["mlx-metal", "gguf-metal", "gguf-cpu"];
+    const grants = (["gguf-cpu", "gguf-metal"] as const).flatMap((key) => {
+      const id = shared.embeddingContractId(key);
+      return (["recall", "work"] as const).flatMap((use) => [
+        { consumer: id, document: shared.localMlxEpoch, use },
+        { consumer: shared.localMlxEpoch, document: id, use }
+      ]);
+    });
+    let reviewed = shared.compileEmbeddingPolicy(grants);
+    const buildCatalog = (targets: SwitchTarget[] = choices) =>
+      catalogModule.selectNativeRuntimeCatalog(
+        {
+          schemaVersion: 2,
+          linux: null,
+          macos: {
+            schemaVersion: 1,
+            minimumCoreVersion: "1.0.0",
+            core: gguf,
+            cuda: null,
+            mlx: {
+              core: swift,
+              qualifiedHosts: [],
+              switches: targets.map((destination) => ({
+                ...host,
+                target: destination,
+                rule: reviewed.revision,
+                sourceRecipeId:
+                  destination === "mlx-metal" ? gguf.recipeId : swift.recipeId,
+                targetRecipeId:
+                  destination === "mlx-metal" ? swift.recipeId : gguf.recipeId
+              }))
+            }
+          }
+        },
+        "darwin",
+        "arm64"
+      );
+    const catalog = buildCatalog();
+    vi.mocked(os.release).mockReturnValue(host.darwin);
+    vi.spyOn(os, "cpus").mockReturnValue([{ model: host.cpu } as os.CpuInfo]);
+    const catalogSpy = vi
+      .spyOn(catalogModule, "getNativeRuntimeCatalog")
+      .mockReturnValue(catalog);
+    vi.spyOn(download, "fetchBounded").mockImplementation(async (url, dest) => {
+      copyFileSync(url === swift.url ? target.archive : source.archive, dest);
+    });
+    vi.spyOn(command, "nativeCommand").mockImplementation(async (_path, args) =>
+      args.includes("--validate")
+        ? "Swift MLX Metal inference verified"
+        : "Metal0: synthetic"
+    );
+    const environment = {
+      KOED_HOME: paths.koedHome,
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const preview = (choice: SwitchTarget) =>
+      previewEmbeddingSwitch(
+        paths,
+        environment,
+        resolveKoedRuntimeOwner(),
+        choice
+      );
+    await installReleaseRuntime(paths, { environment });
+    const selected = () => readNativeSelection(paths, catalog)!;
+    expect(selected().pin.recipeId).toBe(gguf.recipeId);
+    expect((await preview("mlx-metal")).allowed).toBe(false);
+    vi.spyOn(shared, "releaseEmbeddingPolicy", "get").mockImplementation(
+      () => reviewed
+    );
+    const approved = shared.localPairApproved;
+    vi.spyOn(shared, "localPairApproved").mockImplementation((engine, use) =>
+      approved(engine, use, reviewed)
+    );
+    const database = shared.localReceiptDatabase;
+    vi.spyOn(shared, "localReceiptDatabase").mockImplementation(
+      (receipt, use) => database(receipt, use, reviewed)
+    );
+    const manifest = bundle.mlxManifest(paths.modelsDir);
+    mkdirSync(manifest.modelPath, { recursive: true });
+    const model = resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf");
+    writeFileSync(model, "fixture");
+    const digest = admission.nativeFileDigest;
+    vi.spyOn(admission, "nativeFileDigest").mockImplementation(
+      (path, ...args) =>
+        path === model
+          ? shared.resolveSupportedEmbeddingModelConfig("qwen3-0.6b")
+              .defaultArtifactSha256
+          : digest(path, ...args)
+    );
+    vi.spyOn(bundle, "mlxBundleStatus").mockResolvedValue({
+      manifest,
+      modelPath: manifest.modelPath,
+      state: "installed",
+      message: "Verified"
+    });
+    vi.spyOn(transition, "ensureCpuModel").mockResolvedValue(model);
+    const cpu = vi.spyOn(validation, "validateMacCpu").mockResolvedValue();
+    const metal = vi.spyOn(validation, "validateMacGguf").mockResolvedValue();
+    const coverage = {
+      verified: 2,
+      historical: 0,
+      invalid: 0,
+      unsupported: 0,
+      incomplete: 0,
+      team: 0,
+      claims: 0
+    };
+    let generation = 1;
+    const inspect = vi
+      .spyOn(migration, "inspectMixedIndex")
+      .mockImplementation(async () => ({
+        database: "b".repeat(64),
+        indexDigest: nativeDigest(String(generation)),
+        coverage
+      }));
+    for (const reason of [
+      "historical",
+      "unsupported",
+      "invalid",
+      "incomplete",
+      "team",
+      "claims"
+    ] as const) {
+      inspect.mockResolvedValueOnce({
+        database: "b".repeat(64),
+        indexDigest: "c".repeat(64),
+        coverage: { ...coverage, [reason]: 1 }
+      });
+      expect(await preview("mlx-metal")).toMatchObject({
+        allowed: false,
+        coverage: { [reason]: 1 }
+      });
+    }
+    const management = createAccelerationManagement({
+      paths,
+      environment: () => environment
+    });
+    for (const choice of [
+      "mlx-metal",
+      "gguf-metal",
+      "mlx-metal",
+      "gguf-cpu",
+      "mlx-metal"
+    ] as const) {
+      const previous = selected().id;
+      const audits = inspect.mock.calls.length;
+      const snapshot = await management.inspect(true);
+      expect(snapshot.switchTargets).toEqual(
+        choice === "mlx-metal" ? ["mlx-metal"] : ["gguf-metal", "gguf-cpu"]
+      );
+      expect(snapshot.mlxTransition).toBeUndefined();
+      expect(inspect.mock.calls.length).toBe(audits);
+      const plan = await preview(choice);
+      if (!plan.allowed) throw new Error(plan.reason);
+      expect(plan.currentPolicy).toBe(snapshot.preference);
+      expect(plan.availableFreeBytes).toBeGreaterThanOrEqual(
+        plan.requiredFreeBytes
+      );
+      // Free space can fluctuate between reads without changing the quote.
+      const desktop = await management.previewSwitch(choice);
+      if (!desktop.allowed) throw new Error(desktop.reason);
+      expect(desktop.availableFreeBytes).toBeGreaterThanOrEqual(
+        plan.requiredFreeBytes
+      );
+      expect(desktop).toEqual({
+        ...plan,
+        availableFreeBytes: desktop.availableFreeBytes
+      });
+      expect(plan.modelCached).toBe(true);
+      const apply = () =>
+        installReleaseRuntime(paths, {
+          environment,
+          confirmEmbeddingSwitch: { target: choice, planId: plan.planId }
+        });
+      generation++;
+      await expect(apply()).rejects.toThrow("plan changed");
+      expect(selected().id).toBe(previous);
+      generation--;
+      if (choice === "gguf-metal") {
+        metal.mockRejectedValueOnce(new Error("no Metal"));
+        await expect(apply()).rejects.toThrow("GGUF on Metal");
+        expect(selected().id).toBe(previous);
+      }
+      const result = await management.install(
+        {
+          mode: "switch-embedding",
+          expectedRevision: snapshot.revision,
+          confirmEmbeddingSwitch: { target: choice, planId: plan.planId }
+        },
+        new AbortController().signal,
+        () => {}
+      );
+      expect(result.validation).toBe("inference");
+      expect(result.snapshot.model.runtimeKind).toBe(
+        choice === "mlx-metal" ? "swift-mlx" : "llama-server"
+      );
+      expect(result.snapshot.preference).toBe(
+        choice === "gguf-cpu" ? "cpu" : "auto"
+      );
+      expect(selected().localRetrieval).toMatchObject({
+        version: 2,
+        sourceSelection: previous,
+        rule: shared.localEmbeddingRule(
+          choice === "mlx-metal" ? "swift-mlx" : "llama-server",
+          "local"
+        ),
+        target: choice === "mlx-metal" ? "swift-mlx" : "llama-server"
+      });
+      expect(
+        preferences.resolveKoedServerConfig(paths, environment, {
+          strict: true
+        }).hardwareAcceleration
+      ).toBe(choice === "gguf-cpu" ? "cpu" : "auto");
+      generation++;
+    }
+    expect(metal).toHaveBeenCalledTimes(2);
+    expect(cpu).toHaveBeenCalledTimes(1);
+    // Cached round trips can lose the process on either side of the pointer
+    // commit. Reopen the selection from disk, with no in-memory operation.
+    for (const target of ["gguf-cpu", "mlx-metal"] as const) {
+      const previous = selected().id;
+      const before = await management.inspect(true);
+      const reviewed = await management.previewSwitch(target);
+      if (!reviewed.allowed) throw new Error(reviewed.reason);
+      const consent = { target, planId: reviewed.planId };
+      const abort = new AbortController();
+      await expect(
+        installReleaseRuntime(paths, {
+          environment,
+          confirmEmbeddingSwitch: consent,
+          signal: abort.signal,
+          phase: (stage) => {
+            if (stage === "activating") abort.abort(new Error("cancelled"));
+          }
+        })
+      ).rejects.toThrow("cancelled");
+      expect(selected().id).toBe(previous);
+      await expect(
+        installReleaseRuntime(paths, {
+          environment,
+          confirmEmbeddingSwitch: consent,
+          phase: (stage) => {
+            if (stage === "activating") generation++;
+          }
+        })
+      ).rejects.toThrow("plan changed");
+      expect(selected().id).toBe(previous);
+      generation--;
+      const settle = preferences.settleCpuPreference;
+      const fault = vi
+        .spyOn(preferences, "settleCpuPreference")
+        .mockImplementation((home) => {
+          if (currentNativeId(home) !== previous) throw new Error("disk full");
+          settle(home);
+        });
+      await expect(
+        installReleaseRuntime(paths, {
+          environment,
+          confirmEmbeddingSwitch: consent
+        })
+      ).rejects.toThrow("disk full");
+      fault.mockRestore();
+      expect(selected().id).toBe(previous);
+      const pending = JSON.parse(
+        readFileSync(paths.serverConfigPath, "utf8")
+      ) as Record<string, string>;
+      const next =
+        pending[
+          target === "gguf-cpu" ? "pendingCpuSelection" : "pendingAutoSelection"
+        ]!;
+      const reopen = () =>
+        createAccelerationManagement({ paths, environment: () => environment });
+      expect((await reopen().inspect()).preference).toBe(before.preference);
+      activateNativeSelection(paths, next);
+      expect((await reopen().inspect()).preference).toBe(
+        target === "gguf-cpu" ? "cpu" : "auto"
+      );
+      expect(selected().localRetrieval).toMatchObject({
+        version: 2,
+        sourceSelection: previous
+      });
+      // A new review after recovery must work on the first attempt, including
+      // when the previous marker has not yet been folded into the config.
+      activateNativeSelection(paths, previous);
+      const restarted = reopen();
+      const snapshot = await restarted.inspect(true);
+      const retry = await restarted.previewSwitch(target);
+      if (!retry.allowed) throw new Error(retry.reason);
+      await restarted.install(
+        {
+          mode: "switch-embedding",
+          expectedRevision: snapshot.revision,
+          confirmEmbeddingSwitch: { target, planId: retry.planId }
+        },
+        new AbortController().signal,
+        () => {}
+      );
+      expect(selected().id).toBe(next);
+      expect(readFileSync(paths.serverConfigPath, "utf8")).not.toMatch(
+        /pending(Auto|Cpu)Selection/
+      );
+      generation++;
+    }
+    // A withdrawn destination invalidates pending consent, not startup.
+    const installed = selected();
+    const targetBackend = "gguf-metal";
+    const prior = await preview(targetBackend);
+    if (!prior.allowed) throw new Error(prior.reason);
+    const confirm = (planId: string) =>
+      installReleaseRuntime(paths, {
+        environment,
+        confirmEmbeddingSwitch: { target: targetBackend, planId }
+      });
+    catalogSpy.mockReturnValue(buildCatalog(["mlx-metal"]));
+    await expect(confirm(prior.planId)).rejects.toThrow("verified this switch");
+    expect(resolveSelectedCoreForStart(paths, environment)).toBe(
+      installed.root
+    );
+
+    reviewed = shared.compileEmbeddingPolicy([
+      ...grants,
+      {
+        consumer: shared.localMlxEpoch,
+        document: shared.embeddingContractId("gguf-cuda"),
+        use: "recall"
+      }
+    ]);
+    catalogSpy.mockReturnValue(buildCatalog());
+    expect(resolveSelectedCoreForStart(paths, environment)).toBe(
+      installed.root
+    );
+    await expect(confirm(prior.planId)).rejects.toThrow("plan changed");
+
+    // Withdrawing either required use blocks startup and repair. The other
+    // direction can still qualify independently for a new, audited switch.
+    for (const use of ["recall", "work"] as const) {
+      reviewed = shared.compileEmbeddingPolicy(
+        grants.filter(
+          (entry) =>
+            entry.consumer !== shared.localMlxEpoch || entry.use !== use
+        )
+      );
+      catalogSpy.mockReturnValue(buildCatalog([targetBackend]));
+      expect(() => resolveSelectedCoreForStart(paths, environment)).toThrow(
+        "--check-embedding-switch gguf-metal"
+      );
+      await expect(
+        installReleaseRuntime(paths, { environment })
+      ).rejects.toThrow("mixed Recall");
+      await expect(confirm(prior.planId)).rejects.toThrow("plan changed");
+      expect(currentNativeId(paths)).toBe(installed.id);
+    }
+    inspect.mockResolvedValueOnce({
+      database: "d".repeat(64),
+      indexDigest: "c".repeat(64),
+      coverage
+    });
+    const foreign = await preview(targetBackend);
+    if (foreign.allowed) throw new Error("Accepted another database");
+    expect(foreign.reason).toContain("different database");
+    inspect.mockResolvedValueOnce({
+      database: "b".repeat(64),
+      indexDigest: "c".repeat(64),
+      coverage: { ...coverage, unsupported: 1 }
+    });
+    expect(await preview(targetBackend)).toMatchObject({
+      allowed: false,
+      coverage: { unsupported: 1 }
+    });
+    const recovery = await preview(targetBackend);
+    if (!recovery.allowed) throw new Error(recovery.reason);
+    await confirm(recovery.planId);
+    expect(selected().pin.recipeId).toBe(gguf.recipeId);
+    expect(resolveSelectedCoreForStart(paths, environment)).toBe(
+      selected().root
+    );
+    expect((await preview("mlx-metal")).allowed).toBe(false);
+  }, 30000);
   it("keeps the GGUF selection through stale consent, failed Metal validation and cancellation, then commits both changes", async () => {
     const { catalog, paths, host, source, target, swift } = pairedMac();
     vi.mocked(os.release).mockReturnValue(host.darwin);
@@ -386,7 +773,7 @@ describe("synthetic macOS release lifecycle", () => {
         environment,
         confirmCpuSwitch: switched.selectionId
       })
-    ).rejects.toThrow("separate rebuild");
+    ).rejects.toThrow("reviewed GGUF switch");
   });
   it("exposes the same fresh Mac choices in Desktop inspection and release setup", async () => {
     const { catalog, paths, host, gguf, swift } = pairedMac();

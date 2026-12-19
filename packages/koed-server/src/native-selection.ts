@@ -8,7 +8,12 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs";
-import { localRetrievalSchema, type LocalRetrieval } from "@koed-labs/shared";
+import {
+  localRetrievalSchema,
+  localReceiptDatabase,
+  localReceiptRuntime,
+  type LocalRetrieval
+} from "@koed-labs/shared";
 import { dirname, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { KoedServerPaths } from "./paths.js";
@@ -194,7 +199,10 @@ function loadSelection(
     .optional()
     .parse(record.localRetrieval);
   if (
-    (localRetrieval && !("swiftMlx" in pin.components)) ||
+    (localRetrieval &&
+      ((localReceiptRuntime(localRetrieval) === "swift-mlx") !==
+        "swiftMlx" in pin.components ||
+        pin.target.platform !== "macos")) ||
     canonicalArtifactJson(document(pin, cuda, localRetrieval)) !==
       raw.toString("utf8") ||
     (cuda && conflictsWithPin(cuda, catalog.cuda)) ||
@@ -252,7 +260,12 @@ export class NativeSelectionTargetError extends Error {
   }
 }
 
-export function readNativeSelection(
+export class NativeSelectionPolicyError extends Error {}
+
+// A previously verified payload may still be needed to inspect PostgreSQL
+// after a release withdraws the current direction. Never run its embedder
+// or carry its old permissions across the switch.
+export function readNativeSelectionForSwitch(
   paths: KoedServerPaths,
   catalog: NativeRuntimeCatalog
 ) {
@@ -276,6 +289,41 @@ export function readNativeSelection(
       { cause }
     );
   }
+}
+
+function admitPolicy(selected: ReturnType<typeof loadSelection>) {
+  const receipt = selected.localRetrieval;
+  if (receipt) {
+    try {
+      if (
+        !localReceiptDatabase(receipt, "recall") ||
+        !localReceiptDatabase(receipt, "work")
+      )
+        throw new Error("Required local permission withdrawn.");
+    } catch (cause) {
+      const target =
+        localReceiptRuntime(receipt) === "swift-mlx"
+          ? "gguf-metal"
+          : "mlx-metal";
+      throw new NativeSelectionPolicyError(
+        "This release cannot verify mixed Recall and completed embedding work for the selected runtime. " +
+          "Your stored memories are unchanged. Keep Koed stopped and check for a qualified switch with " +
+          "koed runtime status --provider release --check-embedding-switch " +
+          target +
+          ".",
+        { cause }
+      );
+    }
+  }
+  return selected;
+}
+
+export function readNativeSelection(
+  paths: KoedServerPaths,
+  catalog: NativeRuntimeCatalog
+) {
+  const selected = readNativeSelectionForSwitch(paths, catalog);
+  return selected && admitPolicy(selected);
 }
 
 // An installed core may lag the pinned core. It stays startable while it meets the
@@ -349,7 +397,7 @@ export function composeNativeSelection(
     renameSync(fresh, root);
     syncNativeDirectory(dirname(root));
   }
-  return loadSelection(paths, id, catalog);
+  return admitPolicy(loadSelection(paths, id, catalog));
 }
 
 export function activateNativeSelection(

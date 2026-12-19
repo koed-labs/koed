@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import type { SwitchConsent, SwitchTarget } from "./embedding-switch.js";
 import type { KoedServerCliDependencies } from "./cli-contract.js";
 import { resolveKoedServerPaths } from "./paths.js";
 
@@ -12,6 +13,9 @@ interface RuntimeOptions {
   confirmCpuSwitch?: string;
   confirmMlxSwitch?: string;
   checkMlxSwitch?: boolean;
+  checkGgufIndex?: boolean;
+  checkEmbeddingSwitch?: string;
+  confirmEmbeddingSwitch?: string;
   withoutCuda?: boolean;
 }
 
@@ -40,6 +44,33 @@ export const runRuntimeCommand = async (
   const stdout = dependencies.stdout ?? process.stdout;
   const stderr = dependencies.stderr ?? process.stderr;
   try {
+    let consent: SwitchConsent | undefined;
+    const check = options.checkEmbeddingSwitch;
+    const confirm = options.confirmEmbeddingSwitch;
+    if (check !== undefined || confirm !== undefined) {
+      if (
+        options.provider !== "release" ||
+        options.checkGgufIndex ||
+        options.checkMlxSwitch ||
+        options.confirmCpuSwitch !== undefined ||
+        options.confirmMlxSwitch !== undefined ||
+        options.withCuda ||
+        options.withoutCuda ||
+        (check !== undefined &&
+          (operation !== "status" ||
+            !/^(mlx-metal|gguf-metal|gguf-cpu)$/.test(check))) ||
+        (confirm !== undefined &&
+          (operation !== "install" ||
+            !/^(mlx-metal|gguf-metal|gguf-cpu):[a-f0-9]{64}$/.test(confirm)))
+      )
+        throw new Error(
+          "Review one release target with --check-embedding-switch, then use --confirm-embedding-switch <target>:<plan-id> alone."
+        );
+      if (confirm) {
+        const [target, planId] = confirm.split(":");
+        consent = { target: target as SwitchTarget, planId: planId! };
+      }
+    }
     if (
       options.confirmMlxSwitch !== undefined &&
       (operation !== "install" ||
@@ -51,6 +82,15 @@ export const runRuntimeCommand = async (
     )
       throw new Error(
         "Review the MLX switch with runtime status --provider release --check-mlx-switch --json and supply its plan ID alone."
+      );
+    if (
+      options.checkGgufIndex &&
+      (operation !== "status" ||
+        options.provider !== "release" ||
+        options.checkMlxSwitch)
+    )
+      throw new Error(
+        "Use runtime status --provider release --check-gguf-index alone."
       );
     if (
       options.checkMlxSwitch &&
@@ -127,6 +167,38 @@ export const runRuntimeCommand = async (
                 })
           )
         );
+      } else if (check) {
+        const { previewEmbeddingSwitch } =
+          await import("./embedding-switch.js");
+        const { resolveKoedRuntimeOwner } = await import("./app-runtime.js");
+        const plan = await previewEmbeddingSwitch(
+          paths,
+          environment,
+          resolveKoedRuntimeOwner(),
+          check as SwitchTarget
+        );
+        result = {
+          ...plan,
+          ok: plan.allowed,
+          message: plan.allowed
+            ? [
+                `Switch from ${plan.current} (${plan.currentPolicy}) to ${plan.destination} and keep ${plan.coverage.verified} verified sources.`,
+                `Model ${plan.modelCached ? "cached" : "required"}, runtime ${plan.runtimeCached ? "cached" : "required"}. Download ${plan.downloadBytes} bytes. Allow ${plan.requiredFreeBytes} free bytes (${plan.availableFreeBytes} available).`,
+                `Confirm with --confirm-embedding-switch ${plan.destination}:${plan.planId}`
+              ].join(" ")
+            : plan.reason
+        };
+      } else if (options.checkGgufIndex) {
+        const { auditInstalledGguf } = await import("./mlx-migration.js");
+        const { resolveKoedRuntimeOwner } = await import("./app-runtime.js");
+        result = {
+          ok: true,
+          ...(await auditInstalledGguf(
+            paths,
+            environment,
+            resolveKoedRuntimeOwner()
+          ))
+        };
       } else if (options.checkMlxSwitch) {
         const { previewMlxTransition } = await import("./mlx-migration.js");
         const { resolveKoedRuntimeOwner } = await import("./app-runtime.js");
@@ -158,6 +230,7 @@ export const runRuntimeCommand = async (
             signal,
             confirmCpuSwitch: options.confirmCpuSwitch,
             confirmMlxSwitch: options.confirmMlxSwitch,
+            confirmEmbeddingSwitch: consent,
             cuda: options.withCuda
               ? "with"
               : options.withoutCuda
@@ -226,6 +299,41 @@ export const registerRuntimeCommands = (
     .description("Manage local runtime dependencies");
   runtime.action(() => runtime.outputHelp());
   runtime
+    .command("compatibility")
+    .description(
+      "Inspect embedding contract eligibility only, without reading a database or authorising an operation"
+    )
+    .requiredOption(
+      "--query <producer>",
+      "Consumer contract digest or gguf-cpu, gguf-metal, gguf-cuda, mlx-metal"
+    )
+    .requiredOption(
+      "--document <producer>",
+      "Stored document contract digest or producer name"
+    )
+    .option("--json", "Emit JSON output")
+    .action(
+      async (options: { query: string; document: string; json?: boolean }) => {
+        const { describeEmbeddingPair } = await import("@koed-labs/shared");
+        const report = describeEmbeddingPair(options.query, options.document);
+        const stdout = dependencies.stdout ?? process.stdout;
+        stdout.write(
+          options.json
+            ? JSON.stringify({ scope: "contract_only", ...report }) + "\n"
+            : [
+                "Embedding contracts only. This check grants no access or import authority.",
+                `Space  ${report.space}`,
+                `Policy  ${report.revision}`,
+                `Recall  ${report.recall}`,
+                `Completed work  ${report.work}`,
+                `Artifact import  ${report.import}`,
+                ""
+              ].join("\n")
+        );
+        complete(report.recall === "unknown_contract" ? 1 : 0);
+      }
+    );
+  runtime
     .command("validate")
     .description(
       "Verify the installed release embedding runtime on macOS or a trusted staged CPU/CUDA runtime on Linux while stopped"
@@ -270,12 +378,25 @@ export const registerRuntimeCommands = (
         complete(await runRuntimeCommand(operation, options, dependencies));
       });
     if (operation === "status")
-      command.option(
-        "--check-mlx-switch",
-        "Verify the stopped GGUF index and show a one-way MLX migration plan"
-      );
+      command
+        .option(
+          "--check-embedding-switch <target>",
+          "Review a stopped installation for mlx-metal, gguf-metal or gguf-cpu"
+        )
+        .option(
+          "--check-gguf-index",
+          "Audit the stopped GGUF index without changing engines"
+        )
+        .option(
+          "--check-mlx-switch",
+          "Verify the stopped GGUF index and show a one-way MLX migration plan"
+        );
     if (operation === "install")
       command
+        .option(
+          "--confirm-embedding-switch <target:plan-id>",
+          "Apply a verified runtime switch after reviewing its plan"
+        )
         .option(
           "--confirm-mlx-switch <plan-id>",
           "Switch the reviewed GGUF installation to MLX without re-embedding"

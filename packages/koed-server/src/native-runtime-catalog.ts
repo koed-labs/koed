@@ -214,6 +214,22 @@ const macCatalog = z
     mlx: z
       .object({
         core: macCorePin,
+        // Approval for a populated home is independent of fresh defaults.
+        switches: z
+          .array(
+            z
+              .object({
+                cpu: z.string().regex(/^Apple M[0-9]+(?: (?:Pro|Max|Ultra))?$/),
+                darwin: z.string().regex(/^\d+\.\d+\.\d+$/),
+                sourceRecipeId: digest,
+                targetRecipeId: digest,
+                target: z.enum(["mlx-metal", "gguf-metal", "gguf-cpu"]),
+                rule: digest
+              })
+              .strict()
+          )
+          .max(384)
+          .optional(),
         // Approval applies only to this exact archive and host pair. An empty
         // matrix withdraws new installs without stranding existing selections.
         qualifiedHosts: z
@@ -247,6 +263,14 @@ const macCatalog = z
           0 &&
         core.components.postgres.version ===
           mlx.core.components.postgres.version &&
+        (mlx.switches ?? []).every(
+          (entry) =>
+            Number(entry.darwin.split(".")[0]) >= 25 &&
+            entry.sourceRecipeId ===
+              (entry.target === "mlx-metal" ? core : mlx.core).recipeId &&
+            entry.targetRecipeId ===
+              (entry.target === "mlx-metal" ? mlx.core : core).recipeId
+        ) &&
         mlx.qualifiedHosts.every(
           (host) => Number(host.darwin.split(".")[0]) >= 25
         )),

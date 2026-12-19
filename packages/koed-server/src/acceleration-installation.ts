@@ -14,7 +14,20 @@ import { collectLocalModelStatus } from "./local-models-runtime.js";
 
 export const accelerationInstallSchema = z
   .object({
-    mode: z.enum(["core", "cuda", "switch-cpu", "switch-mlx"]),
+    mode: z.enum([
+      "core",
+      "cuda",
+      "switch-cpu",
+      "switch-mlx",
+      "switch-embedding"
+    ]),
+    confirmEmbeddingSwitch: z
+      .object({
+        target: z.enum(["mlx-metal", "gguf-metal", "gguf-cpu"]),
+        planId: z.string().regex(/^[a-f0-9]{64}$/)
+      })
+      .strict()
+      .optional(),
     confirmMlxSwitch: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
@@ -128,11 +141,23 @@ export function createAccelerationInstaller(
       progress: (event: AccelerationInstallProgress) => void
     ): Promise<AccelerationInstallResult> {
       const choice = accelerationInstallSchema.parse(input);
+      if (
+        (choice.mode === "switch-embedding") !==
+        !!choice.confirmEmbeddingSwitch
+      )
+        throw new Error("A reviewed embedding switch plan is required.");
       if ((choice.mode === "switch-mlx") !== !!choice.confirmMlxSwitch)
         throw new Error("A reviewed MLX migration plan is required.");
       if (active)
         throw new Error("Another native installation is already running.");
       active = true;
+      const switchTarget =
+        choice.confirmEmbeddingSwitch?.target ??
+        (choice.mode === "switch-mlx"
+          ? "mlx-metal"
+          : choice.mode === "switch-cpu"
+            ? "gguf-cpu"
+            : undefined);
       const assertConfiguration = async () => {
         signal.throwIfAborted();
         const state = await inspector.inspect(true);
@@ -172,6 +197,7 @@ export function createAccelerationInstaller(
           environment: options.environment(),
           desktopRuntimeCapability: options.capability,
           confirmCpuSwitch,
+          confirmEmbeddingSwitch: choice.confirmEmbeddingSwitch,
           confirmMlxSwitch: choice.confirmMlxSwitch,
           cuda: choice.mode === "cuda" ? "with" : "preserve",
           requireModel: choice.mode === "cuda",
@@ -192,12 +218,13 @@ export function createAccelerationInstaller(
               message: {
                 checking: "Checking runtime ownership and assets…",
                 verifying: "Verifying the runtime assets…",
-                inference:
-                  choice.mode === "switch-mlx"
-                    ? "Checking MLX on Metal…"
-                    : choice.mode === "switch-cpu"
-                      ? "Checking GGUF inference on CPU…"
-                      : "Checking GPU offload and CPU/GPU embedding agreement…",
+                inference: switchTarget
+                  ? {
+                      "gguf-metal": "Checking GGUF on Metal…",
+                      "mlx-metal": "Checking MLX on Metal…",
+                      "gguf-cpu": "Checking GGUF inference on CPU…"
+                    }[switchTarget]
+                  : "Checking GPU offload and CPU/GPU embedding agreement…",
                 activating: "Activating the verified runtime…"
               }[phase]
             })
@@ -210,7 +237,7 @@ export function createAccelerationInstaller(
             : result.validation?.scope === "device-only"
               ? "device-only"
               : "unknown";
-        if (choice.mode === "switch-mlx")
+        if (choice.mode === "switch-mlx" || choice.mode === "switch-embedding")
           return { snapshot, validation: "inference", changed: result.changed };
         snapshot.cuda.validation = validation;
         return { snapshot, validation, changed: result.changed };

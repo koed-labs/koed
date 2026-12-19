@@ -71,7 +71,7 @@ export function previewCpuTransition(
     return blocked(
       "The Operator controls this configuration. Keep the current runtime."
     );
-  // No reverse migration has been approved. A database can contain
+  // This legacy CPU path only admits empty homes. A database can contain
   // queued embeddings or device-sync work even when a vector count is zero.
   assertDirectoryChain(paths.koedHome, paths.postgresDataDir);
   if (
@@ -84,7 +84,7 @@ export function previewCpuTransition(
     );
   if (readNativeSelection(paths, catalog)?.localRetrieval)
     return blocked(
-      "This installation has switched to MLX. Returning to GGUF requires a separate rebuild."
+      "This setup requires a reviewed GGUF switch before using CPU."
     );
   if (disk.bavail * disk.bsize < requiredFreeBytes)
     return blocked("Free more disk space before switching to CPU.");

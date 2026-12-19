@@ -1233,6 +1233,8 @@ export const startKoedServer = async ({
     refreshedEnv.WORK_QUEUE_BACKEND = requiredRuntime.queue;
     // Never take local provenance or a mixed-index rule from launch settings.
     delete refreshedEnv.KOED_LOCAL_GGUF_EPOCH;
+    delete refreshedEnv.KOED_LOCAL_MLX_EPOCH;
+    delete refreshedEnv.KOED_LOCAL_EMBEDDING_SELECTION;
     delete refreshedEnv.KOED_LOCAL_MLX_SELECTION;
     const apiUrlEnvironment = { ...environment };
     if (
@@ -1435,7 +1437,8 @@ export const startKoedServer = async ({
           await import("./runtime-release.js");
         const { canonicalProcessing, standardMigrationDatabase } =
           await import("./mlx-migration.js");
-        const { localGgufEpoch } = await import("@koed-labs/shared");
+        const { localGgufEpoch, localMlxEpoch, mlxModelKey } =
+          await import("@koed-labs/shared");
         let verifySource = false;
         const admitSelection = () =>
           resolveSelectedCoreForStart(
@@ -1452,7 +1455,18 @@ export const startKoedServer = async ({
                     "The migrated index requires its verified local model, processing settings and database."
                   );
                 migrationDatabase = localRetrieval.database;
-                refreshedEnv.KOED_LOCAL_MLX_SELECTION = id;
+                if (localRetrieval.version === 1)
+                  refreshedEnv.KOED_LOCAL_MLX_SELECTION = id;
+                else refreshedEnv.KOED_LOCAL_EMBEDDING_SELECTION = id;
+              }
+              if (
+                pin.target.platform === "macos" &&
+                "swiftMlx" in pin.components &&
+                canonicalProcessing(refreshedEnv) &&
+                refreshedEnv.EMBEDDING_MODEL === mlxModelKey &&
+                refreshedEnv.MODEL_KEY === mlxModelKey
+              ) {
+                refreshedEnv.KOED_LOCAL_MLX_EPOCH = localMlxEpoch;
               } else if (
                 pin.target.platform === "macos" &&
                 "llamaCpp" in pin.components &&

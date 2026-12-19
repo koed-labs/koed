@@ -1770,7 +1770,144 @@ The recommendation requires a matching release catalog entry for the chip and
 macOS build. Detecting Metal alone does not qualify a Mac. Existing GGUF
 installations keep GGUF through automatic setup, upgrades and repairs.
 
-#### Switch an existing local GGUF index to MLX
+#### Compare embedding contracts
+
+Run a read-only check of the [compiled compatibility policy](adr/0071-embedding-space-compatibility.md).
+Use a producer name (`gguf-cpu`, `gguf-metal`, `gguf-cuda`, `mlx-metal`)
+or an exact producer contract digest on each side.
+
+```sh
+koed runtime compatibility --query mlx-metal --document gguf-metal --json
+```
+
+The three results cover Recall, completed work and artifact import.
+`exact_contract` and `qualified_pair` describe only the contract check.
+The command never opens a database, checks access, attests a stored row
+or authorises a switch. Unknown contracts return a nonzero exit code.
+The public policy currently has no approved cross-producer pairs.
+A separately verified local switch receipt applies only to its own database.
+
+When a verified local selection permits mixed Recall, Koed checks coverage
+within the authorised search scope. A memory with no usable vector makes
+the semantic search incomplete. Other eligible results remain available.
+Replicas of the same source and revision share a result slot. A local
+selection grants no permission to import or forward an artifact.
+
+Personal Device Sync checks that the signed artifact refers to the accepted
+source package and the current local source. On repeated delivery it verifies
+that the mapped vector still exists, matches the payload and remains active.
+A deleted source or changed vector cannot become available through replay.
+A peer with a different, unapproved embedding contract can still sync the
+eligible source.
+
+The Worker checks for a complete result before requesting inference.
+For a source mapped by Personal Device Sync, it verifies the active
+claim, exact work identity, device membership and generation before
+inference and again when saving the result. A changed claim or replication
+policy causes the write to roll back. Leave pending work with its current
+authority while connectivity recovers.
+
+#### Inspect historical GGUF coverage
+
+On a stopped bundled-local installation with a verified release GGUF core,
+run the following command before considering a switch.
+
+```sh
+koed runtime status --provider release --check-gguf-index --json
+```
+
+Koed uses the bundled PostgreSQL executable in single-user mode with a
+read-only transaction. It opens no listener. PostgreSQL can write normal
+recovery and shutdown records. The report contains aggregate counts only.
+`eligible` counts sources passing the GGUF source checks. `blocked` counts
+sources with unverifiable history, unsupported contracts, invalid data or
+incomplete chunks. The offline check cannot verify encrypted source text.
+Team entries and live claims are reported separately.
+A successful exit means the inspection ran. It grants no switch approval.
+
+Older GGUF rows can retain the correct model digest and still lack evidence
+of the implementation that produced them. An external embedding service
+could have returned the same metadata. The check verifies that the ordered
+chunks cover the current source and that each input and vector matches its
+evidence. A historical observation can qualify a specific source for Recall
+while still leaving it ineligible for work reuse or transfer to another device.
+
+No historical signing authority is enabled in this release. Koed ignores
+local history files until a release trusts an original writer. Keep GGUF
+when the report shows unresolved history. Running the check leaves the
+original embeddings untouched and starts no embedding jobs.
+
+#### Review a switch between GGUF and MLX
+
+The public catalog currently enables **no cross-runtime switches**.
+Each direction requires separate approval for the Mac, both runtime
+packages and the current Recall and work rules. A release can support a
+fresh MLX installation independently.
+
+On a release qualified for your Mac, Desktop onboarding starts with your
+current engine selected. Choose another engine and select **Review**.
+In **Settings → Hardware Acceleration**, use the review button for the
+destination under **Embedding engine**. The separate processing preference
+controls acceleration. Choosing automatic processing alone keeps GGUF.
+
+Review briefly stops running local services to check the database, then
+restarts them before you decide. A stopped installation stays stopped.
+A newer explicit stop takes precedence. Opening Settings or inspecting the
+available destinations does not stop services. Check the verified source
+count, download and disk space. **Cancel** keeps your setup. If the check
+fails, choose **Go back**. After confirmation, Desktop stops running
+services again for installation, then checks the active backend on restart.
+A new write can invalidate a review. Review the destination again to retry.
+
+For the CLI, stop the bundled installation and choose a target.
+Use `mlx-metal` for Swift MLX, `gguf-metal` for GGUF with automatic
+acceleration after a Metal check, or `gguf-cpu` for GGUF on CPU.
+
+```sh
+target=gguf-metal
+koed runtime status --provider release --check-embedding-switch "$target" --json
+```
+
+Review the current engine and acceleration preference, verified source
+counts, cached assets, download size and required and available disk space.
+On a stopped installation, `currentPolicy: auto` describes the preference.
+Check the actual backend after startup.
+
+Historical sources with unverifiable settings, incomplete or
+unsupported sets, active device claims and Team embeddings block activation.
+If `allowed` is true, set `planId` to the returned value and confirm the
+same target.
+
+```sh
+koed runtime install --provider release --dependency-mode bundled-local \
+  --confirm-embedding-switch "$target:$planId" --json
+```
+
+Koed checks the requested backend with a test inference and rechecks the
+stopped index before selecting the new runtime. Existing vectors keep
+their original identities. A changed index, work authority, configuration
+or release can invalidate the plan. Review a new plan after additional
+writes and for every return switch. A failed Metal probe never selects CPU
+or another engine automatically.
+
+#### Recover after a compatibility rule changes
+
+A release can remove a destination without disabling a working installation.
+A saved review expires when its policy changes. New installations that have
+switched use a receipt specific to the selected direction. Previously issued
+receipts tied to an entire policy remain limited to that policy.
+
+If startup reports that Koed cannot verify mixed Recall or completed work,
+leave services stopped. Use the [CLI review](#review-a-switch-between-gguf-and-mlx)
+for the other engine. For example, from MLX, review `gguf-metal` or
+`gguf-cpu`. The review verifies the installed files and checks the
+original database with the current rules. Only confirm an allowed plan.
+The installer checks coverage again and runs the destination model before
+activation. If no destination qualifies, keep the installation intact and
+obtain a release with a verified recovery path. Reinstalling the same
+runtime cannot restore a withdrawn permission.
+
+#### Earlier one-way GGUF to MLX switch
 
 The [one-way switch](adr/0031-verified-embedding-acceleration.md#opt-in-gguf-to-mlx-migration)
 requires separate release qualification for the exact Mac and model pair.
@@ -1807,7 +1944,7 @@ GGUF stays selected. Check runtime status and review a fresh plan before retryin
 After activation, MLX handles new memories and searches. Existing GGUF vectors
 remain searchable without re-embedding. Rankings can change. The exception
 applies only to this local database. Sync and import still require matching
-artifacts. There is no automatic fallback or in-place switch back to GGUF.
+artifacts. This earlier receipt alone grants no return switch.
 
 #### Validate or repair the selected runtime
 

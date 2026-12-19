@@ -155,7 +155,20 @@ const readConfig = (
     }
     const record = parsed as Record<string, unknown>;
     // The atomic native pointer change commits both the new runtime and
-    // its requested CPU preference, even if the installer dies immediately.
+    // its requested acceleration preference, even if the installer dies immediately.
+    if (record.pendingAutoSelection !== undefined) {
+      if (
+        record.pendingCpuSelection !== undefined ||
+        typeof record.pendingAutoSelection !== "string" ||
+        !/^[a-f0-9]{64}$/.test(record.pendingAutoSelection)
+      )
+        throw new Error("Invalid pending automatic selection.");
+      if (
+        readlinkSync(resolve(paths.koedHome, "runtime/native/current")) ===
+        "selections/" + record.pendingAutoSelection
+      )
+        record.hardwareAcceleration = "auto";
+    }
     if (record.pendingCpuSelection !== undefined) {
       if (
         typeof record.pendingCpuSelection !== "string" ||
@@ -469,13 +482,27 @@ export function stageCpuPreference(
   patchPreferences(paths, { pendingCpuSelection: selectionId });
 }
 
+export function stageAutoPreference(
+  paths: KoedServerPaths,
+  selectionId: string
+) {
+  if (!/^[a-f0-9]{64}$/.test(selectionId))
+    throw new Error("Invalid automatic selection.");
+  patchPreferences(paths, { pendingAutoSelection: selectionId });
+}
+
 export function settleCpuPreference(paths: KoedServerPaths) {
   if (!existsSync(paths.serverConfigPath)) return;
   const config = resolveKoedServerConfig(paths, {}, { strict: true });
   const raw = JSON.parse(
     readFileSync(paths.serverConfigPath, "utf8")
   ) as Record<string, unknown>;
-  if (raw.pendingCpuSelection === undefined) return;
+  if (
+    raw.pendingCpuSelection === undefined &&
+    raw.pendingAutoSelection === undefined
+  )
+    return;
+  delete raw.pendingAutoSelection;
   delete raw.pendingCpuSelection;
   writeServerConfigAtomically(paths, {
     ...raw,
@@ -485,7 +512,10 @@ export function settleCpuPreference(paths: KoedServerPaths) {
 
 function patchPreferences(
   paths: KoedServerPaths,
-  patch: Partial<KoedServerConfig> & { pendingCpuSelection?: string }
+  patch: Partial<KoedServerConfig> & {
+    pendingCpuSelection?: string;
+    pendingAutoSelection?: string;
+  }
 ) {
   resolveKoedServerConfig(paths, {}, { strict: true });
   const existing = existsSync(paths.serverConfigPath)

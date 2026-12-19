@@ -1,3 +1,4 @@
+import { embeddingSwitchPlan, type SwitchConsent } from "./embedding-switch.js";
 import {
   previewCpuTransition,
   ensureCpuModel,
@@ -10,7 +11,11 @@ import {
   mlxManifest,
   mlxModelBytes
 } from "./mlx-model-bundle.js";
-import { stageCpuPreference, settleCpuPreference } from "./config.js";
+import {
+  stageCpuPreference,
+  stageAutoPreference,
+  settleCpuPreference
+} from "./config.js";
 import { assertMlxPolicy } from "./embedding-selection.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -51,6 +56,8 @@ import {
   nativePathExists,
   nativeStore,
   readNativeSelection,
+  readNativeSelectionForSwitch,
+  NativeSelectionPolicyError,
   releaseInstallCommand,
   NativeSelectionTargetError
 } from "./native-selection.js";
@@ -393,6 +400,7 @@ export async function installReleaseRuntime(
     requireModel?: boolean;
     confirmCpuSwitch?: string;
     confirmMlxSwitch?: string;
+    confirmEmbeddingSwitch?: SwitchConsent;
     assertConfiguration?: () => Promise<void>;
     phase?: (
       phase: "checking" | "verifying" | "inference" | "activating"
@@ -422,22 +430,50 @@ export async function installReleaseRuntime(
   // Downloads fail after 30 s without data, probes and GPU validation keep their own
   // budgets, and the Operator's signal cancels everything else.
   const signal = options.signal ?? new AbortController().signal;
-  const plan = async (reviewed?: Awaited<ReturnType<typeof migrationPlan>>) => {
+  const consent = options.confirmEmbeddingSwitch;
+  const plan = async (
+    reviewed?: Pick<
+      Awaited<ReturnType<typeof migrationPlan>>,
+      "modelBytes" | "downloadBytes" | "requiredFreeBytes"
+    >
+  ) => {
     signal.throwIfAborted();
-    const policy = embeddingPolicy(paths, environment);
-    assertMacPolicy(catalog.core.target.platform, policy);
-    const selected = readNativeSelection(paths, catalog);
+    const currentPolicy = embeddingPolicy(paths, environment);
+    assertMacPolicy(catalog.core.target.platform, currentPolicy);
+    const selected = consent
+      ? readNativeSelectionForSwitch(paths, catalog)
+      : readNativeSelection(paths, catalog);
     const switching = options.confirmCpuSwitch !== undefined;
     if (
-      options.confirmMlxSwitch !== undefined &&
-      (switching || choice !== "preserve")
+      (consent &&
+        (options.confirmMlxSwitch !== undefined ||
+          switching ||
+          choice !== "preserve")) ||
+      (options.confirmMlxSwitch !== undefined &&
+        (switching || choice !== "preserve"))
     )
       throw new MigrationBlocked("Choose one runtime transition.");
-    const migration =
-      options.confirmMlxSwitch !== undefined
+    const migration = consent
+      ? await embeddingSwitchPlan(
+          paths,
+          environment,
+          catalog,
+          selected,
+          consent.target,
+          reviewed
+        )
+      : options.confirmMlxSwitch !== undefined
         ? await migrationPlan(paths, environment, catalog, selected, reviewed)
         : undefined;
-    if (migration && migration.planId !== options.confirmMlxSwitch)
+    const policy = consent
+      ? consent.target === "gguf-cpu"
+        ? "cpu"
+        : "auto"
+      : currentPolicy;
+    if (
+      migration &&
+      migration.planId !== (consent?.planId ?? options.confirmMlxSwitch)
+    )
       throw new MigrationBlocked(
         "This migration plan changed. Review your memories and model again."
       );
@@ -509,7 +545,8 @@ export async function installReleaseRuntime(
     await options.assertConfiguration?.();
     options.phase?.("checking");
     const { selected, cuda, policy, pin, migration } = await plan();
-    if (selected && pin.target.platform === "macos") settleCpuPreference(paths);
+    if (!consent && selected && pin.target.platform === "macos")
+      settleCpuPreference(paths);
     for (const name of ["core", "selections", ...(cuda ? ["cuda"] : [])]) {
       const dir = resolve(store, name);
       assertDirectoryChain(paths.koedHome, dir);
@@ -610,9 +647,10 @@ export async function installReleaseRuntime(
       );
       downloaded += asset.archiveBytes;
     }
-    const targetModel = before.migration
-      ? mlxManifest(paths.modelsDir)
-      : undefined;
+    const targetModel =
+      before.migration && "swiftMlx" in pin.components
+        ? mlxManifest(paths.modelsDir)
+        : undefined;
     if (targetModel && before.migration?.modelBytes) {
       const result = await installMlxBundle(targetModel, {
         signal,
@@ -630,9 +668,16 @@ export async function installReleaseRuntime(
           "The MLX checkpoint could not be installed."
         );
     }
-    const cpuModel = options.confirmCpuSwitch
-      ? await ensureCpuModel(paths, signal, options.progress)
-      : null;
+    const ggufModel =
+      options.confirmCpuSwitch || (consent && consent.target !== "mlx-metal")
+        ? await ensureCpuModel(paths, signal, (event) =>
+            options.progress?.({
+              ...event,
+              transferredBytes: downloaded + event.transferredBytes,
+              totalBytes: before.migration?.downloadBytes ?? event.totalBytes
+            })
+          )
+        : null;
     return await withStoppedRuntime(paths, owner, async () => {
       await options.assertConfiguration?.();
       const {
@@ -666,7 +711,12 @@ export async function installReleaseRuntime(
         before.migration?.localRetrieval ?? selected?.localRetrieval
       );
       options.phase?.("verifying");
-      await probeCore(next.root, signal, pin, !!cpuModel || policy === "cpu");
+      await probeCore(
+        next.root,
+        signal,
+        pin,
+        !!options.confirmCpuSwitch || policy === "cpu"
+      );
       if (targetModel) {
         options.phase?.("inference");
         if ((await mlxBundleStatus(targetModel, signal)).state !== "installed")
@@ -681,10 +731,22 @@ export async function installReleaseRuntime(
           );
         }
       }
-      if (cpuModel) {
+      if (ggufModel) {
         options.phase?.("inference");
         const verifiedModel = await ensureCpuModel(paths, signal);
-        await validateMacCpu(next.root, verifiedModel, signal);
+        try {
+          if (consent?.target === "gguf-metal")
+            await validateMacGguf(next.root, verifiedModel, signal, "metal");
+          else await validateMacCpu(next.root, verifiedModel, signal);
+        } catch (cause) {
+          signal.throwIfAborted();
+          if (!consent) throw cause;
+          const backend = consent.target === "gguf-metal" ? "Metal" : "CPU";
+          throw new MigrationBlocked(
+            `Koed couldn’t run GGUF on ${backend}. Your MLX setup has been kept.`,
+            { cause }
+          );
+        }
       }
       if (cuda) options.phase?.("inference");
       const validation = cuda
@@ -699,19 +761,18 @@ export async function installReleaseRuntime(
       signal.throwIfAborted();
       options.phase?.("activating");
       signal.throwIfAborted();
-      if (targetModel) {
+      if ((targetModel || ggufModel) && selected) {
         await options.assertConfiguration?.();
         await plan(before.migration);
         signal.throwIfAborted();
-        // One atomic pointer publishes the runtime and its local retrieval rule.
-        activateNativeSelection(paths, next.id);
-      } else if (cpuModel && selected) {
-        // Recheck after staging and probes. No database, active supervisor
-        // or incompatible concurrent selection may enter this transition.
-        await options.assertConfiguration?.();
-        await plan();
-        signal.throwIfAborted();
-        stageCpuPreference(paths, next.id);
+        // A recovered preference marker is part of the reviewed config revision.
+        // Fold it into the file only after the last revision check, still under
+        // stopped-runtime ownership and before staging the next marker.
+        if (consent) settleCpuPreference(paths);
+        // The pointer commits the runtime, receipt and requested preference.
+        if (options.confirmCpuSwitch || consent?.target === "gguf-cpu")
+          stageCpuPreference(paths, next.id);
+        else if (consent) stageAutoPreference(paths, next.id);
         try {
           activateNativeSelection(paths, next.id);
           settleCpuPreference(paths);
@@ -725,11 +786,13 @@ export async function installReleaseRuntime(
       const dropped = choice === "preserve" && selected?.cuda && !cuda;
       const message = targetModel
         ? "Verified MLX on Metal. Existing GGUF memories are searchable without re-embedding. Run koed start when ready."
-        : cpuModel
-          ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
-          : dropped
-            ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
-            : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
+        : consent?.target === "gguf-metal"
+          ? "Verified GGUF on Metal. Existing memories remain searchable. Run koed start when ready."
+          : ggufModel
+            ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
+            : dropped
+              ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
+              : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
       return {
         ok: true,
         provider: "release",
@@ -738,7 +801,7 @@ export async function installReleaseRuntime(
         selectionId: next.id,
         coreId: pin.recipeId,
         cudaId: cuda?.recipeId ?? null,
-        executionPolicy: cpuModel ? "cpu" : policy,
+        executionPolicy: options.confirmCpuSwitch ? "cpu" : policy,
         validation,
         downloadedBytes:
           before.migration?.downloadBytes ??
@@ -814,6 +877,7 @@ export function resolveSelectedCoreForStart(
   } catch (cause) {
     if (
       cause instanceof MacCudaPolicyError ||
+      cause instanceof NativeSelectionPolicyError ||
       cause instanceof NativeSelectionTargetError
     )
       throw cause;

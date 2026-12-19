@@ -1,3 +1,8 @@
+import {
+  availableSwitchTargets,
+  previewEmbeddingSwitch,
+  type SwitchTarget
+} from "./embedding-switch.js";
 import { previewMlxTransition } from "./mlx-migration.js";
 import { z } from "zod";
 import { resolveKoedRuntimeOwner } from "./app-runtime.js";
@@ -26,6 +31,7 @@ export function createAccelerationManagement(
   const inspector = createAccelerationInspector(options);
   // Routine status polling must not start standalone PostgreSQL. A manual
   // recheck or lifecycle change refreshes the preview. Install always rechecks.
+  let menu: { key: string; targets: SwitchTarget[] } | undefined;
   let preview:
     | { key: string; value: ReturnType<typeof previewMlxTransition> }
     | undefined;
@@ -40,16 +46,44 @@ export function createAccelerationManagement(
       },
       inspector
     ),
+    async previewSwitch(target: SwitchTarget) {
+      return previewEmbeddingSwitch(
+        options.paths,
+        resolveAccelerationEnvironment(options),
+        owner,
+        target
+      );
+    },
     async inspect(refresh = false) {
       const snapshot = await inspector.inspect(refresh);
+      const key = snapshot.revision + ":" + snapshot.runtimeEpoch;
+      // Reading a selection verifies the native payload. Cache only the menu
+      // during status polling. Review and installation recheck independently.
+      if (refresh || menu?.key !== key) {
+        menu = {
+          key,
+          targets:
+            !snapshot.readOnlyReason &&
+            snapshot.model.present &&
+            snapshot.model.runtimeKind
+              ? availableSwitchTargets(
+                  options.paths,
+                  snapshot.hardware.backend === "metal" &&
+                    snapshot.hardware.state === "available"
+                )
+              : []
+        };
+      }
+      const { targets } = menu;
+      if (targets.length) snapshot.switchTargets = targets;
       if (
+        !targets.length &&
         snapshot.hardware.backend === "metal" &&
         snapshot.hardware.state === "available" &&
         snapshot.model.runtimeKind === "llama-server" &&
         snapshot.model.present &&
         !snapshot.readOnlyReason
       ) {
-        const key = snapshot.revision + ":" + snapshot.runtimeEpoch;
         if (refresh || preview?.key !== key)
           preview = {
             key,
@@ -132,6 +166,15 @@ const requestSchema = z.discriminatedUnion("action", [
       type: z.literal("koed.desktop.acceleration.request"),
       nonce: z.string(),
       requestId: z.string().uuid(),
+      action: z.literal("preview-switch"),
+      target: z.enum(["mlx-metal", "gguf-metal", "gguf-cpu"])
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("koed.desktop.acceleration.request"),
+      nonce: z.string(),
+      requestId: z.string().uuid(),
       action: z.literal("runtime-status")
     })
     .strict(),
@@ -189,6 +232,9 @@ export function createDesktopAccelerationRpcHandler(options: {
           {
             mode: request.mode,
             expectedRevision: request.expectedRevision,
+            ...(request.confirmEmbeddingSwitch
+              ? { confirmEmbeddingSwitch: request.confirmEmbeddingSwitch }
+              : {}),
             ...(request.confirmMlxSwitch
               ? { confirmMlxSwitch: request.confirmMlxSwitch }
               : {})
@@ -202,6 +248,8 @@ export function createDesktopAccelerationRpcHandler(options: {
             })
         )
         .finally(() => installs.delete(request.requestId));
+    } else if (request.action === "preview-switch") {
+      task = options.manager.previewSwitch(request.target);
     } else if (request.action === "cancel") {
       installs.get(request.targetRequestId)?.abort();
       task = Promise.resolve({

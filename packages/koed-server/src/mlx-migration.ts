@@ -7,6 +7,7 @@ import {
   type LocalRetrieval,
   localGgufEpoch,
   localMlxRule,
+  readLegacyGgufEvidence,
   mlxCheckpointHash,
   resolveSupportedEmbeddingModelConfig
 } from "@koed-labs/shared";
@@ -27,6 +28,7 @@ import {
   mlxBundleStatus,
   mlxManifest
 } from "./mlx-model-bundle.js";
+import { nativeLlamaServerOverride } from "./local-embedding-runtime.js";
 import { ggufModelBytes } from "./mac-cpu-transition.js";
 import {
   assertDirectoryChain,
@@ -53,8 +55,11 @@ export function canonicalProcessing(env: NodeJS.ProcessEnv) {
   // Generated local .env files spell out the same defaults as the services.
   // A different value changes (or cannot prove) the tested processing epoch.
   const defaults = {
+    EMBEDDING_MODEL_KEY: gguf.key,
     EMBEDDING_QUERY_INSTRUCTION_ENABLED: "true",
     EMBEDDING_MAX_TOKENS: "4096",
+    EMBEDDING_MAX_TEXT_CHARS: "200000",
+    EMBEDDING_MAX_REQUEST_CHARS: "1000000",
     MEMORY_EVENT_MAX_TOKENS: "2048",
     LLAMA_N_CTX: "8192",
     LLAMA_N_BATCH: "8192",
@@ -71,11 +76,9 @@ export function canonicalProcessing(env: NodeJS.ProcessEnv) {
       "EMBEDDING_QUERY_INSTRUCTION",
       "KOED_EMBEDDING_MODEL_PATH",
       "KOED_EMBEDDING_MODEL_URL",
-      "KOED_EMBEDDING_MODEL_SHA256",
-      "KOED_EMBEDDING_LLAMA_SERVER_BIN",
-      "LLAMA_SERVER_BINARY",
-      "EMBEDDING_LLAMA_SERVER_BINARY"
-    ].some((key) => env[key]?.trim())
+      "KOED_EMBEDDING_MODEL_SHA256"
+    ].some((key) => env[key]?.trim()) &&
+    !nativeLlamaServerOverride(env)
   );
 }
 
@@ -101,16 +104,17 @@ function approved(catalog: NativeRuntimeCatalog) {
 }
 
 const unavailable =
-  "Koed couldn’t verify all stored memories for this switch. Keep using GGUF.";
+  "Koed couldn’t verify all stored memories for this switch. Keep your current setup.";
 export class MigrationBlocked extends Error {}
 
 // This runs under stopped-runtime ownership. PostgreSQL single-user mode
 // takes its own data-directory lock, opens no listener and exits before the
 // installer can proceed. No source text or vectors cross the process boundary.
-export async function inspectMigrationIndex(
+async function queryStoppedIndex(
   paths: KoedServerPaths,
   root: string,
-  database: string
+  database: string,
+  sql: string
 ) {
   assertDirectoryChain(paths.koedHome, paths.postgresDataDir);
   if (
@@ -119,6 +123,127 @@ export async function inspectMigrationIndex(
     nativePathExists(resolve(paths.postgresDataDir, "postmaster.pid"))
   )
     throw new MigrationBlocked(unavailable);
+  return new Promise<string>((accept, reject) => {
+    const child = execFile(
+      resolve(root, "postgres/bin/postgres"),
+      [
+        "--single",
+        "-D",
+        paths.postgresDataDir,
+        "-c",
+        "default_transaction_read_only=on",
+        "-c",
+        "search_path=pg_catalog,public",
+        "-c",
+        "statement_timeout=100000",
+        database
+      ],
+      {
+        env: { PATH: "/usr/bin:/bin", LANG: "C" },
+        encoding: "utf8",
+        timeout: 110000,
+        maxBuffer: 65536
+      },
+      (error, stdout, stderr) => {
+        if (error || /ERROR:|FATAL:|PANIC:/.test(stderr))
+          reject(new MigrationBlocked(unavailable));
+        else accept(stdout);
+      }
+    );
+    child.stdin?.on("error", () => reject(new MigrationBlocked(unavailable)));
+    child.stdin?.end(sql.replace(/\s+/g, " ") + "\n");
+  });
+}
+
+export async function auditInstalledGguf(
+  paths: KoedServerPaths,
+  env: NodeJS.ProcessEnv,
+  owner: Parameters<typeof withStoppedRuntime>[1]
+) {
+  const config = resolveKoedServerConfig(paths, env, { strict: true });
+  if (
+    config.dependencyMode !== "bundled-local" ||
+    !standardMigrationDatabase(env)
+  )
+    throw new MigrationBlocked(
+      "Index inspection requires the standard bundled database."
+    );
+  return withStoppedRuntime(paths, owner, async () => {
+    const selected = readNativeSelection(paths, getNativeRuntimeCatalog());
+    if (!selected || !("llamaCpp" in selected.pin.components))
+      throw new MigrationBlocked(
+        "Index inspection requires a verified GGUF installation."
+      );
+    return inspectGgufIndex(
+      paths,
+      selected.root,
+      env.POSTGRES_DB?.trim() || "koed"
+    );
+  });
+}
+
+export async function inspectGgufIndex(
+  paths: KoedServerPaths,
+  root: string,
+  database: string
+) {
+  const {
+    ggufAuditSql,
+    ggufHistoryAuditSql,
+    parseGgufAudit,
+    describeGgufAudit
+  } = await import("./gguf-index-audit.js");
+  const history = readLegacyGgufEvidence(paths.koedHome);
+  const result = await queryStoppedIndex(
+    paths,
+    root,
+    database,
+    history ? ggufHistoryAuditSql(history) : ggufAuditSql
+  );
+  const match = result.match(
+    /audit = "koed-audit:([0-9a-f]{64}(?::[0-9]+){7})"/
+  );
+  if (!match) throw new MigrationBlocked(unavailable);
+  return describeGgufAudit(parseGgufAudit(match[1]!));
+}
+
+export async function inspectMixedIndex(
+  paths: KoedServerPaths,
+  root: string,
+  database: string
+) {
+  const { mixedIndexAuditSql, parseGgufAudit } =
+    await import("./gguf-index-audit.js");
+  const history = readLegacyGgufEvidence(paths.koedHome);
+  const result = await queryStoppedIndex(
+    paths,
+    root,
+    database,
+    mixedIndexAuditSql(undefined, history)
+  );
+  const match = result.match(
+    /audit = "koed-mixed:([0-9a-f]{64}):([0-9a-f]{64}(?::[0-9]+){7})"/
+  );
+  if (!match)
+    throw new MigrationBlocked(
+      "Koed could not verify the current index. Keep the current runtime."
+    );
+  const { fingerprint, ...coverage } = parseGgufAudit(match[2]!);
+  return {
+    database: match[1]!,
+    indexDigest: fingerprint,
+    coverage,
+    ...(history?.work && history.database === match[1]
+      ? { legacy: history.revision }
+      : {})
+  };
+}
+
+export async function inspectMigrationIndex(
+  paths: KoedServerPaths,
+  root: string,
+  database: string
+) {
   const sql = `with active as materialized (
    select m.id,owner_user_id,memory_node_id,memory_event_id,message_id,curated_memory_assertion_id,
     source_hash,source_chunk_index,source_chunk_count,embedding_source_content_hash,embedding_input_hash,
@@ -154,36 +279,7 @@ export async function inspectMigrationIndex(
  and not exists(select 1 from public.team_memory_semantic_items where embedding_state in ('embedded','processing'))
  and not exists(select 1 from public.pds_semantic_work_claims where work_class='memory_embedding'
     and state='active' and expires_at>now());`;
-  const output = await new Promise<string>((accept, reject) => {
-    const child = execFile(
-      resolve(root, "postgres/bin/postgres"),
-      [
-        "--single",
-        "-D",
-        paths.postgresDataDir,
-        "-c",
-        "default_transaction_read_only=on",
-        "-c",
-        "search_path=pg_catalog,public",
-        "-c",
-        "statement_timeout=100000",
-        database
-      ],
-      {
-        env: { PATH: "/usr/bin:/bin", LANG: "C" },
-        encoding: "utf8",
-        timeout: 110000,
-        maxBuffer: 65536
-      },
-      (error, stdout, stderr) => {
-        if (error || /ERROR:|FATAL:|PANIC:/.test(stderr))
-          reject(new MigrationBlocked(unavailable));
-        else accept(stdout);
-      }
-    );
-    child.stdin?.on("error", () => reject(new MigrationBlocked(unavailable)));
-    child.stdin?.end(sql.replace(/\s+/g, " ") + "\n");
-  });
+  const output = await queryStoppedIndex(paths, root, database, sql);
   const match = output.match(
     /proof = "koed-index:([a-f0-9]{64}):([a-f0-9]{64})"/
   );
@@ -224,15 +320,12 @@ export async function migrationPlan(
     config.dependencyMode !== "bundled-local" ||
     !canonicalProcessing(env) ||
     !standardMigrationDatabase(env) ||
-    (!!env.EMBEDDING_MODEL_KEY?.trim() &&
-      env.EMBEDDING_MODEL_KEY.trim() !== gguf.key) ||
     paths.modelsDir !== resolve(paths.koedHome, "models") ||
     [
       "KOED_HARDWARE_ACCELERATION",
       "KOED_EMBEDDING_ACCELERATION",
       "PRIVACY_RUNTIME_PROVIDER",
       "EMBEDDING_MODEL",
-
       "MODEL_KEY"
     ].some((k) => env[k]?.trim())
   )
