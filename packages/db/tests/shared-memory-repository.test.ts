@@ -8876,7 +8876,9 @@ describeDb("Shared Memory repository", () => {
     }
     for (const [index, current] of cases.entries()) {
       const other = cases[1 - index]!;
+      const reportIncompleteCoverage = vi.fn();
       const input = {
+        reportIncompleteCoverage,
         teamWorkspaceId: fixture.teamWorkspaceId,
         queryVector: other.vector,
         model: current.model,
@@ -8891,17 +8893,88 @@ describeDb("Shared Memory repository", () => {
           actor(userId),
           input
         );
+      // Force an HNSW nearest-neighbour lookup on these synthetic vectors.
+      // A global top-one followed by model filtering loses the only eligible
+      // result. The authorised search must return it for either generation.
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        await client.query("set local enable_seqscan=off");
+        await client.query("set local hnsw.ef_search=1");
+        const query =
+          "select semantic_item_id from team_memory_semantic_vectors_1024 order by embedding <=> $1::vector limit 1";
+        const params = [JSON.stringify(other.vector)];
+        const plan = await client.query(
+          "explain (analyze, format json) " + query,
+          params
+        );
+        expect(JSON.stringify(plan.rows)).toContain(
+          "team_memory_semantic_vectors_1024_hnsw_idx"
+        );
+        const nearest = await client.query(
+          "select share_grant_id from team_memory_semantic_items where id=(" +
+            query +
+            ")",
+          params
+        );
+        expect(nearest.rows).toEqual([
+          { share_grant_id: other.grant.shareGrantId }
+        ]);
+      } finally {
+        await client.query("rollback");
+        client.release();
+      }
       const hits = await search(fixture.readerUserId);
       expect(hits.map((hit) => hit.shareGrantId)).toEqual([
         current.grant.shareGrantId
       ]);
+      expect(reportIncompleteCoverage).toHaveBeenCalledOnce();
+      reportIncompleteCoverage.mockClear();
       expect(await search(fixture.outsiderUserId)).toEqual([]);
+      expect(reportIncompleteCoverage).not.toHaveBeenCalled();
       const scores = await repository.scanAuthorizedSharedMemorySemanticItems(
         actor(fixture.readerUserId),
         input
       );
       expect(scores).toHaveLength(1);
       expect(scores[0]!.topScore).toBeCloseTo(0);
+      expect(reportIncompleteCoverage).toHaveBeenCalledOnce();
+      reportIncompleteCoverage.mockClear();
+      // An incompatible result outside the requested domain or frozen
+      // grant set must not signal that another source exists.
+      const reader = actor(fixture.readerUserId);
+      const session = {
+        ...input,
+        searchDomain: "session" as const,
+        sessionId: current.grant.localSessionId
+      };
+      expect(
+        await repository.searchAuthorizedSharedMemorySemanticItems(
+          reader,
+          session
+        )
+      ).toHaveLength(1);
+      const boundary =
+        await repository.freezeSharedMemorySemanticRecallBoundary(reader, {
+          teamWorkspaceId: fixture.teamWorkspaceId,
+          maximumGrantCount: 10
+        });
+      expect(
+        await repository.scanAuthorizedSharedMemorySemanticItems(reader, {
+          ...input,
+          authorizationBoundary: {
+            ...boundary,
+            shareGrantIds: [current.grant.shareGrantId]
+          }
+        })
+      ).toHaveLength(1);
+      expect(
+        await repository.scanAuthorizedSharedMemorySemanticItems(reader, {
+          ...session,
+          sessionId: randomUUID()
+        })
+      ).toEqual([]);
+      expect(reportIncompleteCoverage).not.toHaveBeenCalled();
       expect(
         await repository.searchAuthorizedSharedMemorySemanticItems(
           actor(fixture.readerUserId),
@@ -8911,7 +8984,78 @@ describeDb("Shared Memory repository", () => {
           }
         )
       ).toEqual([]);
+      expect(reportIncompleteCoverage).toHaveBeenCalledOnce();
     }
+  });
+
+  it("reports missing Team work only for the current authorised publication", async () => {
+    const fixture = await createWorkspaceFixture();
+    const grant = await createGrant(fixture);
+    await materialize(fixture, grant);
+    const reader = actor(fixture.readerUserId);
+    const reportIncompleteCoverage = vi.fn();
+    const config = resolveSupportedEmbeddingModelConfig("qwen3-0.6b");
+    const input = {
+      teamWorkspaceId: fixture.teamWorkspaceId,
+      queryVector: Array.from({ length: 1024 }, (_, i) => Number(i === 0)),
+      model: config.key,
+      version: teamSemanticEmbeddingGeneration({
+        ...config,
+        model: config.key
+      }),
+      dimensions: 1024 as const,
+      limit: 5,
+      searchDomain: "global" as const,
+      reportIncompleteCoverage
+    };
+    const check = async (complete: boolean, hits: boolean) => {
+      reportIncompleteCoverage.mockClear();
+      const results =
+        await repository.searchAuthorizedSharedMemorySemanticItems(
+          reader,
+          input
+        );
+      expect(results.length > 0).toBe(hits);
+      expect(reportIncompleteCoverage).toHaveBeenCalledTimes(complete ? 0 : 1);
+      const scans = await repository.scanAuthorizedSharedMemorySemanticItems(
+        reader,
+        input
+      );
+      expect(scans.length > 0).toBe(hits);
+      expect(reportIncompleteCoverage).toHaveBeenCalledTimes(complete ? 0 : 2);
+    };
+    await check(false, false);
+    const items = await repository.listPendingSharedMemorySemanticItems({
+      limit: 100
+    });
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) {
+      expect(
+        await repository.storeSharedMemorySemanticEmbedding({
+          semanticItemId: item.semanticItemId,
+          contentHash: item.contentHash,
+          model: input.model,
+          version: input.version,
+          dimensions: input.dimensions,
+          vector: input.queryVector
+        })
+      ).toBe(true);
+    }
+    await check(true, true);
+    await pool.query(
+      "update team_memory_semantic_vectors_1024 set embedding=embedding-embedding"
+    );
+    await check(false, false);
+    await pool.query("delete from team_memory_semantic_vectors_1024");
+    await check(false, false);
+    await repository.revokeShareGrant(actor(fixture.ownerUserId), {
+      mutationId: randomUUID(),
+      shareGrantId: grant.shareGrantId,
+      expectedGrantVersion: grant.grantVersion,
+      reasonCode: "owner_revoked",
+      authority: authority(fixture)
+    });
+    await check(true, false);
   });
 
   it("lists and reads active Memory Event, leaf, and rollup timelines from encrypted storage", async () => {

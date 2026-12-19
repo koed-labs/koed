@@ -2077,6 +2077,8 @@ export interface SharedMemoryRepository {
     actor: ActorContext,
     input: {
       teamWorkspaceId: string;
+      /** Called once if an authorised item in the requested domain could not be scored. */
+      reportIncompleteCoverage?: () => void;
       queryVector: number[];
       model: string;
       dimensions: 384 | 1024 | 1536 | 3072;
@@ -2101,6 +2103,8 @@ export interface SharedMemoryRepository {
     actor: ActorContext,
     input: {
       teamWorkspaceId: string;
+      /** Called once if an authorised item in the requested domain could not be scored. */
+      reportIncompleteCoverage?: () => void;
       queryVector: number[];
       model: string;
       dimensions: 384 | 1024 | 1536 | 3072;
@@ -10255,6 +10259,118 @@ export const createSharedMemoryRepository = (
   const semanticVectorCast = (
     dimensions: 384 | 1024 | 1536 | 3072
   ): "vector" | "halfvec" => (dimensions === 3072 ? "halfvec" : "vector");
+
+  // Evaluate authorisation and the exact generation before scoring. A null
+  // score marks a gap, including undefined cosine distance for zero vectors.
+  // Keep only routing fields and scores in the shared result, never vectors.
+  const scoredSemanticItemsSql = (dimensions: 384 | 1024 | 1536 | 3072) =>
+    `with scored as (
+         select smi.id,smi.share_grant_id,smi.representation_id,
+                smi.pseudonymous_source_id,smi.source_item_index,
+                smi.source_revision,smi.item_type,smi.occurred_at,
+                smi.representation_policy_revision,smi.content_policy_version,
+                smi.classifier_version,smi.embedding_model,
+                smi.embedding_dimensions,smi.embedding_version,
+                r.representation,r.provenance_hash,
+                case when smi.embedding_state='embedded' and smi.embedding_model=$3
+                  and smi.embedding_dimensions=$4 and smi.embedding_version=$5
+                then nullif(1-(v.embedding <=> $6::${semanticVectorCast(dimensions)}),'NaN'::float8)
+                end as score
+           from team_memory_semantic_items smi
+           left join ${semanticVectorTable(dimensions)} v on v.semantic_item_id=smi.id
+           join team_memory_representation_records r on r.id=smi.representation_id
+             and r.state in ('available','stale') and r.invalidated_at is null
+             and (r.curated_expires_at is null or r.curated_expires_at>now())
+           join ${representationPublicationAuthoritySql} on g.id=smi.share_grant_id and g.publication_representation_id=r.id
+             and g.team_workspace_id=$2 and g.lifecycle='active' and g.revoked_at is null
+             and g.consent_id=r.consent_id
+           join teams t on t.id=g.team_id and t.lifecycle='active'
+             and t.entitlement_status in ('active','grace')
+           join team_memberships tm on tm.team_id=g.team_id and tm.user_id=$1
+             and tm.status='enabled' and tm.disabled_at is null
+           join users u on u.id=tm.user_id and u.disabled_at is null and u.deleted_at is null
+           join team_workspaces tw on tw.id=g.team_workspace_id and tw.team_id=g.team_id
+             and tw.lifecycle='active' and tw.archived_at is null
+           join team_workspace_access_grants wa on wa.team_workspace_id=tw.id
+             and wa.team_id=g.team_id and wa.user_id=$1 and wa.disabled_at is null
+             and wa.access in ('read','write')
+           join source_owner_representation_consent_records c on c.id=g.consent_id
+             and c.state in ('active','paused') and c.revoked_at is null
+             and (c.expires_at is null or c.expires_at>now())
+           join source_owner_representation_policies op on op.policy_id=g.source_owner_policy_id
+             and op.version=g.source_owner_policy_version and op.logical_memory_id=g.logical_memory_id and op.source_owner_principal_id=g.owner_principal_id and ${retainedOwnerPolicyAuthorizationSql("op")}
+           join team_representation_policies tp on tp.policy_id=g.team_policy_id
+             and tp.version=g.team_policy_version and tp.team_id=g.team_id and tp.superseded_at is null
+           join workspace_representation_policies wp on wp.policy_id=g.workspace_policy_id
+             and wp.version=g.workspace_policy_version and wp.team_id=g.team_id
+             and wp.team_workspace_id=g.team_workspace_id and wp.superseded_at is null
+           left join memory_replicas mr on mr.id=g.remote_replica_id and mr.lifecycle='active'
+             and mr.replica_role='target' and mr.encryption_scope='owner_private_replica'
+             and mr.disabled_at is null
+           left join cross_identity_sync_relationships sr on sr.local_replica_id=mr.id
+             and sr.logical_memory_id=g.logical_memory_id and sr.side='target'
+             and sr.revoked_at is null
+             and sr.state in ('processing','partially_available','ready','stale')
+           join shared_source_preview_records sp on sp.id=r.source_preview_id and sp.invalidated_at is null
+           join shared_source_artifact_records sa on sa.id=r.source_artifact_id and sa.invalidated_at is null
+           join logical_memories lm on lm.id=smi.logical_memory_id
+           left join local_captured_session_logical_memories local_memory
+             on local_memory.logical_memory_id=lm.id
+            and local_memory.owner_user_id=g.owner_user_id
+           left join sessions source_session on source_session.id=local_memory.local_session_id
+             and source_session.owner_user_id=g.owner_user_id
+          where (
+              (g.source_kind='captured_session' and mr.id is not null and sr.id is not null
+                and local_memory.local_session_id is not null and source_session.id is not null)
+              or (g.source_kind='personal_note' and g.remote_replica_id is null
+                and local_memory.local_session_id is null)
+            )
+            and smi.team_workspace_id=$2 and smi.source_revision=r.source_revision
+            and smi.representation_policy_revision=g.fidelity_policy_revision
+            and smi.content_policy_version=g.content_policy_version
+            and smi.classifier_version=g.classifier_version
+            and r.source_owner_policy_id=g.source_owner_policy_id
+            and r.source_owner_policy_version=g.source_owner_policy_version
+            and r.team_policy_id=g.team_policy_id and r.team_policy_version=g.team_policy_version
+            and r.workspace_policy_id=g.workspace_policy_id and r.workspace_policy_version=g.workspace_policy_version
+            and ${cumulativeRepresentationAuthorizationSql("r.representation")}
+            and ${sharingReasonAuthorizesRepresentationSql()}
+            and (
+              $12::text='global'
+              or ($12::text='session' and local_memory.local_session_id=$13::uuid)
+              or ($12::text='project' and g.repository_snapshot->>'classification'='portable_repository'
+                and g.repository_snapshot->>'fingerprint'=$14)
+            )
+            and ($15::integer is null or smi.occurred_at >=
+              now() - make_interval(days => $15))
+            and ($7::timestamptz is null or smi.occurred_at >= $7)
+            and ($8::timestamptz is null or smi.occurred_at < $8)
+            and ($9::shared_memory_representation[] is null
+              or r.representation=any($9))
+            and ($10::uuid[] is null or exists (
+              select 1 from team_memory_semantic_items parent
+               where parent.id=any($10)
+                 and parent.team_workspace_id=smi.team_workspace_id
+                 and parent.logical_memory_id=smi.logical_memory_id
+                 and parent.share_grant_id=smi.share_grant_id
+                 and parent.embedding_state='embedded'
+            ))
+            and ($16::uuid[] is null or g.id=any($16))
+            and ($23::uuid is null or t.id=$23)
+            and ($17::uuid is null or (
+              t.id=$17 and t.version=$18 and tw.version=$19
+              and tm.version=$20 and wa.version=$21 and u.xmin::text=$22
+            ))
+            and not exists (
+              select 1 from team_memory_representation_records newer
+               where newer.share_grant_id=r.share_grant_id
+                 and newer.representation=r.representation
+                 and newer.consent_id=r.consent_id
+                 and newer.state in ('available','stale')
+                 and newer.source_revision>r.source_revision
+                 and ${sharingReasonAuthorizesRepresentationSql("newer")}
+            )
+       )`;
 
   const hydrateAuthorizedSemanticCandidates = async (
     actor: ActorContext,
@@ -25581,107 +25697,13 @@ export const createSharedMemoryRepository = (
       );
       const perRepresentationLimit = Math.min(Math.max(input.limit, 1), 50);
       const rows = await pool.query<Row>(
-        `select r.representation,
-                least(count(*)::integer,$11::integer) as candidate_count,
-                max(1-(v.embedding <=> $6::${semanticVectorCast(input.dimensions)})) as top_score
-           from team_memory_semantic_items smi
-           join ${semanticVectorTable(input.dimensions)} v on v.semantic_item_id=smi.id
-           join team_memory_representation_records r on r.id=smi.representation_id
-             and r.state in ('available','stale') and r.invalidated_at is null
-             and (r.curated_expires_at is null or r.curated_expires_at>now())
-           join ${representationPublicationAuthoritySql} on g.id=smi.share_grant_id and g.publication_representation_id=r.id
-             and g.team_workspace_id=$2 and g.lifecycle='active' and g.revoked_at is null
-             and g.consent_id=r.consent_id
-           join teams t on t.id=g.team_id and t.lifecycle='active'
-             and t.entitlement_status in ('active','grace')
-           join team_memberships tm on tm.team_id=g.team_id and tm.user_id=$1
-             and tm.status='enabled' and tm.disabled_at is null
-           join users u on u.id=tm.user_id and u.disabled_at is null and u.deleted_at is null
-           join team_workspaces tw on tw.id=g.team_workspace_id and tw.team_id=g.team_id
-             and tw.lifecycle='active' and tw.archived_at is null
-           join team_workspace_access_grants wa on wa.team_workspace_id=tw.id
-             and wa.team_id=g.team_id and wa.user_id=$1 and wa.disabled_at is null
-             and wa.access in ('read','write')
-           join source_owner_representation_consent_records c on c.id=g.consent_id
-             and c.state in ('active','paused') and c.revoked_at is null
-             and (c.expires_at is null or c.expires_at>now())
-           join source_owner_representation_policies op on op.policy_id=g.source_owner_policy_id
-             and op.version=g.source_owner_policy_version and op.logical_memory_id=g.logical_memory_id and op.source_owner_principal_id=g.owner_principal_id and ${retainedOwnerPolicyAuthorizationSql("op")}
-           join team_representation_policies tp on tp.policy_id=g.team_policy_id
-             and tp.version=g.team_policy_version and tp.team_id=g.team_id and tp.superseded_at is null
-           join workspace_representation_policies wp on wp.policy_id=g.workspace_policy_id
-             and wp.version=g.workspace_policy_version and wp.team_id=g.team_id
-             and wp.team_workspace_id=g.team_workspace_id and wp.superseded_at is null
-           left join memory_replicas mr on mr.id=g.remote_replica_id and mr.lifecycle='active'
-             and mr.replica_role='target' and mr.encryption_scope='owner_private_replica'
-             and mr.disabled_at is null
-           left join cross_identity_sync_relationships sr on sr.local_replica_id=mr.id
-             and sr.logical_memory_id=g.logical_memory_id and sr.side='target'
-             and sr.revoked_at is null
-             and sr.state in ('processing','partially_available','ready','stale')
-           join shared_source_preview_records sp on sp.id=r.source_preview_id and sp.invalidated_at is null
-           join shared_source_artifact_records sa on sa.id=r.source_artifact_id and sa.invalidated_at is null
-           join logical_memories lm on lm.id=smi.logical_memory_id
-           left join local_captured_session_logical_memories local_memory
-             on local_memory.logical_memory_id=lm.id
-            and local_memory.owner_user_id=g.owner_user_id
-           left join sessions source_session on source_session.id=local_memory.local_session_id
-             and source_session.owner_user_id=g.owner_user_id
-          where smi.embedding_state='embedded'
-            and (
-              (g.source_kind='captured_session' and mr.id is not null and sr.id is not null
-                and local_memory.local_session_id is not null and source_session.id is not null)
-              or (g.source_kind='personal_note' and g.remote_replica_id is null
-                and local_memory.local_session_id is null)
-            )
-            and smi.embedding_model=$3 and smi.embedding_dimensions=$4 and smi.embedding_version=$5
-            and smi.team_workspace_id=$2 and smi.source_revision=r.source_revision
-            and smi.representation_policy_revision=g.fidelity_policy_revision
-            and smi.content_policy_version=g.content_policy_version
-            and smi.classifier_version=g.classifier_version
-            and r.source_owner_policy_id=g.source_owner_policy_id
-            and r.source_owner_policy_version=g.source_owner_policy_version
-            and r.team_policy_id=g.team_policy_id and r.team_policy_version=g.team_policy_version
-            and r.workspace_policy_id=g.workspace_policy_id and r.workspace_policy_version=g.workspace_policy_version
-            and ${cumulativeRepresentationAuthorizationSql("r.representation")}
-            and ${sharingReasonAuthorizesRepresentationSql()}
-            and (
-              $12::text='global'
-              or ($12::text='session' and local_memory.local_session_id=$13::uuid)
-              or ($12::text='project' and g.repository_snapshot->>'classification'='portable_repository'
-                and g.repository_snapshot->>'fingerprint'=$14)
-            )
-            and ($15::integer is null or smi.occurred_at >=
-              now() - make_interval(days => $15))
-            and ($7::timestamptz is null or smi.occurred_at >= $7)
-            and ($8::timestamptz is null or smi.occurred_at < $8)
-            and ($9::shared_memory_representation[] is null
-              or r.representation=any($9))
-            and ($10::uuid[] is null or exists (
-              select 1 from team_memory_semantic_items parent
-               where parent.id=any($10)
-                 and parent.team_workspace_id=smi.team_workspace_id
-                 and parent.logical_memory_id=smi.logical_memory_id
-                 and parent.share_grant_id=smi.share_grant_id
-                 and parent.embedding_state='embedded'
-            ))
-            and ($16::uuid[] is null or g.id=any($16))
-            and ($23::uuid is null or t.id=$23)
-            and ($17::uuid is null or (
-              t.id=$17 and t.version=$18 and tw.version=$19
-              and tm.version=$20 and wa.version=$21 and u.xmin::text=$22
-            ))
-            and not exists (
-              select 1 from team_memory_representation_records newer
-               where newer.share_grant_id=r.share_grant_id
-                 and newer.representation=r.representation
-                 and newer.consent_id=r.consent_id
-                 and newer.state in ('available','stale')
-                 and newer.source_revision>r.source_revision
-                 and ${sharingReasonAuthorizesRepresentationSql("newer")}
-            )
-          group by r.representation
-          order by r.representation`,
+        `${scoredSemanticItemsSql(input.dimensions)}
+         select representation,
+                least(count(score)::integer,$11::integer) as candidate_count,
+                max(score) as top_score, bool_or(score is null) as incomplete
+           from scored
+          group by representation
+          order by representation`,
         [
           actor.userId,
           input.teamWorkspaceId,
@@ -25710,13 +25732,17 @@ export const createSharedMemoryRepository = (
           actor.teamBoundaryId ?? null
         ]
       );
-      return rows.rows.map((row) => ({
-        representation: stringValue(
-          row.representation
-        ) as SharedMemoryRepresentation,
-        candidateCount: numberValue(row.candidate_count),
-        topScore: Number(row.top_score)
-      }));
+      if (rows.rows.some((row) => row.incomplete))
+        input.reportIncompleteCoverage?.();
+      return rows.rows
+        .filter((row) => numberValue(row.candidate_count) > 0)
+        .map((row) => ({
+          representation: stringValue(
+            row.representation
+          ) as SharedMemoryRepresentation,
+          candidateCount: numberValue(row.candidate_count),
+          topScore: Number(row.top_score)
+        }));
     },
 
     async searchAuthorizedSharedMemorySemanticItems(actor, input) {
@@ -25744,112 +25770,15 @@ export const createSharedMemoryRepository = (
         limit: number
       ) =>
         pool.query<Row>(
-          `select smi.id,smi.share_grant_id,smi.representation_id,
-                smi.pseudonymous_source_id,smi.source_item_index,
-                smi.source_revision,smi.item_type,smi.occurred_at,
-                smi.representation_policy_revision,smi.content_policy_version,
-                smi.classifier_version,smi.embedding_model,
-                smi.embedding_dimensions,smi.embedding_version,
-                r.representation,r.provenance_hash,
-                1-(v.embedding <=> $6::${semanticVectorCast(input.dimensions)}) as score
-           from team_memory_semantic_items smi
-           join ${semanticVectorTable(input.dimensions)} v on v.semantic_item_id=smi.id
-           join team_memory_representation_records r on r.id=smi.representation_id
-             and r.state in ('available','stale') and r.invalidated_at is null
-             and (r.curated_expires_at is null or r.curated_expires_at>now())
-           join ${representationPublicationAuthoritySql} on g.id=smi.share_grant_id and g.publication_representation_id=r.id
-             and g.team_workspace_id=$2 and g.lifecycle='active' and g.revoked_at is null
-             and g.consent_id=r.consent_id
-           join teams t on t.id=g.team_id and t.lifecycle='active'
-             and t.entitlement_status in ('active','grace')
-           join team_memberships tm on tm.team_id=g.team_id and tm.user_id=$1
-             and tm.status='enabled' and tm.disabled_at is null
-           join users u on u.id=tm.user_id and u.disabled_at is null and u.deleted_at is null
-           join team_workspaces tw on tw.id=g.team_workspace_id and tw.team_id=g.team_id
-             and tw.lifecycle='active' and tw.archived_at is null
-           join team_workspace_access_grants wa on wa.team_workspace_id=tw.id
-             and wa.team_id=g.team_id and wa.user_id=$1 and wa.disabled_at is null
-             and wa.access in ('read','write')
-           join source_owner_representation_consent_records c on c.id=g.consent_id
-             and c.state in ('active','paused') and c.revoked_at is null
-             and (c.expires_at is null or c.expires_at>now())
-           join source_owner_representation_policies op on op.policy_id=g.source_owner_policy_id
-             and op.version=g.source_owner_policy_version and op.logical_memory_id=g.logical_memory_id and op.source_owner_principal_id=g.owner_principal_id and ${retainedOwnerPolicyAuthorizationSql("op")}
-           join team_representation_policies tp on tp.policy_id=g.team_policy_id
-             and tp.version=g.team_policy_version and tp.team_id=g.team_id and tp.superseded_at is null
-           join workspace_representation_policies wp on wp.policy_id=g.workspace_policy_id
-             and wp.version=g.workspace_policy_version and wp.team_id=g.team_id
-             and wp.team_workspace_id=g.team_workspace_id and wp.superseded_at is null
-           left join memory_replicas mr on mr.id=g.remote_replica_id and mr.lifecycle='active'
-             and mr.replica_role='target' and mr.encryption_scope='owner_private_replica'
-             and mr.disabled_at is null
-           left join cross_identity_sync_relationships sr on sr.local_replica_id=mr.id
-             and sr.logical_memory_id=g.logical_memory_id and sr.side='target'
-             and sr.revoked_at is null
-             and sr.state in ('processing','partially_available','ready','stale')
-           join shared_source_preview_records sp on sp.id=r.source_preview_id and sp.invalidated_at is null
-           join shared_source_artifact_records sa on sa.id=r.source_artifact_id and sa.invalidated_at is null
-           join logical_memories lm on lm.id=smi.logical_memory_id
-           left join local_captured_session_logical_memories local_memory
-             on local_memory.logical_memory_id=lm.id
-            and local_memory.owner_user_id=g.owner_user_id
-           left join sessions source_session on source_session.id=local_memory.local_session_id
-             and source_session.owner_user_id=g.owner_user_id
-          where smi.embedding_state='embedded'
-            and (
-              (g.source_kind='captured_session' and mr.id is not null and sr.id is not null
-                and local_memory.local_session_id is not null and source_session.id is not null)
-              or (g.source_kind='personal_note' and g.remote_replica_id is null
-                and local_memory.local_session_id is null)
-            )
-            and smi.embedding_model=$3 and smi.embedding_dimensions=$4 and smi.embedding_version=$5
-            and smi.team_workspace_id=$2 and smi.source_revision=r.source_revision
-            and smi.representation_policy_revision=g.fidelity_policy_revision
-            and smi.content_policy_version=g.content_policy_version
-            and smi.classifier_version=g.classifier_version
-            and r.source_owner_policy_id=g.source_owner_policy_id
-            and r.source_owner_policy_version=g.source_owner_policy_version
-            and r.team_policy_id=g.team_policy_id and r.team_policy_version=g.team_policy_version
-            and r.workspace_policy_id=g.workspace_policy_id and r.workspace_policy_version=g.workspace_policy_version
-            and ${cumulativeRepresentationAuthorizationSql("r.representation")}
-            and ${sharingReasonAuthorizesRepresentationSql()}
-            and (
-              $12::text='global'
-              or ($12::text='session' and local_memory.local_session_id=$13::uuid)
-              or ($12::text='project' and g.repository_snapshot->>'classification'='portable_repository'
-                and g.repository_snapshot->>'fingerprint'=$14)
-            )
-            and ($15::integer is null or smi.occurred_at >=
-              now() - make_interval(days => $15))
-            and ($7::timestamptz is null or smi.occurred_at >= $7)
-            and ($8::timestamptz is null or smi.occurred_at < $8)
-            and ($9::shared_memory_representation[] is null
-              or r.representation=any($9))
-            and ($10::uuid[] is null or exists (
-              select 1 from team_memory_semantic_items parent
-               where parent.id=any($10)
-                 and parent.team_workspace_id=smi.team_workspace_id
-                 and parent.logical_memory_id=smi.logical_memory_id
-                 and parent.share_grant_id=smi.share_grant_id
-                 and parent.embedding_state='embedded'
-            ))
-            and ($16::uuid[] is null or g.id=any($16))
-            and ($23::uuid is null or t.id=$23)
-            and ($17::uuid is null or (
-              t.id=$17 and t.version=$18 and tw.version=$19
-              and tm.version=$20 and wa.version=$21 and u.xmin::text=$22
-            ))
-            and not exists (
-              select 1 from team_memory_representation_records newer
-               where newer.share_grant_id=r.share_grant_id
-                 and newer.representation=r.representation
-                 and newer.consent_id=r.consent_id
-                 and newer.state in ('available','stale')
-                 and newer.source_revision>r.source_revision
-                 and ${sharingReasonAuthorizesRepresentationSql("newer")}
-            )
-          order by v.embedding <=> $6::${semanticVectorCast(input.dimensions)},smi.id
-          limit $11`,
+          `${scoredSemanticItemsSql(input.dimensions)}
+           select ranked.*, coverage.incomplete
+             from (select exists (select 1 from scored where score is null) as incomplete) coverage
+             left join (
+               select * from scored where score is not null
+                order by score desc,id
+                limit $11
+             ) ranked on true
+            order by ranked.score desc,ranked.id`,
           [
             actor.userId,
             input.teamWorkspaceId,
@@ -25892,6 +25821,8 @@ export const createSharedMemoryRepository = (
               limits.current
             )
           : { rows: [] as Row[] };
+      if (globalRows.rows[0]?.incomplete || currentRows.rows[0]?.incomplete)
+        input.reportIncompleteCoverage?.();
       // Merge pool overlap before disclosure. Independent reasons can publish
       // the same source revision in different records; retain each exact record
       // until hydration selects the currently authorized representation.
@@ -25902,6 +25833,8 @@ export const createSharedMemoryRepository = (
         ["current", currentRows.rows]
       ] as const)
         for (const row of rows) {
+          // A left join retains coverage when no compatible row exists.
+          if (row.id === null) continue;
           const key = JSON.stringify([
             row.representation_id,
             row.representation,

@@ -131,7 +131,7 @@ const currentVectors = (
   join ${embedding.table} vector on vector.memory_embedding_id=e.id
   where ${source} and e.owner_user_id=$1 and e.visibility='personal'
     and e.invalidated_at is null and e.personal_deleted_at is null
-    and ${localEmbeddingMatchSql("e", 4, true)}
+    and ${localEmbeddingMatchSql("e", 4, "recall", "vector")}
 )`;
 // A sealed Memory Event can retain more than each searchable representation
 // used. Its source manifest tells us which raw items actually contributed.

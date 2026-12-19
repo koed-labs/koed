@@ -1,4 +1,16 @@
-import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
+import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
+import { semanticMemoryEventEligibleSql } from "./approval-activity-sql.js";
+import {
+  matchingQueuedSourceSql,
+  localEmbeddingMatchSql
+} from "./embedding-provenance-sql.js";
+import {
+  deviceClaimReadySql,
+  deviceEmbeddingContractHash,
+  nodeEmbeddingTextSql,
+  nodeWorkRevisionSql,
+  embeddingTableForDimensions
+} from "./embedding-coverage.js";
 import type pg from "pg";
 
 export const CONSERVATIVE_EMBEDDING_TOKENS_PER_SECOND = 5;
@@ -109,6 +121,8 @@ export interface EmbeddingTelemetryWindow {
 }
 
 export interface EmbeddingSemanticBacklog {
+  completedSources: number;
+  blockedOnDeviceClaim: number;
   pendingMemoryEvents: number;
   pendingMemoryNodes: number;
   pendingMessages: number;
@@ -597,47 +611,84 @@ export const createEmbeddingCapacityRepository = (
 
   async getSemanticBacklog(input) {
     const result = await pool.query<{
+      completed_sources: string;
+      blocked_on_device_claim: string;
       pending_memory_events: string;
       pending_memory_nodes: string;
       pending_messages: string;
       pending_estimated_tokens: string;
       completed_measured_tokens: string;
     }>(
-      `with complete as (
-         select memory_event_id, memory_node_id, message_id,
+      `with sources as not materialized (
+         select 'memory_event' as source_type, ev.id as source_id, ev.owner_user_id,
+                ev.source_hash as current_hash, null::jsonb as summary_structured_json,
+                false as encrypted_node_text,
+                coalesce(ev.payload #>> '{metadata,embeddingContent}',ev.payload->>'content','') as text,
+                greatest(coalesce(ev.token_count, 0), 0)::bigint as tokens
+         from memory_events ev
+         where ev.invalidated_at is null and ev.personal_deleted_at is null
+           and ev.include_in_embedding and pds_session_recall_ready(ev.session_id)
+           and ${semanticMemoryEventEligibleSql("ev")}
+         union all
+         select 'memory_node', mn.id, mn.owner_user_id, ${nodeWorkRevisionSql},
+                mn.summary_structured_json, ${nodeEmbeddingTextSql},
+                greatest(coalesce(mn.summary_token_estimate, mn.source_token_estimate, 0), 0)::bigint
+         from memory_nodes mn
+         where mn.invalidated_at is null and mn.personal_deleted_at is null
+           and length(btrim(coalesce(mn.summary_text, ''))) > 0
+       ), complete as (
+         select distinct on (memory_event_id, memory_node_id, message_id, curated_memory_assertion_id, source_hash)
+                memory_event_id, memory_node_id, message_id,
                 sum(input_token_count)::bigint as measured_tokens
-         from memory_embeddings
+         from memory_embeddings me
+         join ${embeddingTableForDimensions(input.dimensions)} v on v.memory_embedding_id = me.id
+         left join sources s on s.source_id=coalesce(me.memory_event_id,me.memory_node_id)
+           and s.source_type=case when me.memory_event_id is null then 'memory_node' else 'memory_event' end
          where invalidated_at is null and personal_deleted_at is null
-           and ${localEmbeddingMatchSql("", 1)}
-         group by memory_event_id, memory_node_id, message_id, source_hash, embedding_model
+           and ((me.memory_event_id is null and me.memory_node_id is null) or (
+             me.source_hash=coalesce(s.current_hash,encode(sha256(convert_to(
+               s.source_type || ':' || s.source_id::text || ':' || s.text,'UTF8')),'hex'))
+             and ${matchingQueuedSourceSql}
+           ))
+           and ${localEmbeddingMatchSql("me", 1, "work", "v")}
+         group by memory_event_id, memory_node_id, message_id, curated_memory_assertion_id, source_hash, embedding_model, me.pds_embedding_receipt->>'artifactId'
          having count(*) = max(source_chunk_count)
+           and min(source_chunk_count) = max(source_chunk_count)
+           and (embedding_model = $1 or count(distinct embedding_source_content_hash) = 1)
            and count(distinct source_chunk_index) = max(source_chunk_count)
            and min(source_chunk_index) = 0
            and max(source_chunk_index) = max(source_chunk_count) - 1
-       ), pending_events as (
-         select event.id, greatest(coalesce(event.token_count, 0), 0)::bigint as tokens
-         from memory_events event
-         where event.invalidated_at is null and event.personal_deleted_at is null
-           and event.include_in_embedding and pds_session_recall_ready(event.session_id)
-           and not exists (select 1 from complete where memory_event_id = event.id)
-       ), pending_nodes as (
-         select node.id, greatest(coalesce(node.summary_token_estimate, node.source_token_estimate, 0), 0)::bigint as tokens
-         from memory_nodes node
-         where node.invalidated_at is null and node.personal_deleted_at is null
-           and length(btrim(coalesce(node.summary_text, ''))) > 0
-           and not exists (select 1 from complete where memory_node_id = node.id)
+         order by memory_event_id, memory_node_id, message_id, curated_memory_assertion_id, source_hash,
+                  (embedding_model = $1) desc
+       ), pending as (
+         select s.source_type,s.source_id,s.tokens from sources s
+         where not exists (
+           select 1 from complete c
+           where s.source_id=coalesce(c.memory_event_id,c.memory_node_id)
+             and s.source_type=case when c.memory_event_id is null then 'memory_node' else 'memory_event' end
+         )
        )
        select
-         (select count(*) from pending_events)::text as pending_memory_events,
-         (select count(*) from pending_nodes)::text as pending_memory_nodes,
+         (select count(*) from complete where memory_event_id is not null or memory_node_id is not null)::text as completed_sources,
+         (select count(*) from pending s where not (${deviceClaimReadySql(4)}))::text as blocked_on_device_claim,
+         (select count(*) from pending where source_type='memory_event')::text as pending_memory_events,
+         (select count(*) from pending where source_type='memory_node')::text as pending_memory_nodes,
          0::text as pending_messages,
-         ((select coalesce(sum(tokens), 0) from pending_events) +
-          (select coalesce(sum(tokens), 0) from pending_nodes))::text as pending_estimated_tokens,
+         coalesce((select sum(tokens) from pending), 0)::text as pending_estimated_tokens,
          coalesce((select sum(measured_tokens) from complete), 0)::text as completed_measured_tokens`,
-      [input.model, input.dimensions, input.version]
+      [
+        input.model,
+        input.dimensions,
+        input.version,
+        deviceEmbeddingContractHash(
+          resolveSupportedEmbeddingModelConfig(input.model)
+        )
+      ]
     );
     const row = result.rows[0]!;
     return {
+      completedSources: Number(row.completed_sources),
+      blockedOnDeviceClaim: Number(row.blocked_on_device_claim),
       pendingMemoryEvents: Number(row.pending_memory_events),
       pendingMemoryNodes: Number(row.pending_memory_nodes),
       pendingMessages: Number(row.pending_messages),

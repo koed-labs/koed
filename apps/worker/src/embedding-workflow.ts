@@ -5,12 +5,40 @@ import type {
 } from "@koed-labs/db";
 import {
   matchesEmbeddingResponse,
+  localMlxEpoch,
+  localGgufEpoch,
+  resolveSupportedEmbeddingModelConfig,
+  mlxModelKey,
   fetchBoundedJsonObject,
   teamSemanticEmbeddingGeneration,
   type KoedWorkClass
 } from "@koed-labs/shared";
 import { Agent } from "undici";
 import type { WorkerEnvConfig } from "./env-config.js";
+
+// Local provenance is asserted by the supervisor only for a verified
+// installation. Refuse to stamp a changed worker contract even then.
+function localProcessingContract(env: WorkerEnvConfig) {
+  const mlx = env.embeddingVersion === mlxModelKey;
+  const epoch = mlx ? localMlxEpoch : localGgufEpoch;
+  const verified = mlx
+    ? process.env.KOED_LOCAL_MLX_EPOCH
+    : process.env.KOED_LOCAL_GGUF_EPOCH;
+  if (verified !== epoch || (!mlx && env.embeddingVersion !== "qwen3-0.6b"))
+    return;
+  const model = resolveSupportedEmbeddingModelConfig(env.embeddingVersion);
+  if (
+    env.embeddingModelArtifactHash === model.defaultArtifactSha256 &&
+    env.embeddingDimensions === model.dimensions &&
+    env.embeddingTokenizer === model.tokenizer &&
+    env.embeddingPooling === model.pooling &&
+    env.embeddingInputTransform === model.inputTransform &&
+    env.embeddingNormalization === model.normalization &&
+    env.embeddingMaxTextChars === 200_000 &&
+    env.embeddingMaxRequestChars === 1_000_000
+  )
+    return epoch;
+}
 
 export interface EmbeddedChunk {
   inputIndex: number;
@@ -366,14 +394,29 @@ export const createEmbeddingWorkflow = (
     bodyTimeout: config.env.embeddingRequestTimeoutMs
   });
 
+  const embeddingContract = {
+    artifactClass: "memory_embedding/v1",
+    modelKey: config.env.embeddingVersion,
+    modelArtifactHash: config.env.embeddingModelArtifactHash,
+    dimensions: String(config.env.embeddingDimensions),
+    tokenizer: config.env.embeddingTokenizer,
+    inputTransform: config.env.embeddingInputTransform,
+    pooling: config.env.embeddingPooling,
+    normalization: config.env.embeddingNormalization,
+    embeddingVersion: config.env.embeddingVersion
+  } as const;
+  type LocalWork = {
+    source: EmbeddableSourceRecord;
+    policyUpdatedAt: string | null;
+  };
   const resolveHostedPersonalEmbedding = async (
     source: EmbeddableSourceRecord
-  ): Promise<"local_authority" | "imported"> => {
-    if (!source.ownerUserId) return "local_authority";
+  ): Promise<LocalWork | "imported"> => {
+    if (!source.ownerUserId) return { source, policyUpdatedAt: null };
     const repository = config.repository();
     const resolvePolicy = repository.getPersonalSourceReplicationPolicy;
     if (typeof resolvePolicy !== "function") {
-      return "local_authority";
+      return { source, policyUpdatedAt: null };
     }
     const policy = await resolvePolicy.call(repository, {
       userId: source.ownerUserId
@@ -383,7 +426,7 @@ export const createEmbeddingWorkflow = (
       policy.mode !== "hosted_personal" ||
       !policy.targetUpstreamId
     ) {
-      return "local_authority";
+      return { source, policyUpdatedAt: policy?.updatedAt ?? null };
     }
     if (
       !config.env.managedConversationApiUrl ||
@@ -408,17 +451,7 @@ export const createEmbeddingWorkflow = (
         body: JSON.stringify({
           sourceType: source.sourceType,
           sourceId: source.sourceId,
-          contract: {
-            artifactClass: "memory_embedding/v1",
-            modelKey: config.env.embeddingVersion,
-            modelArtifactHash: config.env.embeddingModelArtifactHash,
-            dimensions: String(config.env.embeddingDimensions),
-            tokenizer: config.env.embeddingTokenizer,
-            inputTransform: config.env.embeddingInputTransform,
-            pooling: config.env.embeddingPooling,
-            normalization: config.env.embeddingNormalization,
-            embeddingVersion: config.env.embeddingVersion
-          }
+          contract: embeddingContract
         })
       },
       {
@@ -433,7 +466,8 @@ export const createEmbeddingWorkflow = (
       );
     }
     if (payload.state === "imported") return "imported";
-    if (payload.state === "local_authority") return "local_authority";
+    if (payload.state === "local_authority")
+      return { source, policyUpdatedAt: policy?.updatedAt ?? null };
     if (
       payload.state === "hosted_pending" ||
       payload.state === "hosted_unavailable"
@@ -446,9 +480,17 @@ export const createEmbeddingWorkflow = (
   };
 
   const storeEmbeddings = async (
-    sources: EmbeddableSourceRecord[],
+    work: LocalWork[],
     priority: "interactive" | "background" = "background"
   ) => {
+    const sources = work.map((item) => item.source);
+    const fences = await Promise.all(
+      work.map(({ source, policyUpdatedAt }) =>
+        config
+          .repository()
+          .getEmbeddingWorkFence(source, embeddingContract, policyUpdatedAt)
+      )
+    );
     const maxRequestCharacters =
       priority === "background"
         ? Math.min(
@@ -532,11 +574,10 @@ export const createEmbeddingWorkflow = (
         if (chunks.length === 0) {
           throw new Error("embedding service returned no chunks for source");
         }
+        const contract = localProcessingContract(config.env);
         const stored = await config.repository().replaceSourceEmbeddings({
-          ...(process.env.KOED_LOCAL_GGUF_EPOCH &&
-          config.env.embeddingVersion === "qwen3-0.6b"
-            ? { localProcessingContract: process.env.KOED_LOCAL_GGUF_EPOCH }
-            : {}),
+          workFence: fences[sourceIndex]!,
+          ...(contract ? { localProcessingContract: contract } : {}),
           source,
           model: config.env.embeddingVersion,
           modelArtifactHash: config.env.embeddingModelArtifactHash,
@@ -569,7 +610,7 @@ export const createEmbeddingWorkflow = (
   const getMissingSource = async (
     sourceType: EmbeddableSourceType,
     sourceId: string
-  ): Promise<EmbeddableSourceRecord | null> => {
+  ): Promise<LocalWork | null> => {
     const source = await config
       .repository()
       .getEmbeddableSource(sourceType, sourceId);
@@ -585,13 +626,12 @@ export const createEmbeddingWorkflow = (
         version: config.env.embeddingVersion
       });
     if (currentChunkCount !== null) return null;
-    return (await resolveHostedPersonalEmbedding(source)) === "imported"
-      ? null
-      : source;
+    const work = await resolveHostedPersonalEmbedding(source);
+    return work === "imported" ? null : work;
   };
 
   const storeEmbedding = async (
-    source: EmbeddableSourceRecord,
+    source: LocalWork,
     priority: "interactive" | "background"
   ) => {
     const [stored] = await storeEmbeddings([source], priority);
@@ -781,7 +821,7 @@ export const createEmbeddingWorkflow = (
       };
     },
     async embedSources(sources, options) {
-      const missingSources: EmbeddableSourceRecord[] = [];
+      const missingSources: LocalWork[] = [];
       for (
         let offset = 0;
         offset < sources.length;
@@ -797,16 +837,16 @@ export const createEmbeddingWorkflow = (
               getMissingSource(sourceType, sourceId)
             )
           )
-        ).filter((source): source is EmbeddableSourceRecord => source !== null);
+        ).filter((source): source is LocalWork => source !== null);
         missingSources.push(...missingBatch);
       }
       for (let offset = 0; offset < missingSources.length;) {
         const first = missingSources[offset]!;
         const batchLimit =
-          first.sourceType === "memory_node"
+          first.source.sourceType === "memory_node"
             ? 1
             : config.env.embeddingBatchLimit;
-        const batch: EmbeddableSourceRecord[] = [];
+        const batch: LocalWork[] = [];
         let batchCharacters = 0;
         for (
           let index = offset;
@@ -814,16 +854,16 @@ export const createEmbeddingWorkflow = (
           index += 1
         ) {
           const candidate = missingSources[index]!;
-          if (candidate.sourceType !== first.sourceType) break;
+          if (candidate.source.sourceType !== first.source.sourceType) break;
           if (
             batch.length > 0 &&
-            batchCharacters + candidate.text.length >
+            batchCharacters + candidate.source.text.length >
               config.env.embeddingMaxRequestChars
           ) {
             break;
           }
           batch.push(candidate);
-          batchCharacters += candidate.text.length;
+          batchCharacters += candidate.source.text.length;
         }
         await options?.beforeBatch?.();
         await storeEmbeddings(batch);
@@ -852,7 +892,8 @@ export const createEmbeddingWorkflow = (
           chunks: currentChunkCount
         };
       }
-      if ((await resolveHostedPersonalEmbedding(source)) === "imported") {
+      const work = await resolveHostedPersonalEmbedding(source);
+      if (work === "imported") {
         const importedChunkCount = await config
           .repository()
           .getCurrentSourceEmbeddingChunkCount({
@@ -873,7 +914,7 @@ export const createEmbeddingWorkflow = (
         };
       }
       const stored = await storeEmbedding(
-        source,
+        work,
         workClass === "interactive_recall_question"
           ? "interactive"
           : "background"
