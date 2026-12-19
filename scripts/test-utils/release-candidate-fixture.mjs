@@ -167,9 +167,9 @@ export function shouldExitPackagedSupervisor(args) { return false; }`
 
 export const addDesktopFixture = async (
   fixture,
-  { stalePins = false } = {}
+  { stalePins = false, nativeCatalog, nativeConsumer } = {}
 ) => {
-  const source = resolve(fixture.root, "asar-source");
+  const source = mkdtempSync(resolve(fixture.root, "asar-source-"));
   const dist = resolve(source, "node_modules/@koed-labs/server/dist");
   mkdirSync(dist, { recursive: true });
   copyFileSync(
@@ -184,6 +184,17 @@ export const addDesktopFixture = async (
     resolve(dist, "component-store.js"),
     'import { productionComponentManifestCatalog } from "./component-manifest-catalog-data.js"; import { validateManifestCatalog } from "./component-manifest-catalog.js"; export const verify = () => validateManifestCatalog(productionComponentManifestCatalog);'
   );
+  if (nativeCatalog !== undefined) {
+    writeFileSync(
+      resolve(dist, "native-runtime-catalog-data.mjs"),
+      `export const productionNativeRuntimeCatalog = ${JSON.stringify(nativeCatalog)};`
+    );
+    writeFileSync(
+      resolve(dist, "native-runtime-catalog.js"),
+      nativeConsumer ??
+        readFileSync("packages/koed-server/dist/native-runtime-catalog.js")
+    );
+  }
   const resources = resolve(
     fixture.root,
     "desktop/Koed.app/Contents/Resources"
@@ -207,10 +218,10 @@ export const setupCandidate = async ({
   payload,
   native = false,
   nativePayload = "safe",
-  nativeArchivePayload = nativePayload
+  nativeArchivePayload = nativePayload,
+  mlx
 } = {}) => {
   const fixture = candidateFixture({ payload });
-  const desktopIdentity = desktop ? await addDesktopFixture(fixture) : null;
   const contents = new Map(
     readdirSync(fixture.assetsDir).map((name) => [
       name,
@@ -232,7 +243,7 @@ export const setupCandidate = async ({
     })),
     npm: fixture.identity.npm,
     runtimeIdentities: structuredClone(runtimeIdentities),
-    desktop: desktopIdentity
+    desktop: null
   };
   const input = {
     repository: expected.repository,
@@ -292,7 +303,17 @@ export const setupCandidate = async ({
           }
   };
   const result = { ...fixture, contents, expected, input, readers, release };
-  if (native) addNativeFixture(result, nativePayload, nativeArchivePayload);
+  const nativeCatalog = native
+    ? addNativeFixture(result, nativePayload, nativeArchivePayload, mlx)
+    : undefined;
+  if (desktop) {
+    expected.desktop = await addDesktopFixture(result, { nativeCatalog });
+    const name = expected.desktop.asset;
+    const bytes = readFileSync(resolve(fixture.assetsDir, name));
+    contents.set(name, bytes);
+    expected.assets.push({ name, sha256: hash(bytes) });
+    release.assets.push({ id: release.assets.length + 10, name });
+  }
   return result;
 };
 
@@ -400,28 +421,29 @@ const addApprovedMacosFixture = (
   nativePayload,
   nativeArchivePayload
 ) => {
-  const tree = resolve(fixture.root, "approved-macos-tree");
-  const evidence = resolve(fixture.root, "approved-evidence");
+  const mlx = Boolean(pin.components.swiftMlx);
+  const variant = mlx ? "mlx-" : "";
+  const artifactId = mlx ? 5 : 4;
+  const tree = resolve(fixture.root, `approved-${variant}macos-tree`);
+  const evidence = resolve(fixture.root, `approved-${variant}evidence`);
   mkdirSync(tree);
   mkdirSync(evidence);
-  const inventory = [
-    {
-      path: "file",
-      type: "file",
-      mode: 0o644,
-      bytes: Buffer.byteLength(nativePayload),
-      sha256: hash(nativePayload)
-    },
-    {
-      path: "provenance.json",
-      type: "file",
-      mode: 0o644,
-      bytes: 1,
-      sha256: hash("p")
-    }
-  ];
+  const file = (path, content, mode = 0o644) => ({
+    path,
+    type: "file",
+    mode,
+    bytes: Buffer.byteLength(content),
+    sha256: hash(content)
+  });
+  const payload = mlx
+    ? [
+        { path: "mlx", type: "directory", mode: 0o755 },
+        file("mlx/koed-mlx-server", nativePayload, 0o755),
+        file("mlx/mlx.metallib", "MTLB")
+      ]
+    : [file("file", nativePayload)];
+  const inventory = [...payload, file("provenance.json", "p")];
   const approved = hash(canonicalArtifactJson(inventory));
-  const payload = inventory.slice(0, 1);
   const recipe = {
     kind: "core",
     platform: "macos-arm64",
@@ -443,11 +465,18 @@ const addApprovedMacosFixture = (
       components: pin.components
     })}\n`
   );
-  writeFileSync(resolve(tree, "file"), nativeArchivePayload, { mode: 0o644 });
+  if (mlx) {
+    mkdirSync(resolve(tree, "mlx"));
+    writeFileSync(resolve(tree, "mlx/koed-mlx-server"), nativeArchivePayload, {
+      mode: 0o755
+    });
+    writeFileSync(resolve(tree, "mlx/mlx.metallib"), "MTLB", { mode: 0o644 });
+  } else
+    writeFileSync(resolve(tree, "file"), nativeArchivePayload, { mode: 0o644 });
   writeFileSync(resolve(tree, "native-core-manifest.json"), manifest, {
     mode: 0o644
   });
-  const archivePath = resolve(fixture.root, "macos-core.tar.gz");
+  const archivePath = resolve(fixture.root, `${variant}macos-core.tar.gz`);
   writeDeterministicTarGz({
     sourceDir: tree,
     rootName: "koed-runtime",
@@ -455,11 +484,15 @@ const addApprovedMacosFixture = (
   });
   const archive = readFileSync(archivePath);
   const name = `koed-native-core-${recipeId}-macos-arm64.tar.gz`;
-  for (const name of [...fixture.contents.keys()])
-    if (/^koed-native-core-.*-macos-arm64\.tar\.gz$/.test(name))
-      fixture.contents.delete(name);
+  if (!mlx)
+    fixture.contents.delete(
+      `koed-native-core-${pin.recipeId}-macos-arm64.tar.gz`
+    );
   fixture.contents.set(name, archive);
-  fixture.contents.set("native-core-manifest-macos-arm64.json", manifest);
+  fixture.contents.set(
+    `native-core-manifest-${variant}macos-arm64.json`,
+    manifest
+  );
   writeFileSync(
     resolve(evidence, "approved-macos-inventory.json"),
     `${canonicalArtifactJson(inventory)}\n`
@@ -480,22 +513,25 @@ const addApprovedMacosFixture = (
   );
   const zip = readFileSync(resolve(evidence, "artifact.zip"));
   const artifact = {
-    id: 4,
-    name: "koed-private-frozen-macos-native-runtime",
+    id: artifactId,
+    name: `koed-private-frozen-macos-${variant}native-runtime`,
     digest: `sha256:${hash(zip)}`
   };
   fixture.expected.artifacts.push(artifact);
   const getArtifact = fixture.readers.getArtifact;
   fixture.readers.getArtifact = async (repository, id) =>
-    id === 4
+    id === artifactId
       ? {
           ...artifact,
           expired: false,
           workflow_run: { id: 42, head_sha: fixture.expected.commit }
         }
       : getArtifact(repository, id);
+  const previousArchive = fixture.readers.getArtifactArchive;
   fixture.readers.getArtifactArchive = async (repository, id) => {
-    if (repository !== "org/repo" || id !== 4)
+    if (id !== artifactId && previousArchive)
+      return previousArchive(repository, id);
+    if (repository !== "org/repo" || id !== artifactId)
       throw new Error("Unexpected artifact request");
     return (async function* () {
       yield zip;
@@ -508,11 +544,19 @@ const addApprovedMacosFixture = (
     sha256: hash(archive),
     archiveBytes: archive.length,
     manifestSha256: hash(manifest),
-    expandedBytes: manifest.length + Buffer.byteLength(nativePayload)
+    expandedBytes: payload.reduce(
+      (total, entry) => total + (entry.bytes ?? 0),
+      manifest.length
+    )
   };
 };
 
-const addNativeFixture = (fixture, nativePayload, nativeArchivePayload) => {
+const addNativeFixture = (
+  fixture,
+  nativePayload,
+  nativeArchivePayload,
+  mlx
+) => {
   const catalog = {
     schemaVersion: 2,
     linux: {
@@ -534,6 +578,29 @@ const addNativeFixture = (fixture, nativePayload, nativeArchivePayload) => {
     nativePayload,
     nativeArchivePayload
   );
+  if (mlx) {
+    const base = catalog.macos.core;
+    const core = addApprovedMacosFixture(
+      fixture,
+      {
+        runtimeVersion: base.runtimeVersion,
+        contracts: base.contracts,
+        target: { ...base.target, minimumVersion: "26.0" },
+        components: {
+          postgres: base.components.postgres,
+          pgvector: base.components.pgvector,
+          swiftMlx: {
+            version: "0.33.0",
+            embedders: "3.33.0",
+            shaderSha256: mlx.shaderSha256 ?? hash("MTLB")
+          }
+        }
+      },
+      "swift",
+      mlx.archivePayload ?? "swift"
+    );
+    catalog.macos.mlx = { core, qualifiedHosts: [] };
+  }
   fixture.contents.set(
     "native-runtime-catalog.json",
     Buffer.from(JSON.stringify(catalog))
@@ -566,6 +633,7 @@ const addNativeFixture = (fixture, nativePayload, nativeArchivePayload) => {
     id: index + 10,
     name
   }));
+  return catalog;
 };
 
 export const verificationArgs = (fixture) => {

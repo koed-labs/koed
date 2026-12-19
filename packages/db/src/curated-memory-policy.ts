@@ -1,5 +1,9 @@
 import type pg from "pg";
-import { contributingCuratedMemorySourceSql } from "./curated-memory-source-roles.js";
+import { activeCuratedMemoryEvidencePredicate } from "@koed-labs/shared";
+export {
+  activeCuratedMemoryEvidencePredicate,
+  curatedMemoryActiveEvidenceRowsSql
+} from "@koed-labs/shared";
 import type { EnvelopeEncryptionProvider } from "@koed-labs/shared";
 import type { CuratedMemoryRepository } from "./curated-memory-repository.js";
 import {
@@ -13,77 +17,6 @@ import {
   type CuratedMemoryRepositoryContext
 } from "./curated-memory-support.js";
 import type { ActorContext, CuratedMemorySourceInput } from "./types.js";
-
-export const curatedMemoryActiveEvidenceRowsSql = (
-  assertionAlias: string,
-  prefix: string
-): string => `
-  select
-    coalesce(${prefix}_ci.session_id, ${prefix}_me.session_id, ${prefix}_node_me.session_id) as source_session_id,
-    coalesce(
-      ${prefix}_ci_session.repository_override_identity, ${prefix}_ci_session.repository_automatic_identity,
-      ${prefix}_me_session.repository_override_identity, ${prefix}_me_session.repository_automatic_identity,
-      ${prefix}_node_session.repository_override_identity, ${prefix}_node_session.repository_automatic_identity
-    ) as source_repository_identity,
-    coalesce(
-      ${prefix}_ci.event_time,
-      ${prefix}_ci.observed_at,
-      ${prefix}_ci.created_at,
-      ${prefix}_me.source_event_time,
-      ${prefix}_me.captured_at,
-      ${prefix}_me.created_at,
-      ${prefix}_node_me.source_event_time,
-      ${prefix}_node_me.captured_at,
-      ${prefix}_node_me.created_at
-    ) as source_event_time
-  from curated_memory_sources ${prefix}_cms
-  left join conversation_items ${prefix}_ci
-    on ${prefix}_ci.id = ${prefix}_cms.conversation_item_id
-    and ${prefix}_ci.owner_user_id = ${assertionAlias}.owner_user_id
-    and ${prefix}_ci.visibility = 'personal'
-    and ${prefix}_ci.personal_deleted_at is null
-    and ${prefix}_ci.memory_excluded_at is null
-  left join sessions ${prefix}_ci_session
-    on ${prefix}_ci_session.id = ${prefix}_ci.session_id
-    and ${prefix}_ci_session.owner_user_id = ${assertionAlias}.owner_user_id
-    and ${prefix}_ci_session.personal_deleted_at is null
-  left join memory_events ${prefix}_me
-    on ${prefix}_me.id = ${prefix}_cms.memory_event_id
-    and ${prefix}_me.owner_user_id = ${assertionAlias}.owner_user_id
-    and ${prefix}_me.visibility = 'personal'
-    and ${prefix}_me.invalidated_at is null
-    and ${prefix}_me.personal_deleted_at is null
-  left join sessions ${prefix}_me_session
-    on ${prefix}_me_session.id = ${prefix}_me.session_id
-    and ${prefix}_me_session.owner_user_id = ${assertionAlias}.owner_user_id
-    and ${prefix}_me_session.personal_deleted_at is null
-  left join memory_nodes ${prefix}_mn
-    on ${prefix}_mn.id = ${prefix}_cms.lcm_node_id
-    and ${prefix}_mn.owner_user_id = ${assertionAlias}.owner_user_id
-    and ${prefix}_mn.visibility = 'personal'
-    and ${prefix}_mn.invalidated_at is null
-    and ${prefix}_mn.personal_deleted_at is null
-  left join memory_node_sources ${prefix}_mns
-    on ${prefix}_mns.memory_node_id = ${prefix}_mn.id
-  left join memory_events ${prefix}_node_me
-    on ${prefix}_node_me.id = ${prefix}_mns.memory_event_id
-    and ${prefix}_node_me.owner_user_id = ${assertionAlias}.owner_user_id
-    and ${prefix}_node_me.visibility = 'personal'
-    and ${prefix}_node_me.invalidated_at is null
-    and ${prefix}_node_me.personal_deleted_at is null
-  left join sessions ${prefix}_node_session
-    on ${prefix}_node_session.id = ${prefix}_node_me.session_id
-    and ${prefix}_node_session.owner_user_id = ${assertionAlias}.owner_user_id
-    and ${prefix}_node_session.personal_deleted_at is null
-  where ${prefix}_cms.assertion_id = ${assertionAlias}.id
-    and ${contributingCuratedMemorySourceSql(`${prefix}_cms`)}
-    and coalesce(${prefix}_ci.id, ${prefix}_me.id, ${prefix}_mn.id) is not null
-`;
-
-export const activeCuratedMemoryEvidencePredicate = (
-  assertionAlias: string
-): string =>
-  `exists (${curatedMemoryActiveEvidenceRowsSql(assertionAlias, "active")})`;
 
 export const suppressCuratedMemoryWithoutActiveEvidenceWithClient = async (
   client: pg.PoolClient,

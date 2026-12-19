@@ -241,3 +241,90 @@ describe("Commander help and lightweight actions", () => {
     );
   });
 });
+
+describe("runtime compatibility", () => {
+  it.each([
+    ["status", "--check-embedding-switch", "gguf-cuda"],
+    ["status", "--check-embedding-switch", "mlx-metal", "--check-gguf-index"],
+    ["install", "--confirm-embedding-switch", "gguf-metal:stale"],
+    [
+      "install",
+      "--confirm-embedding-switch",
+      "gguf-cpu:" + "a".repeat(64),
+      "--with-cuda"
+    ],
+    [
+      "install",
+      "--confirm-embedding-switch",
+      "mlx-metal:" + "a".repeat(64),
+      "--confirm-cpu-switch",
+      "b".repeat(64)
+    ]
+  ])(
+    "rejects invalid or conflicting %s switch flags before inspecting the home",
+    async (operation, ...args) => {
+      const stdout = output();
+      const resolvePaths = vi.fn(() => {
+        throw new Error("unexpected home read");
+      });
+      expect(
+        await runKoedServerCli(
+          ["runtime", operation, "--provider", "release", "--json", ...args],
+          {
+            stdout: stdout.stream,
+            stderr: output().stream,
+            resolvePaths
+          }
+        )
+      ).toBe(1);
+      expect(JSON.parse(stdout.text())).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("Review one release target") as unknown
+      });
+      expect(resolvePaths).not.toHaveBeenCalled();
+    }
+  );
+  it.each([
+    ["mlx-metal", "gguf-metal", 0, "unqualified_pair"],
+    ["mlx-metal", "mlx-metal", 0, "exact_contract"],
+    ["private-fixture", "gguf-cpu", 1, "unknown_contract"]
+  ] as const)(
+    "checks %s against %s without accessing the home",
+    async (query, document, code, reason) => {
+      const stdout = output();
+      const stderr = output();
+      const resolvePaths = vi.fn(() => {
+        throw new Error("unexpected home read");
+      });
+      expect(
+        await runKoedServerCli(
+          [
+            "runtime",
+            "compatibility",
+            "--query",
+            query,
+            "--document",
+            document,
+            "--json"
+          ],
+          {
+            stdout: stdout.stream,
+            stderr: stderr.stream,
+            resolvePaths
+          }
+        )
+      ).toBe(code);
+      expect(resolvePaths).not.toHaveBeenCalled();
+      expect(stderr.text()).toBe("");
+      expect(JSON.parse(stdout.text())).toEqual({
+        scope: "contract_only",
+        space: "qwen3-0.6b-v1",
+        revision: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+        recall: reason,
+        work: reason,
+        import: reason
+      });
+      expect(stdout.text()).not.toContain("private-fixture");
+    }
+  );
+});

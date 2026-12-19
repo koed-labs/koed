@@ -4373,6 +4373,81 @@ process.stdin.once("data", () => {
     ).toEqual({ searchDomain: "session", sessionId: "session-1" });
   });
 
+  it("keeps Personal context and prior Team revisions out of the selected Team citation", () => {
+    const shared = {
+      sourceType: "memory_event",
+      sourceId: "same-id",
+      sourceChunkIndex: 0
+    };
+    const personal = {
+      ...shared,
+      nodeId: "owner",
+      visibility: "personal",
+      sourceRevision: 2,
+      fullCanonicalEvent: true,
+      summaryText: "Private original",
+      supportingContext: [{ text: "Private context" }]
+    };
+    const team = {
+      ...shared,
+      nodeId: "published",
+      visibility: "team",
+      sourceRevision: 2,
+      summaryText: "Approved excerpt"
+    };
+    const previous = {
+      ...team,
+      nodeId: "previous",
+      sourceRevision: 1,
+      summaryText: "Old excerpt"
+    };
+    const candidates = mergeMemoryAnswerCandidateLists(
+      [],
+      [
+        {
+          query: "first",
+          stage: "fresh_pending_search",
+          hits: [personal, previous, team]
+        },
+        { query: "second", stage: "raw_fallback_search", hits: [team] }
+      ]
+    );
+    expect(candidates).toHaveLength(3);
+    const selected = evidenceSelectedByAnswer(candidates, {
+      ...answerObject("excerpt"),
+      evidence: [
+        {
+          source_type: "memory_event",
+          source_id: "same-id",
+          source_chunk_index: 0,
+          visibility: "team",
+          node_id: "published"
+        }
+      ]
+    } as StructuredMemoryAnswer);
+    expect(selected).toHaveLength(1);
+    expect(selected[0]).toMatchObject({
+      ...team,
+      retrievalContributions: [{ query: "first" }, { query: "second" }]
+    });
+    expect(JSON.stringify(selected)).not.toMatch(
+      /Private|Old excerpt|previous|owner/
+    );
+    expect(() =>
+      evidenceSelectedByAnswer(candidates, {
+        ...answerObject("excerpt"),
+        evidence: [
+          {
+            source_type: "memory_event",
+            source_id: "same-id",
+            source_chunk_index: 0,
+            visibility: "team"
+          }
+        ]
+      } as StructuredMemoryAnswer)
+    ).toThrow("without resolvable supporting evidence");
+  });
+
   it("deduplicates candidates by source chunk and retains RRF contributions", () => {
     const fused = mergeMemoryAnswerCandidateLists(
       [],
@@ -4508,6 +4583,7 @@ process.stdin.once("data", () => {
             sourceId: "pseudonymous-source-1",
             position: 7,
             canonicalSourceIdentity,
+            payload: { sourceRevision: 7 },
             text: "Expanded source"
           }
         ]
@@ -4520,6 +4596,8 @@ process.stdin.once("data", () => {
           sourceType: "memory_node",
           sourceId: "pseudonymous-source-1",
           sourceChunkIndex: 7,
+          visibility: "team",
+          sourceRevision: 7,
           canonicalSourceIdentity,
           summaryText: "Search hit"
         }
@@ -5531,6 +5609,48 @@ process.stdin.once("data", () => {
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain("canonical-share-grant-id");
     expect(serialized).not.toContain("canonical-representation-id");
+  });
+
+  it("keeps an authorised Team hit and reports incomplete coverage in the same first pass", async () => {
+    const result = await runScriptedMemoryAnswerFirstPass({
+      client: {
+        async search() {
+          return {
+            hits: [
+              {
+                sourceType: "memory_event",
+                sourceId: "published",
+                sourceRevision: 3,
+                visibility: "team",
+                sourceChunkIndex: 0,
+                summaryText: "Permitted excerpt"
+              }
+            ],
+            retrieval: {
+              retrievalMode: "semantic_vector",
+              semanticRetrievalComplete: false,
+              semanticRetrievalError:
+                "Some shared memories could not be searched with the selected embedding model."
+            }
+          };
+        },
+        async expand() {
+          throw new Error("unused");
+        }
+      },
+      query: "What changed?",
+      retrievalScope: "team",
+      searchDomain: "global",
+      teamWorkspaceId: "fixture",
+      limit: 5,
+      maxSearches: 2
+    });
+    expect(result.evidence).toMatchObject([
+      { sourceId: "published", visibility: "team", sourceRevision: 3 }
+    ]);
+    expect(result.errors).toEqual([
+      expect.stringMatching(/incomplete.*Some shared memories/)
+    ]);
   });
 
   it("propagates semantic-stage incompleteness instead of treating it as absence", async () => {

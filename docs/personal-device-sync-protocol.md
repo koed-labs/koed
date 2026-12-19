@@ -579,6 +579,69 @@ artifact's canonical full-source text hash and portable source hash. This
 proves every chunk belongs to the receiver's exact logical source without
 requiring the database importer to reproduce llama-server token boundaries.
 
+[ADR 0071](adr/0071-embedding-space-compatibility.md) separates permission to
+import a vector, use it for Recall and count it as completed work. The
+release policy currently grants no GGUF ↔ MLX permissions. A local runtime
+switch or device enrollment alone grants none of these permissions.
+
+For a qualified pair, the sender can include a signed `processing` object
+in a `memory_embedding/v1` item. It records the processing contract digest,
+policy revision and input token count. One claim covers a complete source.
+The sender signs its ordered chunks in one artifact, even when a candidate
+limit would otherwise split the source. All chunks must carry the same
+pinned processing contract, rule, source identity, closure and chunk count.
+Ordinals start at zero and must be contiguous. The receiver verifies each
+input hash and checks the concatenated excerpts against the canonical text,
+allowing only whitespace trimmed at chunk boundaries.
+
+The wire proof and work claim bind the full policy revision. The local
+receipt keeps the signed revision as `admissionRule` and binds `rule` to
+the approved import direction and exact processing contracts. Reads still
+require current import permission and valid source, artifact, membership and
+key evidence. Cross-runtime Recall and work each require their own current
+permission. An unrelated release change cannot grant a new use. Older
+receipts bound to a full revision require that same revision.
+
+If the last peer permission disappears, Personal Recall still checks for
+active imported receipts using the owner index. The usual scope and
+lifecycle checks determine which sources count towards coverage. A source
+without an eligible representation makes that search incomplete. Each User’s coverage
+excludes receipts owned by anyone else.
+
+A historical row admitted for local Recall alone cannot
+supply that evidence. Without the object, the existing exact-contract path
+applies. A receiver that cannot validate the object must reject the
+derivative. Senders must never strip it to obtain acceptance. The signed
+source package is unchanged and can still replicate independently.
+
+When both directions qualify for all three uses, the signed acquisition
+request includes a rule revision and an opaque token binding the group,
+revision, both exact work identities and canonical input digest. The relay
+serializes competing claims within the group. It preserves the original
+claimant, work identity, contract, lease and generation. Before publishing,
+the sender locks the local source mapping and embedding rows, checks the
+owner, source closure and contract again and verifies that the claim is
+still live after staging all chunks. A matching active
+claim or completed artifact prevents a second computation while delivery
+is pending. The relay does not receive the input text or vector.
+
+Before accepting the signed evidence, the receiver authenticates a request
+to `POST /v1/personal-device-sync/relay/semantic-work/claims/verify-embedding`.
+It checks the completed artifact ID against the group, producer, generation,
+work identity and contract. The import transaction rechecks the enrolled
+key, leased inbox package, retained source, canonical text, vector and
+policy. All chunks, mappings and the retained result commit together.
+If the inbox lease expires during import the transaction rolls back.
+Each local receipt binds the artifact, enrolled signing key, chunk position,
+token count, source and input digests and stored vector bytes. Replay
+requires a match for every chunk. A damaged chunk prevents work reuse
+and a verified switch. Independently valid excerpts can still appear in
+partial Recall. The producer remains the sending device.
+Offline use checks the receipt against locally known membership, artifact
+state and source closure, including after a runtime switch. Revocation
+takes effect locally once received. Replaying an acknowledgement cannot
+create another vector or restore a revoked result.
+
 `modelArtifactHash` and embedding `sourceHash` use lowercase SHA-256 hex because
 they bind the installed model artifact and local embedding-source contract.
 Logical identities, source-content hashes, source-text hashes, vector hashes,
@@ -625,6 +688,20 @@ advertise or claim competing embedding work for that hosted-authority
 partition. Local authority resumes only after the policy is explicitly
 disabled or retargeted;
 an approximate model match or stale capability cannot admit the work.
+
+A signed Memory Event can arrive before local Projection has built the
+conversation display. Import and Projection take the same session lock.
+Projection still builds display rows. It skips a semantic chunk only when
+the accepted event covers the same ordered source items for the same owner
+and Session, with matching policy, version, token counter, boundaries,
+content, embedding input and LCM input. A changed input or policy still
+requires local processing. A match alone grants no embedding permission.
+
+For `memory_event/v1`, Projection serializes integer token counts, chunk
+positions, source counts and item offsets as decimal strings, including
+positions inside the semantic item manifest. The receiver restores safe
+integers in those local fields after signature verification. IDs and source
+text retain their original types. This uses the existing v1 encoding.
 
 Materialized replica source identity, provenance, ordering, and source payload
 remain immutable. Local Projection may update only its allowlisted processing
@@ -1041,9 +1118,11 @@ sequence as signed authority floor. It stores no Memory plaintext, raw source
 ID, fingerprint, or key.
 
 The accompanying `tombstone` group statement body commits the finalized
-`tombstoneHash` and exact `deletionFloorToken`. Receivers also verify that the
-tombstone draft's `statementHash` equals the statement's `previousHash`; a
-valid record and valid statement cannot be recombined across lifecycle actions.
+`tombstoneHash` and exact `deletionFloorToken`. The receiver verifies both
+signatures against the same enrolled author or recovery key and checks the
+Authority countersignatures. Each device uses its own key to acknowledge
+the deletion. The tombstone draft's `statementHash` must equal the
+statement's `previousHash` to prevent recombining unrelated actions.
 
 V1 deletion is irreversible for that exact `logicalMemoryId`/floor token until
 irreversible group purge. Receiver fetches and verifies signed Authority floors

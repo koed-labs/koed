@@ -1,3 +1,9 @@
+import {
+  localGgufEpoch,
+  localMlxEpoch,
+  mlxModelKey,
+  resolveSupportedEmbeddingModelConfig
+} from "@koed-labs/shared";
 import { describe, expect, it, vi } from "vitest";
 import type {
   EmbeddableSourceRecord,
@@ -345,12 +351,84 @@ const jsonResponse = (body: Record<string, unknown>, status = 200) => {
 };
 
 describe("embedding workflow", () => {
+  it.each([
+    ["qwen3-0.6b", "KOED_LOCAL_GGUF_EPOCH", localGgufEpoch],
+    [mlxModelKey, "KOED_LOCAL_MLX_EPOCH", localMlxEpoch]
+  ] as const)(
+    "stamps only supervised, canonical %s writes",
+    async (key, variable, epoch) => {
+      const model = resolveSupportedEmbeddingModelConfig(key);
+      const vector = Array.from({ length: model.dimensions }, (_, index) =>
+        Number(index === 0)
+      );
+      const write = vi
+        .fn<MemorySourceRepository["replaceSourceEmbeddings"]>()
+        .mockResolvedValue({ ids: ["result"], inserted: true });
+      const repository = {
+        getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
+        getEmbeddableSource: vi.fn().mockResolvedValue(source),
+        getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
+        replaceSourceEmbeddings: write
+      } as unknown as MemorySourceRepository;
+      try {
+        for (const [stamp, maxChars, expected] of [
+          [epoch, 200000, epoch],
+          ["wrong", 200000, undefined],
+          [epoch, 500, undefined],
+          [undefined, 200000, undefined]
+        ] as const) {
+          vi.stubEnv(variable, stamp);
+          const workflow = createEmbeddingWorkflow({
+            env: {
+              ...workerEnv,
+              embeddingVersion: key,
+              embeddingDimensions: model.dimensions,
+              embeddingMaxTextChars: maxChars,
+              embeddingModelArtifactHash: model.defaultArtifactSha256,
+              embeddingTokenizer: model.tokenizer,
+              embeddingInputTransform: model.inputTransform,
+              embeddingPooling: model.pooling,
+              embeddingNormalization: model.normalization
+            },
+            fetchFn: vi.fn().mockResolvedValue(
+              jsonResponse({
+                model: key,
+                artifactHash: model.defaultArtifactSha256,
+                dimensions: model.dimensions,
+                vectors: [vector],
+                chunks: [
+                  {
+                    inputIndex: 0,
+                    chunkIndex: 0,
+                    chunkCount: 1,
+                    text: "Source text",
+                    vector
+                  }
+                ]
+              })
+            ),
+            repository: () => repository
+          });
+          await workflow.embedSource("memory_event", "event-1");
+          expect(write).toHaveBeenCalledTimes(1);
+          expect(write.mock.calls[0]![0].localProcessingContract).toBe(
+            expected
+          );
+          write.mockClear();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
   it("imports the hosted Personal artifact without local model inference", async () => {
     const getCurrentSourceEmbeddingChunkCount = vi
       .fn()
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(1);
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount,
       getPersonalSourceReplicationPolicy: vi.fn().mockResolvedValue({
@@ -386,6 +464,7 @@ describe("embedding workflow", () => {
 
   it("does not fall back to local inference while hosted authority is pending", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       getPersonalSourceReplicationPolicy: vi.fn().mockResolvedValue({
@@ -431,6 +510,7 @@ describe("embedding workflow", () => {
         targetUpstreamId: null
       });
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       getPersonalSourceReplicationPolicy,
@@ -493,6 +573,7 @@ describe("embedding workflow", () => {
 
   it("fails before inference when hosted authority lacks its local API bridge", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       getPersonalSourceReplicationPolicy: vi.fn().mockResolvedValue({
@@ -520,6 +601,7 @@ describe("embedding workflow", () => {
 
   it("uses validated chunk token counts when usage metadata is absent", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi
@@ -562,6 +644,7 @@ describe("embedding workflow", () => {
       .mockClear()
       .mockResolvedValue({ ids: ["embedding-1"], inserted: true });
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource,
       getCurrentSourceEmbeddingChunkCount,
       replaceSourceEmbeddings
@@ -640,6 +723,7 @@ describe("embedding workflow", () => {
 
   it("keeps live capture embedding work in the background lane", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi
@@ -687,6 +771,7 @@ describe("embedding workflow", () => {
   it("yields between bounded background embedding requests", async () => {
     const longSource = { ...source, text: "x".repeat(9_000) };
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(longSource),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi.fn().mockResolvedValue({
@@ -735,6 +820,7 @@ describe("embedding workflow", () => {
 
   it("rejects invalid embedding service payloads", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi.fn()
@@ -758,6 +844,7 @@ describe("embedding workflow", () => {
 
   it("rejects a valid-dimensional response from the wrong model", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi.fn()
@@ -791,6 +878,7 @@ describe("embedding workflow", () => {
 
   it("keeps execution token totals separate from chunk tokenizer counts", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi
@@ -830,8 +918,34 @@ describe("embedding workflow", () => {
     );
   });
 
+  it("does not infer when the work authority cannot confirm the claim", async () => {
+    const repository = {
+      getEmbeddableSource: vi.fn().mockResolvedValue(source),
+      getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
+      getEmbeddingWorkFence: vi
+        .fn()
+        .mockRejectedValue(new Error("lease unavailable")),
+      replaceSourceEmbeddings: vi.fn()
+    } as unknown as MemorySourceRepository;
+    const fetchFn = vi.fn();
+    const workflow = createEmbeddingWorkflow({
+      env: workerEnv,
+      fetchFn,
+      repository: () => repository
+    });
+    await expect(
+      workflow.embedSource(source.sourceType, source.sourceId)
+    ).rejects.toThrow("lease unavailable");
+    await expect(workflow.embedSources([source])).rejects.toThrow(
+      "lease unavailable"
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(repository.replaceSourceEmbeddings).not.toHaveBeenCalled();
+  });
+
   it("reuses a complete current embedding without calling the service", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(2),
       replaceSourceEmbeddings: vi.fn()
@@ -862,6 +976,7 @@ describe("embedding workflow", () => {
       sourceHash: "hash-2"
     };
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi
         .fn()
         .mockImplementation((_sourceType, sourceId) =>
@@ -952,6 +1067,7 @@ describe("embedding workflow", () => {
         }
       );
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource,
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(1),
       replaceSourceEmbeddings: vi.fn()
@@ -977,6 +1093,7 @@ describe("embedding workflow", () => {
 
   it("rejects incomplete or misindexed embedding chunks", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi.fn()
@@ -1010,6 +1127,7 @@ describe("embedding workflow", () => {
 
   it("accepts complete multi-chunk output for one oversized source", async () => {
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(source),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi.fn().mockResolvedValue({
@@ -1070,6 +1188,7 @@ describe("embedding workflow", () => {
   it("renews caller state before every bounded embedding batch", async () => {
     const secondSource = { ...source, sourceId: "event-2" };
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi
         .fn()
         .mockResolvedValueOnce(source)
@@ -1123,6 +1242,7 @@ describe("embedding workflow", () => {
       text: id.repeat(4)
     }));
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi
         .fn()
         .mockResolvedValueOnce(sources[0])
@@ -1180,6 +1300,7 @@ describe("embedding workflow", () => {
       text: "abcd😀efghij"
     };
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi.fn().mockResolvedValue(oversizedSource),
       getCurrentSourceEmbeddingChunkCount: vi.fn().mockResolvedValue(null),
       replaceSourceEmbeddings: vi.fn().mockResolvedValue({
@@ -1272,6 +1393,7 @@ describe("embedding workflow", () => {
       }
     ];
     const repository = {
+      getEmbeddingWorkFence: vi.fn().mockResolvedValue("fixture"),
       getEmbeddableSource: vi
         .fn()
         .mockResolvedValueOnce(nodes[0])

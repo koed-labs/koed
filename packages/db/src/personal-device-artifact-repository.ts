@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import pg from "pg";
 import {
+  canonicalizePdsJson,
+  verifyPdsArtifactRecord,
   pdsArtifactCompatibilityHash,
+  pdsEmbeddingPair,
+  pdsEmbeddingCoversText,
   pdsPortableLcmNodeContentHash,
   pdsPortableLcmNodeId,
   pdsPortableMemoryEventContentHash,
@@ -23,6 +27,7 @@ import {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   TOKEN_COUNTER_CONTRACT_VERSION
 } from "@koed-labs/core";
+import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
 import { embeddingTableForDimensions } from "./embedding-coverage.js";
 import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
 import { semanticMemoryEventEligibleSql } from "./approval-activity-sql.js";
@@ -67,7 +72,10 @@ export interface PdsClaimedArtifactOutboxEntry {
 }
 
 export interface PdsPortableMemoryEmbeddingCandidate {
-  localMemoryEmbeddingId: string;
+  chunks: Array<{
+    localMemoryEmbeddingId: string;
+    embedding: PdsPortableMemoryEmbeddingV1;
+  }>;
   localSessionId: string;
   groupId: string;
   sourcePackageId: string;
@@ -76,7 +84,6 @@ export interface PdsPortableMemoryEmbeddingCandidate {
   sourceClosureHash: string;
   workIdentity: string;
   compatibilityContract: PdsEmbeddingContractV1;
-  embedding: PdsPortableMemoryEmbeddingV1;
 }
 
 export interface PdsMemoryEmbeddingClaimCandidate {
@@ -195,7 +202,7 @@ export interface PersonalDeviceArtifactRepository {
     groupId: string;
     localSessionId: string;
     localMemoryEventId?: string;
-    localMemoryEmbeddingId?: string;
+    localMemoryEmbeddingIds?: string[];
     localMemoryNodeId?: string;
     record: PdsArtifactRecord;
     transportManifestHash: string;
@@ -211,6 +218,7 @@ export interface PersonalDeviceArtifactRepository {
       artifactId: string;
       workIdentity: string;
       claimGeneration: string;
+      boundEmbedding: boolean;
     }>
   >;
   markPdsArtifactClaimCompleted(input: {
@@ -252,6 +260,7 @@ export interface PersonalDeviceArtifactRepository {
     retryAt: Date;
   }): Promise<boolean>;
   importPdsPortableArtifact(input: {
+    verifiedCompletionId?: string;
     userId: string;
     groupId: string;
     inboxId: string;
@@ -320,6 +329,46 @@ const portableMetadataKeys = new Set([
   "logicalSourceIds"
 ]);
 
+// PDS v1 encodes integers as decimal strings. Convert only the fields
+// owned by Projection, leaving IDs, user text and unknown values alone.
+const chunkNumbers = [
+  "tokenCount",
+  "sourceChunkIndex",
+  "sourceChunkCount",
+  "sourceItemCount"
+];
+const itemNumbers = [
+  "sourceSequence",
+  "offsetStart",
+  "offsetEnd",
+  "itemSplitIndex",
+  "itemSplitCount",
+  "originalItemTokenCount"
+];
+function projectionNumbers(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+  direction: "send" | "receive"
+) {
+  for (const key of keys) {
+    const value = record[key];
+    if (
+      direction === "send" &&
+      typeof value === "number" &&
+      Number.isSafeInteger(value) &&
+      value >= 0
+    )
+      record[key] = String(value);
+    if (
+      direction === "receive" &&
+      typeof value === "string" &&
+      /^(0|[1-9][0-9]*)$/.test(value) &&
+      Number.isSafeInteger(Number(value))
+    )
+      record[key] = Number(value);
+  }
+}
+
 const portableMemoryEventMetadata = (
   value: unknown,
   sourceOrdinalsByItemId: Map<string, string>
@@ -329,6 +378,7 @@ const portableMemoryEventMetadata = (
   const portable = Object.fromEntries(
     Object.entries(metadata).filter(([key]) => portableMetadataKeys.has(key))
   );
+  projectionNumbers(portable, chunkNumbers, "send");
   if (Array.isArray(metadata.semanticItemManifest)) {
     portable.semanticItemManifest = metadata.semanticItemManifest.map(
       (item: unknown) => {
@@ -342,6 +392,7 @@ const portableMemoryEventMetadata = (
           : [];
         const { sourceIds: _sourceIds, ...rest } = sourceItem;
         void _sourceIds;
+        projectionNumbers(rest, itemNumbers, "send");
         return {
           ...rest,
           sourceOrdinals: sourceIds
@@ -572,18 +623,28 @@ export const createPersonalDeviceArtifactRepository = (
            on vector.memory_embedding_id=embedding.id
          where embedding.invalidated_at is null
            and embedding.personal_deleted_at is null
-           and embedding.embedding_model=$3
-           and embedding.embedding_dimensions=$4
-           and embedding.embedding_version=$5
-           and embedding.model_artifact_hash=$6
-           and embedding.tokenizer=$7 and embedding.input_transform=$8
-           and embedding.pooling=$9 and embedding.normalization=$10
+           and embedding.owner_user_id=$1 and embedding.visibility='personal'
+           and ${localEmbeddingMatchSql("embedding", 3, "work", "vector")}
+           and ((embedding.embedding_model=$3 and embedding.model_artifact_hash=$6
+             and embedding.tokenizer=$7 and embedding.input_transform=$8
+             and embedding.pooling=$9 and embedding.normalization=$10)
+             or (embedding.embedding_model<>$3 and embedding.pds_embedding_receipt is not null
+               and exists (select 1 from pds_memory_embedding_mappings pm
+                 join personal_device_groups pg on pg.id=pm.group_id
+                 where pm.memory_embedding_id=embedding.id and pg.group_id=$2
+                  and pm.logical_source_id=source.logical_source_id
+                  and pm.source_content_hash=source.source_content_hash)))
            and (
              (source.local_source_type='memory_event'
                and embedding.memory_event_id=source.local_source_id)
              or (source.local_source_type='lcm_node'
                and embedding.memory_node_id=source.local_source_id)
            )
+         group by embedding.embedding_model,embedding.pds_embedding_receipt->>'artifactId'
+         having min(embedding.source_chunk_count)=max(embedding.source_chunk_count)
+           and count(*)=min(embedding.source_chunk_count)
+           and count(distinct embedding.source_chunk_index)=count(*)
+           and min(embedding.source_chunk_index)=0 and max(embedding.source_chunk_index)=count(*)-1
        )
        order by local_source_type,local_source_id limit $11`,
       [
@@ -620,280 +681,206 @@ export const createPersonalDeviceArtifactRepository = (
     const dimensions = Number(input.contract.dimensions);
     const vectorTable = embeddingTableForDimensions(dimensions);
     const contractHash = pdsArtifactCompatibilityHash(input.contract);
-    const result = await pool.query<{
-      local_memory_embedding_id: string;
-      local_source_id: string;
-      local_session_id: string;
-      logical_source_id: string;
-      source_content_hash: string;
-      source_fingerprint: string;
-      source_closure_hash: string;
-      package_id: string;
-      source_manifest_hash: string;
-      source_chunk_index: number;
-      source_chunk_count: number;
-      source_hash: string;
-      source_text: string;
-      vector_text: string;
-    }>(
-      `select me.id as local_memory_embedding_id,ev.id as local_source_id,
-         ev.session_id as local_session_id,
-         pem.logical_event_id as logical_source_id,
-         pem.content_hash as source_content_hash,pem.source_fingerprint,
-         pem.source_closure_hash,p.package_id,p.source_manifest_hash,
-         me.source_chunk_index,me.source_chunk_count,me.source_hash,
-         me.source_text,v.embedding::text as vector_text
+    const pair = pdsEmbeddingPair("import", "send");
+    if (pair && pair.contractHash !== contractHash) return [];
+    const candidates: PdsPortableMemoryEmbeddingCandidate[] = [];
+    for (const kind of ["memory_event", "lcm_node"] as const) {
+      const event = kind === "memory_event";
+      const sourceColumn = event ? "memory_event_id" : "memory_node_id";
+      const logicalColumn = event ? "logical_event_id" : "logical_node_id";
+      // Limit by rows, but always finish the last source. Each candidate
+      // has one retained closure, one claim and one signed result.
+      const result = await pool.query<{
+        local_memory_embedding_id: string;
+        local_source_id: string;
+        local_session_id: string;
+        logical_source_id: string;
+        source_content_hash: string;
+        source_fingerprint: string;
+        source_closure_hash: string;
+        package_id: string;
+        source_manifest_hash: string;
+        source_chunk_index: number;
+        source_chunk_count: number;
+        source_hash: string;
+        source_text: string;
+        vector_text: string;
+        local_processing_contract: string | null;
+        input_token_count: number | null;
+        embedding_source_content_hash: string;
+        embedding_input_hash: string;
+      }>(
+        `select me.id as local_memory_embedding_id,src.id as local_source_id,
+         src.session_id as local_session_id,mapping.${logicalColumn} as logical_source_id,
+         mapping.content_hash as source_content_hash,mapping.source_fingerprint,
+         mapping.source_closure_hash,p.package_id,p.source_manifest_hash,
+         me.source_chunk_index,me.source_chunk_count,me.source_hash,me.source_text,
+         me.local_processing_contract,me.input_token_count,me.embedding_source_content_hash,
+         me.embedding_input_hash,v.embedding::text as vector_text
        from memory_embeddings me
-       join memory_events ev on ev.id=me.memory_event_id
-       join pds_memory_event_mappings pem on pem.memory_event_id=ev.id
-       join personal_device_groups g on g.id=pem.group_id
-       join local_personal_identities i on i.id=g.local_personal_identity_id
-       join pds_retained_packages p on p.group_id=g.id
-         and p.source_fingerprint=pem.source_fingerprint
-         and p.source_closure_hash=pem.source_closure_hash and p.state='ready'
-       join ${vectorTable} v on v.memory_embedding_id=me.id
-       where i.owner_user_id=$1 and g.group_id=$2 and g.state='active'
-         and me.owner_user_id=$1 and me.visibility='personal'
-         and me.invalidated_at is null and me.personal_deleted_at is null
-         and ev.invalidated_at is null and ev.personal_deleted_at is null
-         and me.embedding_model=$3 and me.embedding_dimensions=$4
-         and me.embedding_version=$5 and me.model_artifact_hash=$6
-         and me.tokenizer=$7 and me.input_transform=$8
-         and me.pooling=$9 and me.normalization=$10
-         and me.source_text<>'[koed encrypted embedding source]'
-         and not exists (
-           select 1 from pds_memory_embedding_mappings mapped
-           where mapped.memory_embedding_id=me.id
-         )
-       order by ev.source_event_time,me.source_chunk_index,me.id
-       limit $11`,
-      [
-        input.userId,
-        input.groupId,
-        input.contract.modelKey,
-        dimensions,
-        input.contract.embeddingVersion,
-        input.contract.modelArtifactHash,
-        input.contract.tokenizer,
-        input.contract.inputTransform,
-        input.contract.pooling,
-        input.contract.normalization,
-        limit
-      ]
-    );
-    const eventCandidates = await Promise.all(
-      result.rows.map(async (row) => {
-        const vector = JSON.parse(row.vector_text) as unknown;
-        if (
-          !Array.isArray(vector) ||
-          vector.length !== dimensions ||
-          vector.some((value) => typeof value !== "number")
-        ) {
-          throw new Error("PDS portable embedding vector is invalid");
-        }
-        const typedVector = vector as number[];
-        const portableVector = typedVector.map(String);
-        const vectorHash = pdsPortableEmbeddingVectorHash(portableVector);
-        const sourceTextHash = createHash("sha256")
-          .update(row.source_text)
-          .digest("base64url");
-        const canonicalSource = await dependencies.getEmbeddableSource(
-          "memory_event",
-          row.local_source_id
-        );
-        if (!canonicalSource || canonicalSource.ownerUserId !== input.userId) {
-          throw new Error("PDS portable embedding source is unavailable");
-        }
-        const canonicalSourceTextHash = createHash("sha256")
-          .update(canonicalSource.text)
-          .digest("base64url");
-        const sourceHash = pdsPortableEmbeddingSourceHash({
-          logicalSourceType: "memory_event",
-          logicalSourceId: row.logical_source_id,
-          sourceContentHash: row.source_content_hash,
-          canonicalSourceTextHash
-        });
-        const logicalEmbeddingId = pdsPortableMemoryEmbeddingId({
-          logicalSourceType: "memory_event",
-          logicalSourceId: row.logical_source_id,
-          sourceContentHash: row.source_content_hash,
-          sourceChunkIndex: String(row.source_chunk_index),
-          sourceChunkCount: String(row.source_chunk_count),
-          canonicalSourceTextHash,
-          compatibilityContractHash: contractHash,
-          vectorHash
-        });
-        return {
-          localMemoryEmbeddingId: row.local_memory_embedding_id,
-          localSessionId: row.local_session_id,
-          groupId: input.groupId,
-          sourcePackageId: row.package_id,
-          sourceManifestHash: row.source_manifest_hash,
-          sourceFingerprint: row.source_fingerprint,
-          sourceClosureHash: row.source_closure_hash,
-          workIdentity: pdsPortableMemoryEmbeddingWorkIdentity({
-            logicalSourceType: "memory_event",
-            logicalSourceId: row.logical_source_id,
-            sourceContentHash: row.source_content_hash,
-            compatibilityContractHash: contractHash
-          }),
-          compatibilityContract: input.contract,
-          embedding: {
-            logicalEmbeddingId,
-            logicalSourceType: "memory_event" as const,
-            logicalSourceId: row.logical_source_id,
-            sourceContentHash: row.source_content_hash,
-            sourceChunkIndex: String(row.source_chunk_index),
-            sourceChunkCount: String(row.source_chunk_count),
-            sourceHash,
-            canonicalSourceTextHash,
-            sourceText: row.source_text,
-            sourceTextHash,
-            vector: portableVector,
-            vectorHash
-          }
-        };
-      })
-    );
-    const remaining = Math.max(0, limit - eventCandidates.length);
-    if (remaining === 0) return eventCandidates;
-    const nodeResult = await pool.query<{
-      local_memory_embedding_id: string;
-      local_source_id: string;
-      local_session_id: string;
-      logical_source_id: string;
-      source_content_hash: string;
-      source_fingerprint: string;
-      source_closure_hash: string;
-      package_id: string;
-      source_manifest_hash: string;
-      source_chunk_index: number;
-      source_chunk_count: number;
-      source_hash: string;
-      source_text: string;
-      vector_text: string;
-    }>(
-      `select me.id as local_memory_embedding_id,node.id as local_source_id,
-         node.session_id as local_session_id,mapping.logical_node_id
-           as logical_source_id,mapping.content_hash as source_content_hash,
-         mapping.source_fingerprint,mapping.source_closure_hash,
-         p.package_id,p.source_manifest_hash,me.source_chunk_index,
-         me.source_chunk_count,me.source_hash,me.source_text,
-         v.embedding::text as vector_text
-       from memory_embeddings me
-       join memory_nodes node on node.id=me.memory_node_id
-       join pds_lcm_node_mappings mapping on mapping.memory_node_id=node.id
+       join ${event ? "memory_events" : "memory_nodes"} src on src.id=me.${sourceColumn}
+       join ${event ? "pds_memory_event_mappings" : "pds_lcm_node_mappings"} mapping
+         on mapping.${sourceColumn}=src.id
        join personal_device_groups g on g.id=mapping.group_id
        join local_personal_identities i on i.id=g.local_personal_identity_id
-       join pds_retained_packages p on p.group_id=g.id
-         and p.source_fingerprint=mapping.source_fingerprint
-         and p.source_closure_hash=mapping.source_closure_hash
-         and p.state='ready'
+       join lateral (
+         select rp.package_id,rp.source_manifest_hash from pds_retained_packages rp
+         where rp.group_id=g.id and rp.source_fingerprint=mapping.source_fingerprint
+           and rp.source_closure_hash=mapping.source_closure_hash and rp.state='ready'
+         order by rp.source_sequence::numeric desc,rp.id limit 1
+       ) p on true
        join ${vectorTable} v on v.memory_embedding_id=me.id
        where i.owner_user_id=$1 and g.group_id=$2 and g.state='active'
          and me.owner_user_id=$1 and me.visibility='personal'
+         and src.owner_user_id=$1 and src.visibility='personal'
          and me.invalidated_at is null and me.personal_deleted_at is null
-         and node.invalidated_at is null and node.personal_deleted_at is null
+         and src.invalidated_at is null and src.personal_deleted_at is null
          and me.embedding_model=$3 and me.embedding_dimensions=$4
          and me.embedding_version=$5 and me.model_artifact_hash=$6
          and me.tokenizer=$7 and me.input_transform=$8
          and me.pooling=$9 and me.normalization=$10
          and me.source_text<>'[koed encrypted embedding source]'
+         and me.pds_embedding_receipt is null
+         and ($12::text is null or me.local_processing_contract=$12)
          and not exists (
            select 1 from pds_memory_embedding_mappings mapped
            where mapped.memory_embedding_id=me.id
          )
-       order by node.source_span_start,me.source_chunk_index,me.id
-       limit $11`,
-      [
-        input.userId,
-        input.groupId,
-        input.contract.modelKey,
-        dimensions,
-        input.contract.embeddingVersion,
-        input.contract.modelArtifactHash,
-        input.contract.tokenizer,
-        input.contract.inputTransform,
-        input.contract.pooling,
-        input.contract.normalization,
-        remaining
-      ]
-    );
-    const nodeCandidates = await Promise.all(
-      nodeResult.rows.map(async (row) => {
-        const vector = JSON.parse(row.vector_text) as unknown;
-        if (
-          !Array.isArray(vector) ||
-          vector.length !== dimensions ||
-          vector.some((value) => typeof value !== "number")
-        ) {
-          throw new Error("PDS portable embedding vector is invalid");
-        }
-        const typedVector = vector as number[];
-        const portableVector = typedVector.map(String);
-        const vectorHash = pdsPortableEmbeddingVectorHash(portableVector);
-        const sourceTextHash = createHash("sha256")
-          .update(row.source_text)
-          .digest("base64url");
-        const canonicalSource = await dependencies.getEmbeddableSource(
-          "memory_node",
-          row.local_source_id
+       order by src.${event ? "source_event_time" : "source_span_start"},src.id
+       fetch first $11 rows with ties`,
+        [
+          input.userId,
+          input.groupId,
+          input.contract.modelKey,
+          dimensions,
+          input.contract.embeddingVersion,
+          input.contract.modelArtifactHash,
+          input.contract.tokenizer,
+          input.contract.inputTransform,
+          input.contract.pooling,
+          input.contract.normalization,
+          limit - candidates.length,
+          pair?.epoch ?? null
+        ]
+      );
+      const groups = new Map<string, typeof result.rows>();
+      for (const row of result.rows) {
+        // Legacy exact-contract publications retain their original shape.
+        const key = pair ? row.local_source_id : row.local_memory_embedding_id;
+        const rows = groups.get(key) ?? [];
+        rows.push(row);
+        groups.set(key, rows);
+      }
+      for (const rows of groups.values()) {
+        rows.sort((a, b) => a.source_chunk_index - b.source_chunk_index);
+        const first = rows[0]!;
+        const source = await dependencies.getEmbeddableSource(
+          event ? "memory_event" : "memory_node",
+          first.local_source_id
         );
-        if (!canonicalSource || canonicalSource.ownerUserId !== input.userId) {
-          throw new Error("PDS portable embedding source is unavailable");
-        }
+        if (!source || source.ownerUserId !== input.userId) continue;
         const canonicalSourceTextHash = createHash("sha256")
-          .update(canonicalSource.text)
+          .update(source.text)
           .digest("base64url");
+        const logical = {
+          logicalSourceType: kind,
+          logicalSourceId: first.logical_source_id,
+          sourceContentHash: first.source_content_hash
+        };
         const sourceHash = pdsPortableEmbeddingSourceHash({
-          logicalSourceType: "lcm_node",
-          logicalSourceId: row.logical_source_id,
-          sourceContentHash: row.source_content_hash,
+          ...logical,
           canonicalSourceTextHash
         });
-        const logicalEmbeddingId = pdsPortableMemoryEmbeddingId({
-          logicalSourceType: "lcm_node",
-          logicalSourceId: row.logical_source_id,
-          sourceContentHash: row.source_content_hash,
-          sourceChunkIndex: String(row.source_chunk_index),
-          sourceChunkCount: String(row.source_chunk_count),
-          canonicalSourceTextHash,
-          compatibilityContractHash: contractHash,
-          vectorHash
-        });
-        return {
-          localMemoryEmbeddingId: row.local_memory_embedding_id,
-          localSessionId: row.local_session_id,
-          groupId: input.groupId,
-          sourcePackageId: row.package_id,
-          sourceManifestHash: row.source_manifest_hash,
-          sourceFingerprint: row.source_fingerprint,
-          sourceClosureHash: row.source_closure_hash,
-          workIdentity: pdsPortableMemoryEmbeddingWorkIdentity({
-            logicalSourceType: "lcm_node",
-            logicalSourceId: row.logical_source_id,
-            sourceContentHash: row.source_content_hash,
-            compatibilityContractHash: contractHash
-          }),
-          compatibilityContract: input.contract,
-          embedding: {
-            logicalEmbeddingId,
-            logicalSourceType: "lcm_node" as const,
-            logicalSourceId: row.logical_source_id,
-            sourceContentHash: row.source_content_hash,
+        const identity = {
+          ...logical,
+          compatibilityContractHash: contractHash
+        };
+        if (
+          pair &&
+          !pdsEmbeddingCoversText(
+            source.text,
+            rows.map((row) => row.source_text)
+          )
+        )
+          continue;
+        const chunks: PdsPortableMemoryEmbeddingCandidate["chunks"] = [];
+        for (const [index, row] of rows.entries()) {
+          const vector: unknown = JSON.parse(row.vector_text);
+          if (
+            !Array.isArray(vector) ||
+            vector.length !== dimensions ||
+            !vector.every((value): value is number => Number.isFinite(value))
+          )
+            throw new Error("PDS portable embedding vector is invalid");
+          const sourceTextHash = createHash("sha256")
+            .update(row.source_text)
+            .digest("base64url");
+          if (
+            pair &&
+            (row.source_chunk_index !== index ||
+              row.source_chunk_count !== rows.length ||
+              row.logical_source_id !== logical.logicalSourceId ||
+              row.source_content_hash !== logical.sourceContentHash ||
+              row.package_id !== first.package_id ||
+              row.source_hash !== source.sourceHash ||
+              row.local_processing_contract !== pair.epoch ||
+              row.embedding_source_content_hash !== canonicalSourceTextHash ||
+              row.embedding_input_hash !== sourceTextHash ||
+              !row.input_token_count ||
+              row.input_token_count < 1 ||
+              row.input_token_count > 4096 ||
+              Math.abs(Math.hypot(...vector) - 1) >= 0.001)
+          )
+            break;
+          const portableVector = vector.map(String);
+          const vectorHash = pdsPortableEmbeddingVectorHash(portableVector);
+          const chunk = {
             sourceChunkIndex: String(row.source_chunk_index),
             sourceChunkCount: String(row.source_chunk_count),
-            sourceHash,
             canonicalSourceTextHash,
-            sourceText: row.source_text,
-            sourceTextHash,
-            vector: portableVector,
             vectorHash
-          }
-        };
-      })
-    );
-    return [...eventCandidates, ...nodeCandidates];
+          };
+          chunks.push({
+            localMemoryEmbeddingId: row.local_memory_embedding_id,
+            embedding: {
+              ...logical,
+              ...chunk,
+              logicalEmbeddingId: pdsPortableMemoryEmbeddingId({
+                ...identity,
+                ...chunk
+              }),
+              sourceHash,
+              sourceText: row.source_text,
+              sourceTextHash,
+              vector: portableVector,
+              ...(pair
+                ? {
+                    processing: {
+                      rule: pair.rule,
+                      contract: pair.epoch,
+                      inputTokenCount: String(row.input_token_count)
+                    }
+                  }
+                : {})
+            }
+          });
+        }
+        if (chunks.length !== rows.length) continue;
+        candidates.push({
+          chunks,
+          localSessionId: first.local_session_id,
+          groupId: input.groupId,
+          sourcePackageId: first.package_id,
+          sourceManifestHash: first.source_manifest_hash,
+          sourceFingerprint: first.source_fingerprint,
+          sourceClosureHash: first.source_closure_hash,
+          workIdentity: pdsPortableMemoryEmbeddingWorkIdentity(identity),
+          compatibilityContract: input.contract
+        });
+        if (candidates.length === limit) return candidates;
+      }
+    }
+    return candidates;
   },
 
   async listPendingPdsLcmWorkIntents(input) {
@@ -1333,11 +1320,13 @@ export const createPersonalDeviceArtifactRepository = (
            excluded.source_content_hash,
            pds_semantic_work_claims.source_content_hash
          ),
+         completed_artifact_id=null,
          state='active',updated_at=now()
        where pds_semantic_work_claims.claim_generation::numeric
            < excluded.claim_generation::numeric
          or (
-           pds_semantic_work_claims.claim_generation=
+           pds_semantic_work_claims.state='active'
+           and pds_semantic_work_claims.claim_generation=
              excluded.claim_generation
            and pds_semantic_work_claims.claimant_device_id=
              excluded.claimant_device_id
@@ -1550,33 +1539,74 @@ export const createPersonalDeviceArtifactRepository = (
         }
       }
       if (
-        input.localMemoryEmbeddingId &&
         manifest.artifactClass === "memory_embedding/v1" &&
-        input.record.payload.artifactClass === "memory_embedding/v1" &&
-        input.record.payload.items.length === 1
+        input.record.payload.artifactClass === "memory_embedding/v1"
       ) {
-        const embedding = input.record.payload.items[0]!;
-        const mapped = await client.query(
-          `insert into pds_memory_embedding_mappings
+        const ids = input.localMemoryEmbeddingIds;
+        const items = input.record.payload.items;
+        const contract = manifest.compatibilityContract;
+        const pair = pdsEmbeddingPair("import", "send");
+        if (
+          contract.artifactClass !== "memory_embedding/v1" ||
+          pdsArtifactCompatibilityHash(contract) !==
+            manifest.compatibilityContractHash ||
+          (pair && pair.contractHash !== manifest.compatibilityContractHash) ||
+          items.some(
+            ({ processing }) =>
+              processing?.contract !== pair?.epoch ||
+              processing?.rule !== pair?.rule
+          )
+        )
+          throw new Error("PDS embedding publication contract changed");
+        if (
+          !ids ||
+          ids.length !== items.length ||
+          new Set(ids).size !== ids.length
+        )
+          throw new Error("PDS embedding result has missing local chunks");
+        for (const [index, embedding] of items.entries()) {
+          const mapped = await client.query(
+            `insert into pds_memory_embedding_mappings
            (group_id,memory_embedding_id,logical_embedding_id,
             logical_source_type,logical_source_id,source_content_hash,
             compatibility_contract_hash,vector_hash)
            select $1,me.id,$3,$4,$5,$6,$7,$8
            from memory_embeddings me
-           where me.id=$2 and me.owner_user_id=$9
+           where me.id=$2 and me.owner_user_id=$9 and me.visibility='personal'
+             and me.embedding_model=$18 and me.embedding_version=$19 and me.embedding_dimensions=$20
+             and me.model_artifact_hash=$21 and me.tokenizer=$22 and me.input_transform=$23
+             and me.pooling=$24 and me.normalization=$25 and me.pds_embedding_receipt is null
              and (
                ($4='memory_event' and exists (
                  select 1 from pds_memory_event_mappings pem
+                 join memory_events src on src.id=pem.memory_event_id
                  where pem.group_id=$1 and pem.memory_event_id=me.memory_event_id
                    and pem.logical_event_id=$5 and pem.content_hash=$6
+                   and pem.source_fingerprint=$26 and pem.source_closure_hash=$27
+                   and src.session_id=$28 and src.owner_user_id=$9 and src.visibility='personal'
+                   and src.invalidated_at is null and src.personal_deleted_at is null
+                 for share of pem,src
                ))
                or ($4='lcm_node' and exists (
                  select 1 from pds_lcm_node_mappings pnm
+                 join memory_nodes src on src.id=pnm.memory_node_id
                  where pnm.group_id=$1 and pnm.memory_node_id=me.memory_node_id
                    and pnm.logical_node_id=$5 and pnm.content_hash=$6
+                   and pnm.source_fingerprint=$26 and pnm.source_closure_hash=$27
+                   and src.session_id=$28 and src.owner_user_id=$9 and src.visibility='personal'
+                   and src.invalidated_at is null and src.personal_deleted_at is null
+                 for share of pnm,src
                ))
              )
              and me.invalidated_at is null and me.personal_deleted_at is null
+             and me.source_chunk_index=$10 and me.source_chunk_count=$11
+             and ($12::text is null or (me.local_processing_contract=$12
+               and me.embedding_input_hash=$13
+               and me.source_text=$14 and me.embedding_source_content_hash=$15
+               and me.input_token_count=$16 and exists(
+                 select 1 from memory_embeddings_1024 v where v.memory_embedding_id=me.id and v.embedding=$17::vector
+                 for share of v)))
+           for share of me
            on conflict (memory_embedding_id) do update
            set logical_embedding_id=excluded.logical_embedding_id,
              logical_source_type=excluded.logical_source_type,
@@ -1584,20 +1614,42 @@ export const createPersonalDeviceArtifactRepository = (
              source_content_hash=excluded.source_content_hash,
              compatibility_contract_hash=excluded.compatibility_contract_hash,
              vector_hash=excluded.vector_hash`,
-          [
-            groupDbId,
-            input.localMemoryEmbeddingId,
-            embedding.logicalEmbeddingId,
-            embedding.logicalSourceType,
-            embedding.logicalSourceId,
-            embedding.sourceContentHash,
-            manifest.compatibilityContractHash,
-            embedding.vectorHash,
-            input.userId
-          ]
-        );
-        if (mapped.rowCount !== 1) {
-          throw new Error("PDS artifact local embedding is unavailable");
+            [
+              groupDbId,
+              ids[index],
+              embedding.logicalEmbeddingId,
+              embedding.logicalSourceType,
+              embedding.logicalSourceId,
+              embedding.sourceContentHash,
+              manifest.compatibilityContractHash,
+              embedding.vectorHash,
+              input.userId,
+              embedding.sourceChunkIndex,
+              embedding.sourceChunkCount,
+              embedding.processing?.contract ?? null,
+              embedding.sourceTextHash,
+              embedding.sourceText,
+              embedding.canonicalSourceTextHash,
+              embedding.processing?.inputTokenCount ?? null,
+              embedding.processing
+                ? "[" + embedding.vector.join(",") + "]"
+                : null,
+              contract.modelKey,
+              contract.embeddingVersion,
+              Number(contract.dimensions),
+              contract.modelArtifactHash,
+              contract.tokenizer,
+              contract.inputTransform,
+              contract.pooling,
+              contract.normalization,
+              manifest.sourceFingerprint,
+              manifest.sourceClosureHash,
+              input.localSessionId
+            ]
+          );
+          if (mapped.rowCount !== 1) {
+            throw new Error("PDS artifact local embedding is unavailable");
+          }
         }
       }
       if (
@@ -1637,17 +1689,26 @@ export const createPersonalDeviceArtifactRepository = (
           throw new Error("PDS artifact local LCM node is unavailable");
         }
       }
-      await client.query(
-        `update pds_semantic_work_claims set state='completed',updated_at=now()
+      const completion = await client.query(
+        `update pds_semantic_work_claims set state='completed',completed_artifact_id=$5,updated_at=now()
          where group_id=$1 and work_identity=$2 and claimant_device_id=$3
-           and claim_generation=$4 and state='active' and expires_at>now()`,
+           and claim_generation=$4 and state='active' and expires_at>clock_timestamp()`,
         [
           groupDbId,
           manifest.workIdentity,
           manifest.producerDeviceId,
-          manifest.claimGeneration
+          manifest.claimGeneration,
+          input.record.payload.artifactClass === "memory_embedding/v1" &&
+          input.record.payload.items[0]?.processing
+            ? manifest.artifactId
+            : null
         ]
       );
+      if (completion.rowCount !== 1) {
+        throw new Error(
+          "PDS artifact semantic work claim expired during staging"
+        );
+      }
       if (manifest.artifactClass === "lcm_node/v1") {
         await client.query(
           `update pds_lcm_work_intents
@@ -1721,8 +1782,12 @@ export const createPersonalDeviceArtifactRepository = (
       artifact_id: string;
       work_identity: string;
       claim_generation: string;
+      bound_embedding: boolean;
     }>(
-      `select a.artifact_id,a.work_identity,a.claim_generation
+      `select a.artifact_id,a.work_identity,a.claim_generation,
+         exists(select 1 from pds_semantic_work_claims c
+           where c.group_id=a.group_id and c.work_identity=a.work_identity
+             and c.claim_generation=a.claim_generation and c.completed_artifact_id=a.artifact_id) as bound_embedding
        from pds_portable_artifacts a
        join personal_device_groups g on g.id=a.group_id
        join local_personal_identities i on i.id=g.local_personal_identity_id
@@ -1734,6 +1799,7 @@ export const createPersonalDeviceArtifactRepository = (
     );
     return result.rows.map((row) => ({
       artifactId: row.artifact_id,
+      boundEmbedding: row.bound_embedding,
       workIdentity: row.work_identity,
       claimGeneration: row.claim_generation
     }));
@@ -1856,23 +1922,43 @@ export const createPersonalDeviceArtifactRepository = (
         manifest.compatibilityContract.artifactClass !==
           manifest.artifactClass ||
         input.record.payload.artifactClass !== manifest.artifactClass ||
-        input.record.payload.items.length !== 1
+        (input.record.payload.items.length !== 1 &&
+          (input.record.payload.artifactClass !== "memory_embedding/v1" ||
+            !input.record.payload.items[0]?.processing))
       ) {
         throw new Error("PDS artifact import class is unsupported");
       }
-      const group = await client.query<{ id: string }>(
-        `select g.id
+      const attested =
+        input.record.payload.artifactClass === "memory_embedding/v1" &&
+        !!input.record.payload.items[0]?.processing;
+      const group = await client.query<{
+        id: string;
+        signing_key_id: string;
+        signing_public_key: string;
+      }>(
+        `select g.id,m.signing_key_id,m.signing_public_key
          from personal_device_groups g
          join local_personal_identities i on i.id=g.local_personal_identity_id
          join personal_device_group_members m on m.group_id=g.id
            and m.device_id=$3 and m.status='active'
          where i.owner_user_id=$1 and g.group_id=$2 and g.state='active'
-         for update of g`,
+         for update of g for share of m`,
         [input.userId, input.groupId, manifest.producerDeviceId]
       );
       const groupDbId = group.rows[0]?.id;
       if (!groupDbId) {
         throw new Error("PDS artifact producer authority is unavailable");
+      }
+      if (attested) {
+        const member = group.rows[0]!;
+        if (
+          member.signing_key_id !== manifest.producerSigningKeyId ||
+          createHash("sha256")
+            .update(canonicalizePdsJson(input.record))
+            .digest("base64url") !== input.transportManifestHash
+        )
+          throw new Error("PDS embedding producer or package changed");
+        verifyPdsArtifactRecord(input.record, member.signing_public_key);
       }
       const processing = await client.query(
         `update pds_inbox_entries
@@ -1880,8 +1966,16 @@ export const createPersonalDeviceArtifactRepository = (
          where id=$1 and group_id=$2 and owner_user_id=$3
            and state in ('downloading','verifying')
            and lease_owner=$4
-           and lease_until>=now()`,
-        [input.inboxId, groupDbId, input.userId, input.workerId]
+           and lease_until>=now()
+           and ($5::text is null or (package_id=$5 and source_manifest_hash=$6))`,
+        [
+          input.inboxId,
+          groupDbId,
+          input.userId,
+          input.workerId,
+          attested ? manifest.artifactId : null,
+          input.transportManifestHash
+        ]
       );
       if (processing.rowCount !== 1) {
         throw new Error("PdsInboxLeaseUnavailableError");
@@ -2250,63 +2344,50 @@ export const createPersonalDeviceArtifactRepository = (
         input.record.payload.artifactClass === "memory_embedding/v1"
       ) {
         const embedding = input.record.payload.items[0]!;
-        const existing = await client.query<{
-          memory_embedding_id: string;
-          vector_hash: string;
-        }>(
-          `select memory_embedding_id,vector_hash
-           from pds_memory_embedding_mappings
-           where group_id=$1 and logical_embedding_id=$2`,
-          [groupDbId, embedding.logicalEmbeddingId]
-        );
-        if (existing.rows[0]) {
-          if (existing.rows[0].vector_hash !== embedding.vectorHash) {
-            throw new Error("PDS artifact logical embedding identity conflict");
-          }
-          await client.query("commit");
-          return {
-            state: "ready",
-            localSourceId: existing.rows[0].memory_embedding_id
-          };
-        }
         const localSource = await client.query<{
           local_source_id: string;
           content_hash: string;
           session_id: string;
-          source_hash: string | null;
         }>(
           embedding.logicalSourceType === "memory_event"
             ? `select pem.memory_event_id as local_source_id,pem.content_hash,
-                 me.session_id,me.source_hash
+                 me.session_id
                from pds_memory_event_mappings pem
                join memory_events me on me.id=pem.memory_event_id
                where pem.group_id=$1 and pem.logical_event_id=$2
                  and pem.content_hash=$3 and me.owner_user_id=$4
                  and me.invalidated_at is null
-                 and me.personal_deleted_at is null`
+                 and me.personal_deleted_at is null and me.visibility='personal'
+                 and pem.source_fingerprint=$5 and pem.source_closure_hash=$6
+               for share of pem,me`
             : `select pnm.memory_node_id as local_source_id,pnm.content_hash,
-                 mn.session_id,mn.source_hash
+                 mn.session_id
                from pds_lcm_node_mappings pnm
                join memory_nodes mn on mn.id=pnm.memory_node_id
                where pnm.group_id=$1 and pnm.logical_node_id=$2
                  and pnm.content_hash=$3 and mn.owner_user_id=$4
                  and mn.invalidated_at is null
-                 and mn.personal_deleted_at is null`,
+                 and mn.personal_deleted_at is null and mn.visibility='personal'
+                 and pnm.source_fingerprint=$5 and pnm.source_closure_hash=$6
+               for share of pnm,mn`,
           [
             groupDbId,
             embedding.logicalSourceId,
             embedding.sourceContentHash,
-            input.userId
+            input.userId,
+            manifest.sourceFingerprint,
+            manifest.sourceClosureHash
           ]
         );
-        if (!localSource.rows[0]?.session_id) {
+        const mappedSource = localSource.rows[0];
+        if (!mappedSource?.session_id) {
           throw new Error("PDS embedding artifact source is unavailable");
         }
         const canonicalSource = await dependencies.getEmbeddableSource(
           embedding.logicalSourceType === "memory_event"
             ? "memory_event"
             : "memory_node",
-          localSource.rows[0].local_source_id
+          mappedSource.local_source_id
         );
         if (!canonicalSource || canonicalSource.ownerUserId !== input.userId) {
           throw new Error("PDS embedding artifact source is unavailable");
@@ -2335,7 +2416,7 @@ export const createPersonalDeviceArtifactRepository = (
         const expectedModelArtifactHash =
           process.env.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
           configuredModel.defaultArtifactSha256;
-        const compatible =
+        const exact =
           compatibilityContract.modelKey === configuredModel.key &&
           compatibilityContract.embeddingVersion === configuredModel.key &&
           compatibilityContract.dimensions ===
@@ -2347,6 +2428,49 @@ export const createPersonalDeviceArtifactRepository = (
             configuredModel.inputTransform &&
           compatibilityContract.pooling === configuredModel.pooling &&
           compatibilityContract.normalization === configuredModel.normalization;
+        // A delivery retry can arrive after the receiver switches back to the
+        // producer's runtime. Keep its receipt and all peer lifecycle checks.
+        const pair = [
+          pdsEmbeddingPair("import", "receive"),
+          pdsEmbeddingPair("import", "send")
+        ].find(
+          (candidate) =>
+            candidate?.contractHash === manifest.compatibilityContractHash
+        );
+        const items = input.record.payload.items;
+        const proof = embedding.processing;
+        if (
+          proof &&
+          (input.verifiedCompletionId !== manifest.artifactId ||
+            manifest.workIdentity !==
+              pdsPortableMemoryEmbeddingWorkIdentity({
+                logicalSourceType: embedding.logicalSourceType,
+                logicalSourceId: embedding.logicalSourceId,
+                sourceContentHash: embedding.sourceContentHash,
+                compatibilityContractHash: manifest.compatibilityContractHash
+              }) ||
+            manifest.claimGeneration === "0")
+        ) {
+          throw new Error("PDS embedding completion is unverified");
+        }
+        const verified = !!(
+          pair &&
+          proof &&
+          pdsArtifactCompatibilityHash(compatibilityContract) ===
+            pair.contractHash &&
+          proof.contract === pair.epoch &&
+          proof.rule === pair.rule &&
+          pdsEmbeddingCoversText(
+            canonicalSource.text,
+            items.map((item) => item.sourceText)
+          ) &&
+          items.every(
+            (item) =>
+              item.vector.length === pair.document.dimensions &&
+              Math.abs(Math.hypot(...item.vector.map(Number)) - 1) < 0.001
+          )
+        );
+        const compatible = proof ? verified : exact;
         const retained = await client.query<{ id: string }>(
           `insert into pds_portable_artifacts
            (group_id,owner_user_id,local_session_id,artifact_id,work_identity,
@@ -2364,11 +2488,14 @@ export const createPersonalDeviceArtifactRepository = (
            where pds_portable_artifacts.payload_hash=excluded.payload_hash
              and pds_portable_artifacts.compatibility_contract_hash=
                excluded.compatibility_contract_hash
+             and (pds_portable_artifacts.state='incompatible' or (pds_portable_artifacts.state='imported' and excluded.state='imported'))
+             and pds_portable_artifacts.producer_device_id=excluded.producer_device_id
+             and pds_portable_artifacts.claim_generation=excluded.claim_generation
            returning id`,
           [
             groupDbId,
             input.userId,
-            localSource.rows[0].session_id,
+            mappedSource.session_id,
             manifest.artifactId,
             manifest.workIdentity,
             manifest.artifactClass,
@@ -2410,76 +2537,187 @@ export const createPersonalDeviceArtifactRepository = (
           await client.query("commit");
           return { state: "incompatible", localSourceId: null };
         }
-        const inserted = await client.query<{ id: string }>(
-          `insert into memory_embeddings
+        const vectorTable = embeddingTableForDimensions(
+          Number(compatibilityContract.dimensions)
+        );
+        const importChunk = async (embedding: PdsPortableMemoryEmbeddingV1) => {
+          const proof = embedding.processing;
+          const vectorLiteral = "[" + embedding.vector.join(",") + "]";
+          // A mapping is an idempotency key, never proof that an earlier
+          // delivery is still eligible or that its local vector survived.
+          const existing = await client.query<{
+            memory_embedding_id: string;
+            valid: boolean;
+          }>(
+            `
+          select mapped.memory_embedding_id,
+            mapped.vector_hash=$3 and mapped.compatibility_contract_hash=$4
+            and mapped.source_content_hash=$5 and mapped.logical_source_type=$6
+            and mapped.logical_source_id=$7 and exists (
+              select 1 from memory_embeddings me
+              join ${vectorTable} v on v.memory_embedding_id=me.id
+              where me.id=mapped.memory_embedding_id and me.owner_user_id=$8
+                and me.visibility='personal' and me.personal_deleted_at is null and me.invalidated_at is null
+                and (($6='memory_event' and me.memory_event_id=$9) or ($6='lcm_node' and me.memory_node_id=$9))
+                and me.embedding_source_content_hash=$10 and me.embedding_input_hash=$11
+                and me.source_chunk_index=$12 and me.source_chunk_count=$13
+                and me.embedding_model=$14 and me.embedding_version=$15 and me.model_artifact_hash=$16
+                and me.tokenizer=$17 and me.input_transform=$18 and me.pooling=$19 and me.normalization=$20
+                and me.embedding_dimensions=$21 and v.embedding=$22::vector
+                and me.source_hash=$23
+                and ($24::text is null or (me.pds_embedding_receipt->>'artifactId'=$24
+                  and me.input_token_count=$25 and public.pds_embedding_receipt_valid(me.id,$4)))
+              for share of me,v
+            ) as valid
+          from pds_memory_embedding_mappings mapped
+          where mapped.group_id=$1 and mapped.logical_embedding_id=$2 for share`,
+            [
+              groupDbId,
+              embedding.logicalEmbeddingId,
+              embedding.vectorHash,
+              manifest.compatibilityContractHash,
+              embedding.sourceContentHash,
+              embedding.logicalSourceType,
+              embedding.logicalSourceId,
+              input.userId,
+              mappedSource.local_source_id,
+              canonicalSourceTextHash,
+              embedding.sourceTextHash,
+              Number(embedding.sourceChunkIndex),
+              Number(embedding.sourceChunkCount),
+              compatibilityContract.modelKey,
+              compatibilityContract.embeddingVersion,
+              compatibilityContract.modelArtifactHash,
+              compatibilityContract.tokenizer,
+              compatibilityContract.inputTransform,
+              compatibilityContract.pooling,
+              compatibilityContract.normalization,
+              Number(compatibilityContract.dimensions),
+              vectorLiteral,
+              canonicalSource.sourceHash,
+              verified ? manifest.artifactId : null,
+              verified ? Number(proof!.inputTokenCount) : null
+            ]
+          );
+          if (existing.rows[0]) {
+            if (!existing.rows[0].valid)
+              throw new Error(
+                "PDS embedding replay no longer matches the active local result"
+              );
+            return {
+              id: existing.rows[0].memory_embedding_id,
+              inserted: false
+            };
+          }
+          const inserted = await client.query<{ id: string }>(
+            `insert into memory_embeddings
            (memory_event_id,memory_node_id,owner_user_id,visibility,embedding_model,
             embedding_dimensions,embedding_version,source_hash,
            source_chunk_index,source_chunk_count,source_text,
             model_artifact_hash,tokenizer,input_transform,pooling,normalization,
-            embedding_source_content_hash,embedding_input_hash)
+            embedding_source_content_hash,embedding_input_hash,input_token_count,pds_embedding_receipt)
            values (
              case when $1='memory_event' then $2::uuid else null end,
              case when $1='lcm_node' then $2::uuid else null end,
-             $3,'personal',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
+             $3,'personal',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
+             case when $19::jsonb is not null then $19::jsonb || jsonb_build_object(
+               'vectorDigest',encode(sha256(vector_send($20::vector)),'hex')) end
            )
            on conflict do nothing returning id`,
-          [
-            embedding.logicalSourceType,
-            localSource.rows[0].local_source_id,
-            input.userId,
-            compatibilityContract.modelKey,
-            Number(compatibilityContract.dimensions),
-            compatibilityContract.embeddingVersion,
-            localSource.rows[0].source_hash ??
-              `pds-artifact:${embedding.logicalSourceId}`,
-            Number(embedding.sourceChunkIndex),
-            Number(embedding.sourceChunkCount),
-            embedding.sourceText,
-            compatibilityContract.modelArtifactHash,
-            compatibilityContract.tokenizer,
-            compatibilityContract.inputTransform,
-            compatibilityContract.pooling,
-            compatibilityContract.normalization,
-            embedding.canonicalSourceTextHash,
-            createHash("sha256")
-              .update(embedding.sourceText, "utf8")
-              .digest("base64url")
-          ]
-        );
-        const localMemoryEmbeddingId = inserted.rows[0]?.id;
-        if (!localMemoryEmbeddingId) {
-          throw new Error("PDS embedding artifact identity conflict");
-        }
-        const vectorTable = embeddingTableForDimensions(
-          Number(compatibilityContract.dimensions)
-        );
-        await client.query(
-          `insert into ${vectorTable} (memory_embedding_id,embedding)
+            [
+              embedding.logicalSourceType,
+              mappedSource.local_source_id,
+              input.userId,
+              compatibilityContract.modelKey,
+              Number(compatibilityContract.dimensions),
+              compatibilityContract.embeddingVersion,
+              canonicalSource.sourceHash,
+              Number(embedding.sourceChunkIndex),
+              Number(embedding.sourceChunkCount),
+              embedding.sourceText,
+              compatibilityContract.modelArtifactHash,
+              compatibilityContract.tokenizer,
+              compatibilityContract.inputTransform,
+              compatibilityContract.pooling,
+              compatibilityContract.normalization,
+              embedding.canonicalSourceTextHash,
+              embedding.sourceTextHash,
+              verified ? Number(proof!.inputTokenCount) : null,
+              verified
+                ? JSON.stringify({
+                    artifactId: manifest.artifactId,
+                    chunkIndex: embedding.sourceChunkIndex,
+                    chunkCount: embedding.sourceChunkCount,
+                    inputHash: embedding.sourceTextHash,
+                    sourceTextHash: embedding.canonicalSourceTextHash,
+                    tokenCount: proof!.inputTokenCount,
+                    logicalEmbeddingId: embedding.logicalEmbeddingId,
+                    producerDeviceId: manifest.producerDeviceId,
+                    signingKeyId: manifest.producerSigningKeyId,
+                    signingPublicKey: group.rows[0]!.signing_public_key,
+                    generation: manifest.claimGeneration,
+                    payloadHash: manifest.payloadHash,
+                    processingContract: proof!.contract,
+                    // The signed proof was checked against the full release
+                    // revision above. Bind local reuse to this import direction.
+                    admissionRule: proof!.rule,
+                    rule: pair!.receiptRule
+                  })
+                : null,
+              vectorLiteral
+            ]
+          );
+          const localMemoryEmbeddingId = inserted.rows[0]?.id;
+          if (!localMemoryEmbeddingId) {
+            throw new Error("PDS embedding artifact identity conflict");
+          }
+          await client.query(
+            `insert into ${vectorTable} (memory_embedding_id,embedding)
            values ($1,$2::vector)`,
-          [localMemoryEmbeddingId, `[${embedding.vector.join(",")}]`]
-        );
-        await client.query(
-          `insert into pds_memory_embedding_mappings
+            [localMemoryEmbeddingId, vectorLiteral]
+          );
+          await client.query(
+            `insert into pds_memory_embedding_mappings
            (group_id,memory_embedding_id,logical_embedding_id,
             logical_source_type,logical_source_id,source_content_hash,
             compatibility_contract_hash,vector_hash)
            values ($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [
-            groupDbId,
-            localMemoryEmbeddingId,
-            embedding.logicalEmbeddingId,
-            embedding.logicalSourceType,
-            embedding.logicalSourceId,
-            embedding.sourceContentHash,
-            manifest.compatibilityContractHash,
-            embedding.vectorHash
-          ]
-        );
-        await client.query("commit");
-        return {
-          state: "ready",
-          localSourceId: localMemoryEmbeddingId
+            [
+              groupDbId,
+              localMemoryEmbeddingId,
+              embedding.logicalEmbeddingId,
+              embedding.logicalSourceType,
+              embedding.logicalSourceId,
+              embedding.sourceContentHash,
+              manifest.compatibilityContractHash,
+              embedding.vectorHash
+            ]
+          );
+          return { id: localMemoryEmbeddingId, inserted: true };
         };
+        // One transaction and one completion per work identity. A retry may
+        // only validate an entire previous delivery, never splice generations.
+        let first: Awaited<ReturnType<typeof importChunk>> | undefined;
+        for (const chunk of items) {
+          const result = await importChunk(chunk);
+          first ??= result;
+          if (result.inserted !== first.inserted)
+            throw new Error(
+              "PDS embedding replay has incomplete local coverage"
+            );
+        }
+        if (attested) {
+          // The transaction holds the inbox row lock, but wall time can
+          // pass the lease deadline while a long result is being stored.
+          const live = await client.query(
+            `select 1 from pds_inbox_entries where id=$1 and lease_owner=$2
+             and state='processing' and lease_until>clock_timestamp()`,
+            [input.inboxId, input.workerId]
+          );
+          if (!live.rowCount) throw new Error("PdsInboxLeaseUnavailableError");
+        }
+        await client.query("commit");
+        return { state: "ready", localSourceId: first!.id };
       }
       if (
         manifest.compatibilityContract.artifactClass !== "memory_event/v1" ||
@@ -2554,6 +2792,12 @@ export const createPersonalDeviceArtifactRepository = (
         throw new Error("PDS artifact source ordinal closure is incomplete");
       }
       const localSessionId = sourceItems.rows[0]!.session_id;
+      // Serialize both arrival orders against the same lock held by local
+      // Projection, including the check for an already materialized event.
+      await client.query(
+        "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`conversation-projection-session:${input.userId}:${localSessionId}`]
+      );
       const policy = await client.query<{
         revision: string;
         rule_exists: boolean;
@@ -2752,6 +2996,7 @@ export const createPersonalDeviceArtifactRepository = (
         (row) => row.conversation_item_id
       );
       const metadata = structuredClone(event.metadata);
+      projectionNumbers(metadata, chunkNumbers, "receive");
       metadata.rawConversationItemId = localSourceIds[0];
       metadata.rawConversationItemIds = localSourceIds;
       if (Array.isArray(metadata.semanticItemManifest)) {
@@ -2766,6 +3011,7 @@ export const createPersonalDeviceArtifactRepository = (
               : [];
             const { sourceOrdinals: _sourceOrdinals, ...rest } = manifestItem;
             void _sourceOrdinals;
+            projectionNumbers(rest, itemNumbers, "receive");
             return {
               ...rest,
               sourceIds: ordinals.map((ordinal) => {

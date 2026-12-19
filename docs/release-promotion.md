@@ -107,6 +107,26 @@ caller-supplied success flag substitutes for either approval or verification.
 Component authentication is pin-only; missing pins fail closed. Actual native
 and signed Desktop acceptance remains required independently of source cleanup.
 
+### Swift MLX candidates for Apple silicon
+
+Follow the [qualification record](swift-mlx-qualification.md) before
+adding an MLX release asset. Stage the GGUF core as usual and supply the
+separately frozen MLX directory as the fourth positional argument to
+`scripts/native-runtime/assemble-release-catalog.mjs`. This produces a
+second recipe-addressed archive, checksum and
+`native-core-manifest-mlx-macos-arm64.json`. Its eligibility list starts
+empty. The public workflow continues to assemble the GGUF release only.
+
+A paired release also needs an independent protected artifact named
+`koed-private-frozen-macos-mlx-native-runtime` with the same frozen
+inventory evidence format as the GGUF core. The reviewed build identity
+requires that private artifact for the same workflow run and commit when
+the MLX manifest is present. Keep the inventory out of public assets.
+Candidate verification checks
+each core against its own evidence and requires the published archives
+and manifests to match the compiled catalog. The separate signing,
+notarization and clean-host acceptance steps remain mandatory.
+
 ## Production protection and authorization
 
 Before enabling publication, repository owner must configure the `production` GitHub environment with required reviewers, prevent self-review, disable administrator bypass, and restrict deployment branches to protected `main`. Restrict repository write access, release creation, workflow changes, environment administration, npm publishers, and npm dist-tag changes to trusted maintainers. Configure npm trusted publishing for this repository, `.github/workflows/release.yml`, and the `production` environment; enable both publish and dist-tag permissions (the latter is separately opt-in). The publication job pins npm 11.21.0, which supports OIDC dist-tag operations. Remove unnecessary npm publishing tokens and other trusted publishers only after the owner verifies the trusted-publisher configuration. Set `KOED_NPM_PUBLICATION_AUTHORIZED=true` separately to confirm npm authorization. These external settings are mandatory and cannot be established by this repository; environment creation alone does not protect publication.

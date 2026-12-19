@@ -91,6 +91,8 @@ import {
   type AccelerationSnapshot,
   type AccelerationInstallProgress,
   type AccelerationInstallResult,
+  type SwitchConsent,
+  type SwitchPreview,
   type DesktopAccelerationApi,
   type RuntimeLifecycleObservation
 } from "@koed-labs/server";
@@ -1938,36 +1940,59 @@ export const createKoedServerManager = ({
     resolveKoedHome(environment)
   );
 
-  const selectedRuntimeInstallProvider = () =>
-    selectDesktopRuntimeProvider({
+  const releaseRuntimeStatus = () =>
+    withLifecycleOperation(async () =>
+      sourceAcceleration
+        ? sourceAcceleration.runtimeStatus()
+        : requestSupervisor(
+            await accelerationRpcSession(),
+            "acceleration",
+            "runtime-status"
+          )
+    );
+
+  const selectedRuntimeInstallProvider = async () => {
+    const options = {
       platform,
       koedHome: resolveKoedHome(environment),
       packagedManifest: packagedRuntimeManifestPath(packagedResourcesPath),
       exists: existsSync
+    };
+    const established = selectDesktopRuntimeProvider(options);
+    if (
+      platform !== "darwin" ||
+      established === "release" ||
+      existsSync(resolve(options.koedHome, "cache/runtime-homebrew.json")) ||
+      existsSync(resolve(options.koedHome, "cache/runtime-packaged.json")) ||
+      usesExternalModels()
+    )
+      return established;
+    // The supervisor owns the release catalog, including the qualified host
+    // matrix. Both options on a qualified Mac come from the same provider.
+    const plan = objectValue(await releaseRuntimeStatus());
+    return selectDesktopRuntimeProvider({
+      ...options,
+      plannedEmbeddingRuntime:
+        plan?.state === "missing" && typeof plan.embeddingRuntime === "string"
+          ? plan.embeddingRuntime
+          : undefined,
+      pairedMac: plan?.state === "missing" && plan.pairedMac === true
     });
+  };
 
-  const runRuntimeStatusJson = () =>
-    selectedRuntimeInstallProvider() === "release"
-      ? withLifecycleOperation(async () =>
-          sourceAcceleration
-            ? sourceAcceleration.runtimeStatus()
-            : requestSupervisor(
-                await accelerationRpcSession(),
-                "acceleration",
-                "runtime-status"
-              )
-        )
-      : runJson(
-          ["runtime", "status", "--provider", selectedRuntimeInstallProvider()],
-          60_000
-        );
+  const runRuntimeStatusJson = async () => {
+    const provider = await selectedRuntimeInstallProvider();
+    return provider === "release"
+      ? releaseRuntimeStatus()
+      : runJson(["runtime", "status", "--provider", provider], 60_000);
+  };
 
   const runRuntimeInstallJson = async (
     args?: Record<string, unknown>,
     onProgress?: (progress: AccelerationInstallProgress) => void,
     signal = new AbortController().signal
   ) => {
-    const provider = selectedRuntimeInstallProvider();
+    const provider = await selectedRuntimeInstallProvider();
     if (provider === "release")
       return withLifecycleOperation(async () => {
         try {
@@ -6640,17 +6665,21 @@ export const createKoedServerManager = ({
     );
   };
   const installAccelerationRuntime = async (
-    mode: "core" | "cuda",
+    mode: "core" | "cuda" | "switch-cpu" | "switch-mlx" | "switch-embedding",
     expectedRevision: string,
     signal: AbortSignal,
-    onProgress: (progress: AccelerationInstallProgress) => void
+    onProgress: (progress: AccelerationInstallProgress) => void,
+    confirmMlxSwitch?: string,
+    confirmEmbeddingSwitch?: SwitchConsent
   ): Promise<AccelerationInstallResult> => {
+    const request = {
+      mode,
+      expectedRevision,
+      ...(confirmEmbeddingSwitch ? { confirmEmbeddingSwitch } : {}),
+      ...(confirmMlxSwitch ? { confirmMlxSwitch } : {})
+    };
     if (sourceAcceleration)
-      return sourceAcceleration.install(
-        { mode, expectedRevision },
-        signal,
-        onProgress
-      );
+      return sourceAcceleration.install(request, signal, onProgress);
     const session = await accelerationRpcSession();
     signal.throwIfAborted();
     const requestId = randomUUID();
@@ -6663,7 +6692,7 @@ export const createKoedServerManager = ({
       session,
       "acceleration",
       "install",
-      { mode, expectedRevision, requestId },
+      { ...request, requestId },
       null,
       (event) => {
         const progress = accelerationInstallProgressSchema.safeParse(
@@ -6717,6 +6746,35 @@ export const createKoedServerManager = ({
     ),
     inspect: (refresh) => accelerationRpc("inspect", { refresh }),
     save: (choice) => accelerationRpc("save", choice),
+    previewSwitch: async (target) =>
+      sourceAcceleration
+        ? sourceAcceleration.previewSwitch(target)
+        : requestSupervisor<SwitchPreview>(
+            await accelerationRpcSession(),
+            "acceleration",
+            "preview-switch",
+            { target },
+            120_000
+          ),
+    switchEmbedding: (consent, revision, signal, progress) =>
+      installAccelerationRuntime(
+        "switch-embedding",
+        revision,
+        signal,
+        progress,
+        undefined,
+        consent
+      ),
+    switchMlx: (plan, revision, signal, progress) =>
+      installAccelerationRuntime(
+        "switch-mlx",
+        revision,
+        signal,
+        progress,
+        plan
+      ),
+    switchCpu: (revision, signal, progress) =>
+      installAccelerationRuntime("switch-cpu", revision, signal, progress),
     install: (revision, signal, progress) =>
       installAccelerationRuntime("cuda", revision, signal, progress),
     exclusive: withLifecycleOperation,

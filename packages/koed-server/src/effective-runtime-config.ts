@@ -1,3 +1,5 @@
+import type { EmbeddingRuntimeKind } from "@koed-labs/shared";
+import { installedEmbeddingRuntime } from "./embedding-selection.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveTeamCollaborationEnabled } from "@koed-labs/shared";
@@ -7,6 +9,7 @@ import { parseEnvFile } from "./env-file.js";
 import type { KoedServerPaths } from "./paths.js";
 
 export interface EffectiveRuntimeConfig {
+  embeddingRuntime?: EmbeddingRuntimeKind;
   config: KoedServerConfig;
   environment: NodeJS.ProcessEnv;
   teamEnabled: boolean;
@@ -46,6 +49,9 @@ export function resolveEffectiveRuntimeConfig(
   });
   return {
     config,
+    ...(config.dependencyMode === "bundled-local"
+      ? { embeddingRuntime: installedEmbeddingRuntime(paths) }
+      : {}),
     environment: effectiveEnvironment,
     teamEnabled: resolveTeamCollaborationEnabled(effectiveEnvironment),
     explicitWorkQueueBackend: environment.WORK_QUEUE_BACKEND?.trim() || null
@@ -92,7 +98,9 @@ export function calculateRuntimeRequirements(
     components,
     processes,
     queue,
-    native: bundled ? ["postgres", "llama-server"] : [],
+    native: bundled
+      ? ["postgres", effective.embeddingRuntime ?? "llama-server"]
+      : [],
     models: bundled
       ? localPrivacy
         ? ["embedding", "privacy"]

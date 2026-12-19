@@ -7,6 +7,7 @@ import {
   symlinkSync,
   writeFileSync
 } from "node:fs";
+import { legacyGgufEvidencePath } from "@koed-labs/shared";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -44,6 +45,8 @@ vi.mock("node:os", async (importOriginal) => ({
 const homes: string[] = [];
 it("retains an admitted add-on without a new pin, but only a compatible core may reuse it", () => {
   const { catalog } = candidate(home(), "1.0.0");
+  if (!("llamaCpp" in catalog.core.components))
+    throw new Error("Expected a GGUF fixture");
   const recipeId = "b".repeat(64);
   const cuda = validateNativeRuntimeCatalog({
     ...catalog,
@@ -376,6 +379,18 @@ it("starts an older core with the same contracts and refuses a contract change o
       minimumCoreVersion: "1.1.0"
     })
   ).toThrow(/below the required 1\.1\.0/);
+});
+
+it("keeps historical evidence separate from the managed native store", () => {
+  const paths = home();
+  const { catalog, selection } = candidate(paths, "1.0.0", true);
+  activateNativeSelection(paths, selection.id);
+  writeFileSync(legacyGgufEvidencePath(paths.koedHome), "{}");
+  expect(readNativeSelection(paths, catalog)?.id).toBe(selection.id);
+  writeFileSync(resolve(nativeStore(paths), "gguf-history.json"), "{}");
+  expect(() => readNativeSelection(paths, catalog)).toThrow(
+    /Unrecognized native store/
+  );
 });
 
 it("refuses changed payload bytes and unrecognized fixed entry links", () => {

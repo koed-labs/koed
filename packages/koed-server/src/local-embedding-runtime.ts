@@ -1,3 +1,13 @@
+import {
+  installedEmbeddingRuntime,
+  assertMlxPolicy
+} from "./embedding-selection.js";
+import { currentNativeId } from "./native-selection.js";
+import {
+  fetchBoundedJsonObject,
+  mlxModelKey,
+  mlxCheckpointHash
+} from "@koed-labs/shared";
 import { existsSync, statSync } from "node:fs";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -20,11 +30,20 @@ type SpawnLike = (
 export interface LocalEmbeddingRuntimePaths {
   appDir: string;
   serviceEntry: string;
-  llamaServerBin: string;
+  engine:
+    | { kind: "llama-server"; binary: string }
+    | {
+        kind: "swift-mlx";
+        binary: string;
+        shader: string;
+        selectionId: string;
+      };
+  llamaServerBin?: string;
   artifactSource: RuntimeArtifactSource;
   artifactSources: {
     service: RuntimeArtifactSource;
-    llamaServer: RuntimeArtifactSource;
+    llamaServer?: RuntimeArtifactSource;
+    swiftMlx?: RuntimeArtifactSource;
   };
   host: string;
   port: string;
@@ -163,6 +182,40 @@ export const resolveLocalEmbeddingRuntimePaths = (
     trim(environment.KOED_EMBEDDING_PORT) ??
     trim(environment.EMBEDDING_SERVICE_HOST_PORT) ??
     "3800";
+  if (installedEmbeddingRuntime(paths) === "swift-mlx") {
+    assertMlxPolicy(
+      environment,
+      environment.KOED_EMBEDDING_ACCELERATION?.trim() ||
+        environment.KOED_HARDWARE_ACCELERATION?.trim() ||
+        "auto"
+    );
+    if (nativeLlamaServerOverride(environment))
+      throw new Error("llama-server override conflicts with Swift MLX.");
+    const root =
+      paths.nativeSelectionRoot ??
+      resolve(paths.koedHome, "runtime/native/current");
+    return {
+      appDir,
+      serviceEntry,
+      host,
+      port,
+      healthUrl: `http://${host}:${port}/health`,
+      engine: {
+        kind: "swift-mlx",
+        selectionId: currentNativeId(paths)!,
+        binary: resolve(root, "mlx/koed-mlx-server"),
+        shader: resolve(root, "mlx/mlx.metallib")
+      },
+      artifactSource: combinedArtifactSource([
+        service.artifactSource,
+        "koed-home-runtime"
+      ]),
+      artifactSources: {
+        service: service.artifactSource,
+        swiftMlx: "koed-home-runtime"
+      }
+    };
+  }
   const koedRuntimeLlamaServer = resolve(
     paths.nativeSelectionRoot ?? resolve(paths.koedHome, "runtime"),
     "llama.cpp",
@@ -220,6 +273,7 @@ export const resolveLocalEmbeddingRuntimePaths = (
     appDir,
     serviceEntry,
     llamaServerBin,
+    engine: { kind: "llama-server", binary: llamaServerBin },
     artifactSource: combinedArtifactSource([
       service.artifactSource,
       llama.artifactSource
@@ -242,9 +296,11 @@ const missingRuntime = (
   state: "not_configured",
   message: `Bundled-local native Embedding Service runtime is missing: ${missing.join(", ")}.`,
   action:
-    runtime.artifactSource === "source-checkout"
-      ? "Build the Embedding Service and install llama-server assets with koed runtime install --provider homebrew --dependency-mode bundled-local --json on macOS, Linux, or WSL, or set KOED_EMBEDDING_LLAMA_SERVER_BIN."
-      : "Inspect native runtime with koed runtime status --provider packaged --json, then install packaged assets with koed runtime install --provider packaged --dependency-mode bundled-local --json or Homebrew-backed assets with --provider homebrew on macOS, Linux, or WSL.",
+    runtime.engine.kind === "swift-mlx"
+      ? "Check koed runtime status --provider release --json and repair the verified Swift MLX release before starting."
+      : runtime.artifactSource === "source-checkout"
+        ? "Build the Embedding Service and install llama-server assets with koed runtime install --provider homebrew --dependency-mode bundled-local --json on macOS, Linux, or WSL, or set KOED_EMBEDDING_LLAMA_SERVER_BIN."
+        : "Inspect native runtime with koed runtime status --provider packaged --json, then install packaged assets with koed runtime install --provider packaged --dependency-mode bundled-local --json or Homebrew-backed assets with --provider homebrew on macOS, Linux, or WSL.",
   details: {
     missing,
     artifactSource: runtime.artifactSource,
@@ -268,7 +324,16 @@ const runtimeMissing = (
   (
     [
       ["Embedding Service entry", runtime.serviceEntry, false],
-      ["llama-server", runtime.llamaServerBin, true]
+      [runtime.engine.kind, runtime.engine.binary, true],
+      ...(runtime.engine.kind === "swift-mlx"
+        ? [
+            ["MLX Metal library", runtime.engine.shader, false] as [
+              string,
+              string,
+              boolean
+            ]
+          ]
+        : [])
     ] satisfies Array<[string, string, boolean]>
   ).flatMap(([name, file, mustExecute]) => {
     if (!exists(file)) return [`${name} (${file})`];
@@ -306,8 +371,18 @@ export const localEmbeddingEnv = (
   EMBEDDING_SERVICE_PORT: runtime.port,
   EMBEDDING_SERVICE_HOST_PORT: runtime.port,
   EMBEDDING_SERVICE_URL: `http://${runtime.host}:${runtime.port}`,
-  LLAMA_SERVER_BINARY: runtime.llamaServerBin,
-  EMBEDDING_LLAMA_SERVER_BINARY: runtime.llamaServerBin
+  KOED_INTERNAL_EMBEDDING_RUNTIME: runtime.engine.kind,
+  ...(runtime.engine.kind === "swift-mlx"
+    ? {
+        KOED_INTERNAL_MLX_BINARY: runtime.engine.binary,
+        KOED_EMBEDDING_RUNTIME_VERSION: `swift-mlx-${runtime.engine.selectionId}`,
+        MODEL_KEY: mlxModelKey,
+        EMBEDDING_MODEL: mlxModelKey
+      }
+    : {
+        LLAMA_SERVER_BINARY: runtime.engine.binary,
+        EMBEDDING_LLAMA_SERVER_BINARY: runtime.engine.binary
+      })
 });
 
 export const collectLocalEmbeddingRuntimeStatus = async (
@@ -327,16 +402,64 @@ export const collectLocalEmbeddingRuntimeStatus = async (
   if (missing.length > 0) {
     return missingRuntime(runtime, missing);
   }
+  if (runtime.engine.kind === "swift-mlx") {
+    const { mlxLayoutIssue } = await import("./mlx-model-bundle.js");
+    const issue = await mlxLayoutIssue(paths.modelsDir);
+    if (issue)
+      return {
+        runtime: "native-embedding",
+        state: "needs_attention",
+        ...issue,
+        details: {
+          runtimeKind: runtime.engine.kind,
+          requestedPolicy:
+            environment.KOED_EMBEDDING_ACCELERATION?.trim() || "auto"
+        },
+        paths: runtime
+      };
+  }
   try {
-    const response = await fetcher(runtime.healthUrl);
-    const text = await response.text();
-    const body = text ? (JSON.parse(text) as { status?: string }) : {};
+    const { response, payload: body } = await fetchBoundedJsonObject(
+      fetcher,
+      runtime.healthUrl,
+      { redirect: "error" },
+      { timeoutMs: 5000, maxBytes: 64 * 1024 }
+    );
+    const mlx = runtime.engine.kind === "swift-mlx";
+    const matches = mlx
+      ? body.runtimeKind === "swift-mlx" &&
+        body.modelKey === mlxModelKey &&
+        body.artifactHash === mlxCheckpointHash &&
+        body.dimensions === 1024 &&
+        body.acceleration === "metal;runtime=swift-mlx"
+      : body.runtimeKind === undefined || body.runtimeKind === "llama-server";
+    if (response.ok && body.status === "ok" && !matches) {
+      return {
+        runtime: "native-embedding",
+        state: "not_configured",
+        message:
+          "The active Embedding Service does not match the installed runtime and checkpoint.",
+        action:
+          "Stop Koed, verify the selected runtime and model, then restart.",
+        details: { runtimeKind: runtime.engine.kind },
+        paths: runtime
+      };
+    }
+    const backend = mlx
+      ? "metal"
+      : /^(cpu|metal|cuda);runtime=llama\.cpp;n-gpu-layers=(?:all|\d+)$/.exec(
+          typeof body.acceleration === "string" ? body.acceleration : ""
+        )?.[1];
     if (response.ok && body.status === "ok") {
       return {
         runtime: "native-embedding",
         state: "healthy",
-        message: "Bundled-local native Embedding Service is running.",
+        message: mlx
+          ? "Swift MLX is ready on Metal."
+          : "Bundled-local native Embedding Service is running.",
         details: {
+          runtimeKind: runtime.engine.kind,
+          ...(backend ? { backend } : {}),
           healthUrl: runtime.healthUrl,
           artifactSource: runtime.artifactSource,
           artifactSources: runtime.artifactSources
@@ -347,7 +470,9 @@ export const collectLocalEmbeddingRuntimeStatus = async (
     return {
       runtime: "native-embedding",
       state: "starting",
-      message: "Bundled-local native Embedding Service is not ready yet.",
+      message: mlx
+        ? "Swift MLX is not ready. Check Metal and the installed checkpoint."
+        : "Bundled-local native Embedding Service is not ready yet.",
       details: {
         healthUrl: runtime.healthUrl,
         httpStatus: response.status,
@@ -374,9 +499,9 @@ export const collectLocalEmbeddingRuntimeStatus = async (
 
 /**
  * The native Embedding Service leads its own process group on POSIX, in
- * release and source runtimes alike. Its llama-server child joins that group,
+ * release and source runtimes alike. Its inference child joins that group,
  * so koed-server can stop both together, even when the service exits before
- * it stops llama-server (killed after the grace period, signalled during
+ * it stops inference (killed after the grace period, signalled during
  * model load, or after a supervisor crash). Windows has no process groups.
  */
 export const embeddingServiceLeadsProcessGroup = (
@@ -406,9 +531,11 @@ export const startLocalEmbeddingRuntime = (
   if (missing.length > 0) {
     return { ok: false, status: missingRuntime(runtime, missing), env };
   }
+  if (runtime.engine.kind === "swift-mlx" && !paths.nativeSelectionRoot)
+    throw new Error("Swift MLX startup requires an admitted native selection.");
   const child = spawn(process.execPath, [runtime.serviceEntry], {
     cwd: runtime.appDir,
-    // koed-server stops its owned llama-server descendants with the group.
+    // koed-server stops its owned inference descendants with the group.
     ...(embeddingServiceLeadsProcessGroup(paths) ? { detached: true } : {}),
     env,
     stdio: "inherit"

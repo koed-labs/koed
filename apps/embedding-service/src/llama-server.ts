@@ -51,7 +51,7 @@ type ListDevicesLike = typeof listLlamaDevices;
 type HostPlatform = { platform: NodeJS.Platform; arch: string };
 const llamaServerShutdownGraceMs = 2_000;
 
-const waitForChildExit = (
+export const waitForChildExit = (
   child: ChildProcess,
   timeoutMs: number
 ): Promise<boolean> => {
@@ -154,8 +154,171 @@ export const tokenPieceText = (piece: unknown): string => {
   return String(piece);
 };
 
-export class LlamaServerClient {
+// Shared wire contract. Each runtime owns its own launch and recovery policy.
+export class EmbeddingHttpClient {
   readonly baseUrl: string;
+  constructor(
+    port: number,
+    private readonly modelName: string,
+    private readonly httpLogger: EmbeddingLogger,
+    private readonly transport: FetchLike,
+    private readonly runtimeName: string,
+    private readonly name = "embedding"
+  ) {
+    this.baseUrl = `http://127.0.0.1:${port}`;
+  }
+
+  async get(path: string, timeoutMs: number): Promise<Record<string, unknown>> {
+    return this.openJson(
+      path,
+      {
+        method: "GET"
+      },
+      timeoutMs
+    );
+  }
+
+  async post(
+    path: string,
+    payload: Record<string, unknown>,
+    timeoutMs: number
+  ): Promise<Record<string, unknown>> {
+    return this.openJson(
+      path,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload)
+      },
+      timeoutMs
+    );
+  }
+
+  async tokenize(text: string): Promise<TokenPiece[]> {
+    const response = await this.post(
+      "/tokenize",
+      {
+        content: text,
+        add_special: false,
+        parse_special: true,
+        with_pieces: true
+      },
+      60000
+    );
+    if (!Array.isArray(response.tokens)) {
+      throw new LlamaServerError(
+        `${this.runtimeName} returned invalid tokenization payload`
+      );
+    }
+    return response.tokens.map((token, index) => {
+      if (typeof token !== "object" || token === null) {
+        throw new LlamaServerError(
+          `${this.runtimeName} returned token ids without pieces`
+        );
+      }
+      const record = token as Record<string, unknown>;
+      return {
+        tokenId:
+          typeof record.id === "number" && Number.isInteger(record.id)
+            ? record.id
+            : index,
+        text: tokenPieceText(record.piece)
+      };
+    });
+  }
+
+  async detokenize(tokenIds: number[]): Promise<string> {
+    const response = await this.post(
+      "/detokenize",
+      { tokens: tokenIds },
+      60000
+    );
+    if (typeof response.content === "string") {
+      return response.content;
+    }
+    if (typeof response.text === "string") {
+      return response.text;
+    }
+    throw new LlamaServerError(
+      `${this.runtimeName} returned invalid detokenization payload`
+    );
+  }
+
+  async embed(texts: string[]): Promise<{
+    vectors: number[][];
+    measuredTokens: number | null;
+  }> {
+    const response = await this.post(
+      "/v1/embeddings",
+      { model: this.modelName, input: texts },
+      600000
+    );
+    const usage =
+      typeof response.usage === "object" && response.usage !== null
+        ? (response.usage as Record<string, unknown>)
+        : null;
+    return {
+      vectors: normalizeVectors(extractEmbeddingVectors(response)),
+      measuredTokens:
+        typeof usage?.prompt_tokens === "number"
+          ? Math.trunc(usage.prompt_tokens)
+          : null
+    };
+  }
+
+  protected async openJson(
+    path: string,
+    init: RequestInit,
+    timeoutMs: number
+  ): Promise<Record<string, unknown>> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await this.transport(`${this.baseUrl}${path}`, {
+        ...init,
+        signal: controller.signal
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        throw new LlamaServerError(
+          `${this.name} ${this.runtimeName} HTTP ${response.status}: ${text.slice(
+            0,
+            500
+          )}`
+        );
+      }
+      const payload = JSON.parse(text) as unknown;
+      if (
+        typeof payload !== "object" ||
+        payload === null ||
+        Array.isArray(payload)
+      ) {
+        throw new LlamaServerError(
+          `${this.name} ${this.runtimeName} returned a non-object payload`
+        );
+      }
+      return payload as Record<string, unknown>;
+    } catch (error) {
+      if (error instanceof LlamaServerError) {
+        throw error;
+      }
+      this.httpLogger.debug(`${this.runtimeName} request failed`, {
+        event: event("embedding.runtime.request_failed"),
+        runtime: { name: this.runtimeName, path },
+        error: errorType(error)
+      });
+      throw new LlamaServerError(
+        `${this.name} ${this.runtimeName} request failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+export class LlamaServerClient extends EmbeddingHttpClient {
   readonly logPath: string;
   private process: ChildProcess | null = null;
   private logFile: WriteStream | null = null;
@@ -169,12 +332,12 @@ export class LlamaServerClient {
     >,
     private readonly logger: EmbeddingLogger,
     private readonly options: LlamaServerOptions,
-    private readonly fetcher: FetchLike = globalThis.fetch.bind(globalThis),
+    fetcher: FetchLike = globalThis.fetch.bind(globalThis),
     private readonly spawner: SpawnLike = spawn,
     private readonly listDevices: ListDevicesLike = listLlamaDevices,
     private readonly host?: HostPlatform
   ) {
-    this.baseUrl = `http://127.0.0.1:${options.port}`;
+    super(options.port, config.modelName, logger, fetcher, "llama-server");
     this.logPath = `/tmp/koed-${options.name}-llama-server.log`;
   }
 
@@ -383,155 +546,6 @@ export class LlamaServerClient {
         child.kill("SIGKILL");
         await waitForChildExit(child, llamaServerShutdownGraceMs);
       }
-    }
-  }
-
-  async get(path: string, timeoutMs: number): Promise<Record<string, unknown>> {
-    return this.openJson(
-      path,
-      {
-        method: "GET"
-      },
-      timeoutMs
-    );
-  }
-
-  async post(
-    path: string,
-    payload: Record<string, unknown>,
-    timeoutMs: number
-  ): Promise<Record<string, unknown>> {
-    return this.openJson(
-      path,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload)
-      },
-      timeoutMs
-    );
-  }
-
-  async tokenize(text: string): Promise<TokenPiece[]> {
-    const response = await this.post(
-      "/tokenize",
-      {
-        content: text,
-        add_special: false,
-        parse_special: true,
-        with_pieces: true
-      },
-      60000
-    );
-    if (!Array.isArray(response.tokens)) {
-      throw new LlamaServerError(
-        "llama-server returned invalid tokenization payload"
-      );
-    }
-    return response.tokens.map((token, index) => {
-      if (typeof token !== "object" || token === null) {
-        throw new LlamaServerError(
-          "llama-server returned token ids without pieces"
-        );
-      }
-      const record = token as Record<string, unknown>;
-      return {
-        tokenId:
-          typeof record.id === "number" && Number.isInteger(record.id)
-            ? record.id
-            : index,
-        text: tokenPieceText(record.piece)
-      };
-    });
-  }
-
-  async detokenize(tokenIds: number[]): Promise<string> {
-    const response = await this.post(
-      "/detokenize",
-      { tokens: tokenIds },
-      60000
-    );
-    if (typeof response.content === "string") {
-      return response.content;
-    }
-    if (typeof response.text === "string") {
-      return response.text;
-    }
-    throw new LlamaServerError(
-      "llama-server returned invalid detokenization payload"
-    );
-  }
-
-  async embed(texts: string[]): Promise<{
-    vectors: number[][];
-    measuredTokens: number | null;
-  }> {
-    const response = await this.post(
-      "/v1/embeddings",
-      { model: this.config.modelName, input: texts },
-      600000
-    );
-    const usage =
-      typeof response.usage === "object" && response.usage !== null
-        ? (response.usage as Record<string, unknown>)
-        : null;
-    return {
-      vectors: normalizeVectors(extractEmbeddingVectors(response)),
-      measuredTokens:
-        typeof usage?.prompt_tokens === "number"
-          ? Math.trunc(usage.prompt_tokens)
-          : null
-    };
-  }
-
-  private async openJson(
-    path: string,
-    init: RequestInit,
-    timeoutMs: number
-  ): Promise<Record<string, unknown>> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await this.fetcher(`${this.baseUrl}${path}`, {
-        ...init,
-        signal: controller.signal
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        throw new LlamaServerError(
-          `${this.options.name} llama-server HTTP ${response.status}: ${text.slice(
-            0,
-            500
-          )}`
-        );
-      }
-      const payload = JSON.parse(text) as unknown;
-      if (
-        typeof payload !== "object" ||
-        payload === null ||
-        Array.isArray(payload)
-      ) {
-        throw new LlamaServerError(
-          `${this.options.name} llama-server returned a non-object payload`
-        );
-      }
-      return payload as Record<string, unknown>;
-    } catch (error) {
-      if (error instanceof LlamaServerError) {
-        throw error;
-      }
-      this.logger.debug("llama-server request failed", {
-        event: event("embedding.llama_server.request_failed"),
-        llama_server: { name: this.options.name, path },
-        error: errorType(error)
-      });
-      throw new LlamaServerError(
-        `${this.options.name} llama-server request failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
-    } finally {
-      clearTimeout(timeout);
     }
   }
 

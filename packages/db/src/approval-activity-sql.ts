@@ -1,67 +1,13 @@
-type MemoryEventAlias = "me" | "ev" | "source_ev" | "approval_event";
-
-const approvalActivityMetadataSql = (metadata: string): string => `(
-  coalesce(${metadata} ->> 'approvalReview', 'false') = 'true'
-  or coalesce(${metadata} ->> 'approvalHelperConversation', 'false') = 'true'
-  or ${metadata} ? 'approvalActivity'
-  or ${metadata} ? 'approvalKind'
-  or ${metadata} ? 'providerApprovalKind'
-  or lower(btrim(coalesce(${metadata} ->> 'transcriptType', ''))) like 'approval\\_%' escape '\\'
-  or lower(btrim(coalesce(${metadata} ->> 'toolEventKind', ''))) in (
-    'approval_request',
-    'request_approval',
-    'exec_command_approval_request',
-    'apply_patch_approval_request',
-    'approval_decision',
-    'approval_response',
-    'approval_result',
-    'automatic_approval_decision',
-    'auto_approval_decision',
-    'approval_tool_result',
-    'approval_specific_tool_result'
-  )
-)`;
-
-/**
- * SQL counterpart to classifyApprovalActivity for semantic Memory Event reads.
- * The alias union is closed so callers cannot interpolate user-controlled SQL.
- */
-export const semanticMemoryEventEligibleSql = (
-  alias: MemoryEventAlias,
-  correlatedLookup = false
-): string => `
-  not ${approvalActivityMetadataSql(
-    `coalesce(${alias}.payload -> 'metadata', '{}'::jsonb)`
-  )}
-  and not exists (
-    select 1
-    from memory_event_sources approval_source
-    join conversation_items approval_item
-      on approval_item.id = approval_source.conversation_item_id
-    where approval_source.memory_event_id = ${alias}.id
-      and ${approvalConversationItemSql("approval_item")}
-    ${correlatedLookup ? "offset 0" : ""}
-  )
-`;
-
-type ApprovalItemAlias = "ci" | "approval_item";
-const qualifier = (alias?: ApprovalItemAlias) => (alias ? `${alias}.` : "");
-
-export const approvalMessageKeySql = (alias?: ApprovalItemAlias) => {
-  const q = qualifier(alias);
-  return `'message:' || coalesce(${q}metadata->>'canonicalConversationItemKey', ${q}canonical_item_key, ${q}logical_source_id, ${q}id::text)`;
-};
-
-// The index uses a fixed-width key; callers must also check exact equality.
-export const approvalMessageKeyHashSql = (alias?: ApprovalItemAlias) =>
-  `md5(${approvalMessageKeySql(alias)})`;
-
-export const approvalConversationItemSql = (
-  alias?: ApprovalItemAlias
-): string =>
-  approvalActivityMetadataSql(
-    `coalesce(${qualifier(alias)}metadata, '{}'::jsonb)`
-  );
+import {
+  approvalConversationItemSql,
+  semanticMemoryEventEligibleSql
+} from "@koed-labs/shared";
+export {
+  approvalConversationItemSql,
+  semanticMemoryEventEligibleSql,
+  approvalMessageKeySql,
+  approvalMessageKeyHashSql
+} from "@koed-labs/shared";
 
 /**
  * Require every direct Curated Memory evidence source to resolve to one

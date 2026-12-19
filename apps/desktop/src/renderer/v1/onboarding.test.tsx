@@ -607,6 +607,77 @@ describe("desktop onboarding", () => {
     expect(text()).toContain("Your Koed is ready.");
     expect(progress()).toBe("100");
   });
+  it.each(["auto", "cpu"] as const)(
+    "hands the reviewed Mac %s choice to setup once",
+    async (preference) => {
+      const { click, setup } = await render({
+        snapshot: setupSnapshot("ready")
+      });
+      const mac = accelerationSnapshot();
+      mac.hardware.backend = "metal";
+      mac.recommendedPreference = "auto";
+      mac.freshMacSetup = { mlxDownloadBytes: 755e6, cpuDownloadBytes: 673e6 };
+      window.koedDesktop!.acceleration = accelerationApiFixture(mac);
+      await click("Get Started");
+      expect(text()).toContain("MLX 8-bit");
+      expect(text()).toContain("Recommended");
+      expect(text()).toContain("755 MB");
+      expect(text()).toContain("673 MB");
+      const inputs = container.querySelectorAll<HTMLInputElement>(
+        'input[type="radio"]'
+      );
+      expect(inputs[0]!.value).toBe("auto");
+      expect(inputs[0]!.checked).toBe(true);
+      if (preference === "cpu") {
+        await act(async () => inputs[1]!.click());
+        expect(text()).toContain("GGUF Q8_0");
+        expect(text()).not.toContain("Indexing pauses");
+      }
+      expect(setup.run).not.toHaveBeenCalled();
+      await click("Continue");
+      expect(setup.run).toHaveBeenCalledOnce();
+      expect(setup.run).toHaveBeenCalledWith({
+        preference,
+        installCuda: false,
+        expectedRevision: mac.revision
+      });
+      expect(text()).toContain("Your Koed is ready.");
+    }
+  );
+  it("returns a failed MLX verification to the switch page and lets the user keep GGUF", async () => {
+    const { click, setup } = await render({ snapshot: setupSnapshot("ready") });
+    const mac = accelerationSnapshot();
+    mac.hardware.backend = "metal";
+    mac.model.runtimeKind = "llama-server";
+    mac.model.present = true;
+    mac.mlxTransition = {
+      allowed: true,
+      planId: "c".repeat(64),
+      downloadBytes: 755e6,
+      requiredFreeBytes: 1e9
+    };
+    window.koedDesktop!.acceleration = accelerationApiFixture(mac);
+    await click("Get Started");
+    const radio = (name: string) =>
+      container.querySelector<HTMLInputElement>(`input[value="${name}"]`)!;
+    await act(async () => radio("mlx").click());
+    await click("Review");
+    setup.run.mockRejectedValueOnce(
+      new Error("Koed couldn’t run MLX on this Mac.")
+    );
+    await click("Switch to MLX");
+    expect(text()).toContain("Switch to MLX?");
+    expect(text()).toContain("Koed couldn’t run MLX on this Mac.");
+    await click("Go back");
+    expect(radio("gguf").checked).toBe(true);
+    await click("Continue");
+    expect(setup.run).toHaveBeenLastCalledWith({
+      preference: "auto",
+      installCuda: false,
+      expectedRevision: mac.revision
+    });
+    expect(text()).toContain("Your Koed is ready.");
+  });
   it("shows already prepared setup without reinstalling", async () => {
     const { setup } = await render();
     expect(text()).toContain("Your Koed is ready.");

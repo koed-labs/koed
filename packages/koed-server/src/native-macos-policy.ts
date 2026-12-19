@@ -15,6 +15,8 @@ export function permitsMacFilePath(path: string): boolean {
     [
       "native-core-manifest.json",
       "runtime-asset-manifest.json",
+      "mlx/koed-mlx-server",
+      "mlx/mlx.metallib",
       "llama.cpp/llama-server"
     ].includes(path)
   )
@@ -72,6 +74,7 @@ export function validateMacFile(
       ? [6, 8].includes(header.readUInt32LE(12))
       : header.readUInt32LE(12) === 2);
   const binaryPath =
+    path === "mlx/koed-mlx-server" ||
     (path.startsWith("postgres/bin/") && executables.has(path.slice(13))) ||
     (path.startsWith("postgres/lib/") && library) ||
     (path.startsWith("llama.cpp/metal/") &&
@@ -100,6 +103,8 @@ export function validateMacFile(
   const timezone = /^postgres\/share\/(?:postgresql\/)?timezone\//.test(path);
   if (
     !permitsMacFilePath(path) ||
+    (path === "mlx/koed-mlx-server" && (!validType || mode !== 0o755)) ||
+    (path === "mlx/mlx.metallib" && (magic !== "4d544c42" || mode !== 0o644)) ||
     (timezone && magic !== "545a6966") ||
     foreign ||
     (macho && (!validType || !binaryPath)) ||

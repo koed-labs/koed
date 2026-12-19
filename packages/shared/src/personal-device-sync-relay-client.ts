@@ -387,6 +387,7 @@ export class PdsRelayClient {
     workIdentity: string;
     workClass: PdsRelaySemanticWorkClaim["workClass"];
     compatibilityContractHash: string;
+    embeddingAgreement?: { rule: string; token: string };
     leaseSeconds?: number;
   }): Promise<PdsRelaySemanticWorkClaim | null> {
     const response = asRecord(
@@ -401,6 +402,13 @@ export class PdsRelayClient {
     );
     if (response.claim === null) return null;
     const claim = asRecord(response.claim);
+    if (
+      input.embeddingAgreement &&
+      claim.embeddingWorkToken !== input.embeddingAgreement.token
+    )
+      throw new TypeError(
+        "PDS relay did not confirm the requested embedding work rule"
+      );
     for (const key of [
       "workIdentity",
       "workClass",
@@ -433,7 +441,27 @@ export class PdsRelayClient {
     return response.accepted;
   }
 
+  async verifyEmbeddingCompletion(input: {
+    workIdentity: string;
+    claimGeneration: string;
+    producerDeviceId: string;
+    compatibilityContractHash: string;
+    artifactId: string;
+  }): Promise<boolean> {
+    const response = asRecord(
+      await this.request<unknown>(
+        "POST",
+        `${relayPath}/semantic-work/claims/verify-embedding`,
+        input
+      )
+    );
+    if (typeof response.verified !== "boolean")
+      throw new TypeError("PDS embedding confirmation response is invalid");
+    return response.verified;
+  }
+
   async completeSemanticWorkClaim(input: {
+    artifactId?: string;
     workIdentity: string;
     claimGeneration: string;
   }): Promise<boolean> {

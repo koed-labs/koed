@@ -1659,7 +1659,7 @@ require these local downloads. See
 [Optional Privacy Filter installation](optional-privacy-installation.md) for
 provider selection, cancellation, retry, and recovery.
 
-Packaged Koed Desktop starts its managed local-personal `koed-server` with `runtimeMode=local-personal`, `dependencyMode=bundled-local`, and `WORK_QUEUE_BACKEND=local`. First run resolves `KOED_HOME`, persists the public service and private llama-server child ports in `KOED_HOME/config/local-ports.json`, and uses the same inspect-before-change setup workflow as source Desktop. Allocating the child ports per Koed home allows independent local installations to run concurrently without sharing model processes.
+Packaged Koed Desktop starts its managed local-personal `koed-server` with `runtimeMode=local-personal`, `dependencyMode=bundled-local`, and `WORK_QUEUE_BACKEND=local`. First run resolves `KOED_HOME`, persists the public service and private inference child ports in `KOED_HOME/config/local-ports.json`, and uses the same inspect-before-change setup workflow as source Desktop. Allocating the child ports per Koed home allows independent local installations to run concurrently without sharing model processes.
 
 Fresh Linux Desktop setup uses the independent release CPU core on supported
 x64/glibc hosts. Compiled catalog pins, checksum admission, compatible core/add-on
@@ -1671,9 +1671,11 @@ admitted selection. Missing selected files fail rather than silently choosing a
 different bundled executable. A compatible older core remains usable.
 
 Existing Homebrew or combined packaged providers retain their provisioning path;
-Desktop does not silently migrate them to release composition. macOS retains its
-packaged-assets/Homebrew decision. Unsupported hosts and unavailable catalog
-assets produce an actionable setup failure. Native Windows packaged support and
+Desktop does not silently migrate them to release composition. On a fresh
+Mac, Desktop asks the supervisor for its release plan. A qualified Swift MLX
+plan uses the same release provider as the CLI for both MLX and CPU.
+Other new Macs keep the packaged-assets/Homebrew decision. Unsupported hosts
+and unavailable catalog assets produce an actionable setup failure. Native Windows packaged support and
 WSL qualification are not established by these Desktop changes.
 
 `desktop:package` and `desktop:package:smoke:mac` build unsigned/ad-hoc local smoke artifacts. `desktop:package:internal:mac` prepares unsigned macOS `dmg` and `zip` outputs for internal testing, including packaged native runtime assets when `KOED_NATIVE_RUNTIME_SOURCE_DIR` is set. Production `release.yml` uses electron-builder's built-in Developer ID signing/notarization after protected `desktop-release` environment approval. Reviewed `main` build hooks share the credential-bearing process. Signature/team/staple checks, packaged smoke, composition policy, and checksums gate publication. Manual asset recovery is disabled; old rebuilds require patch releases. Administrator credential/environment setup and first signed release clean-Mac acceptance remain required; see [Desktop notarization](desktop-notarization.md).
@@ -1749,6 +1751,253 @@ Use `--gpu-backend metal` on Apple Silicon. The benchmark uses generated,
 Memory Event-shaped 256, 1024, and 2048 token classes and reports process cold,
 idle wake, warm throughput, RAM, available VRAM telemetry, and CPU/GPU vector
 agreement. It is manual hardware validation and does not run in normal CI.
+
+### Swift MLX release candidates
+
+The normal installer continues to use llama-server. An Apple silicon release
+candidate can supply a verified Swift MLX core through the same release
+provider. The current shader build requires macOS 26. It has no public
+selection switch. The [qualification procedure](swift-mlx-qualification.md)
+describes the isolated test setup.
+
+On a qualified fresh Mac, Desktop recommends **Metal acceleration with MLX**
+in the hardware step. **CPU processing** selects GGUF. Each option shows the
+combined runtime and embedding model download size in decimal MB. Selecting a
+card updates the model summary. **Continue** applies the choice and starts
+setup. Operator-managed settings remain read-only.
+
+The recommendation requires a matching release catalog entry for the chip and
+macOS build. Detecting Metal alone does not qualify a Mac. Existing GGUF
+installations keep GGUF through automatic setup, upgrades and repairs.
+
+#### Compare embedding contracts
+
+Run a read-only check of the [compiled compatibility policy](adr/0071-embedding-space-compatibility.md).
+Use a producer name (`gguf-cpu`, `gguf-metal`, `gguf-cuda`, `mlx-metal`)
+or an exact producer contract digest on each side.
+
+```sh
+koed runtime compatibility --query mlx-metal --document gguf-metal --json
+```
+
+The three results cover Recall, completed work and artifact import.
+`exact_contract` and `qualified_pair` describe only the contract check.
+The command never opens a database, checks access, attests a stored row
+or authorises a switch. Unknown contracts return a nonzero exit code.
+The public policy currently has no approved cross-producer pairs.
+A separately verified local switch receipt applies only to its own database.
+
+When a verified local selection permits mixed Recall, Koed checks coverage
+within the authorised search scope. A memory with no usable vector makes
+the semantic search incomplete. Other eligible results remain available.
+Replicas of the same source and revision share a result slot. A local
+selection grants no permission to import or forward an artifact.
+
+Personal Device Sync checks that the signed artifact refers to the accepted
+source package and the current local source. On repeated delivery it verifies
+that the mapped vector still exists, matches the payload and remains active.
+A deleted source or changed vector cannot become available through replay.
+A peer with a different, unapproved embedding contract can still sync the
+eligible source.
+
+The Worker checks for a complete result before requesting inference.
+For a source mapped by Personal Device Sync, it verifies the active
+claim, exact work identity, device membership and generation before
+inference and again when saving the result. A changed claim or replication
+policy causes the write to roll back. Leave pending work with its current
+authority while connectivity recovers.
+
+#### Inspect historical GGUF coverage
+
+On a stopped bundled-local installation with a verified release GGUF core,
+run the following command before considering a switch.
+
+```sh
+koed runtime status --provider release --check-gguf-index --json
+```
+
+Koed uses the bundled PostgreSQL executable in single-user mode with a
+read-only transaction. It opens no listener. PostgreSQL can write normal
+recovery and shutdown records. The report contains aggregate counts only.
+`eligible` counts sources passing the GGUF source checks. `blocked` counts
+sources with unverifiable history, unsupported contracts, invalid data or
+incomplete chunks. The offline check cannot verify encrypted source text.
+Team entries and live claims are reported separately.
+A successful exit means the inspection ran. It grants no switch approval.
+
+Older GGUF rows can retain the correct model digest and still lack evidence
+of the implementation that produced them. An external embedding service
+could have returned the same metadata. The check verifies that the ordered
+chunks cover the current source and that each input and vector matches its
+evidence. A historical observation can qualify a specific source for Recall
+while still leaving it ineligible for work reuse or transfer to another device.
+
+No historical signing authority is enabled in this release. Koed ignores
+local history files until a release trusts an original writer. Keep GGUF
+when the report shows unresolved history. Running the check leaves the
+original embeddings untouched and starts no embedding jobs.
+
+#### Review a switch between GGUF and MLX
+
+The public catalog currently enables **no cross-runtime switches**.
+Each direction requires separate approval for the Mac, both runtime
+packages and the current Recall and work rules. A release can support a
+fresh MLX installation independently.
+
+On a release qualified for your Mac, Desktop onboarding starts with your
+current engine selected. Choose another engine and select **Review**.
+In **Settings → Hardware Acceleration**, use the review button for the
+destination under **Embedding engine**. The separate processing preference
+controls acceleration. Choosing automatic processing alone keeps GGUF.
+
+Review briefly stops running local services to check the database, then
+restarts them before you decide. A stopped installation stays stopped.
+A newer explicit stop takes precedence. Opening Settings or inspecting the
+available destinations does not stop services. Check the verified source
+count, download and disk space. **Cancel** keeps your setup. If the check
+fails, choose **Go back**. After confirmation, Desktop stops running
+services again for installation, then checks the active backend on restart.
+A new write can invalidate a review. Review the destination again to retry.
+
+For the CLI, stop the bundled installation and choose a target.
+Use `mlx-metal` for Swift MLX, `gguf-metal` for GGUF with automatic
+acceleration after a Metal check, or `gguf-cpu` for GGUF on CPU.
+
+```sh
+target=gguf-metal
+koed runtime status --provider release --check-embedding-switch "$target" --json
+```
+
+Review the current engine and acceleration preference, verified source
+counts, cached assets, download size and required and available disk space.
+On a stopped installation, `currentPolicy: auto` describes the preference.
+Check the actual backend after startup.
+
+Historical sources with unverifiable settings, incomplete or
+unsupported sets, active device claims and Team embeddings block activation.
+If `allowed` is true, set `planId` to the returned value and confirm the
+same target.
+
+```sh
+koed runtime install --provider release --dependency-mode bundled-local \
+  --confirm-embedding-switch "$target:$planId" --json
+```
+
+Koed checks the requested backend with a test inference and rechecks the
+stopped index before selecting the new runtime. Existing vectors keep
+their original identities. A changed index, work authority, configuration
+or release can invalidate the plan. Review a new plan after additional
+writes and for every return switch. A failed Metal probe never selects CPU
+or another engine automatically.
+
+#### Recover after a compatibility rule changes
+
+A release can remove a destination without disabling a working installation.
+A saved review expires when its policy changes. New installations that have
+switched use a receipt specific to the selected direction. Previously issued
+receipts tied to an entire policy remain limited to that policy.
+
+If startup reports that Koed cannot verify mixed Recall or completed work,
+leave services stopped. Use the [CLI review](#review-a-switch-between-gguf-and-mlx)
+for the other engine. For example, from MLX, review `gguf-metal` or
+`gguf-cpu`. The review verifies the installed files and checks the
+original database with the current rules. Only confirm an allowed plan.
+The installer checks coverage again and runs the destination model before
+activation. If no destination qualifies, keep the installation intact and
+obtain a release with a verified recovery path. Reinstalling the same
+runtime cannot restore a withdrawn permission.
+
+#### Earlier one-way GGUF to MLX switch
+
+The [one-way switch](adr/0031-verified-embedding-acceleration.md#opt-in-gguf-to-mlx-migration)
+requires separate release qualification for the exact Mac and model pair.
+The public catalog currently enables no migrations. On a qualified release,
+stop Koed and leave processing on Automatic. Desktop onboarding starts on
+**Keep GGUF**. Choose **Switch to MLX**, then **Review**. Koed checks
+Metal availability, free space and the local index again. Review the download
+size before confirming **Switch to MLX**. If a check fails, choose **Go back**
+to return to your processing choices. Cancel returns to **Keep GGUF**.
+
+For a headless bundled-local release, inspect the stopped installation first.
+
+```sh
+koed runtime status --provider release --check-mlx-switch --json
+```
+
+If `allowed` is true, review the plan and use its `planId` to confirm.
+
+```sh
+koed runtime install --provider release --dependency-mode bundled-local \
+  --confirm-mlx-switch "$planId" --json
+```
+
+The check opens the bundled PostgreSQL cluster in single-user mode without
+a listener. A read-only query verifies every active embedding. PostgreSQL
+can write its normal recovery and shutdown records. Koed blocks the switch
+for unknown provenance, incomplete sets, active embedding claims, Team
+vectors or custom processing settings. Older rows without a verified local
+processing contract stay on GGUF. The schema update leaves those rows unchanged.
+
+Koed verifies the MLX checkpoint and runs Metal inference before activating
+the runtime and local retrieval rule together. If setup stops before activation,
+GGUF stays selected. Check runtime status and review a fresh plan before retrying.
+After activation, MLX handles new memories and searches. Existing GGUF vectors
+remain searchable without re-embedding. Rankings can change. The exception
+applies only to this local database. Sync and import still require matching
+artifacts. This earlier receipt alone grants no return switch.
+
+#### Validate or repair the selected runtime
+
+The selected native receipt determines which model the embedding model
+installer provisions. The MLX checkpoint includes configuration, tokenizer and
+weights. Koed verifies the complete set before activating the directory.
+The Embedding Service starts a private loopback child and waits for a real
+Metal probe. Idle unloading stops the child after five minutes by default.
+The next embedding request restarts it. A delay of zero disables unloading.
+
+On a running bundled installation, `koed status --json` and
+`koed doctor --json` report the runtime, requested policy, observed backend
+and idle delay when authenticated health is available. These checks leave
+an idle model asleep. With Koed stopped, `koed runtime validate --json`
+verifies the selected release and model and runs a small inference check.
+On macOS, automatic GGUF validation requires Metal. An explicit CPU policy
+checks CPU execution.
+
+If MLX fails repeatedly, check the runtime status, available memory and
+Metal availability. Run `koed models status --kind embedding --json` and use
+`koed models install --kind embedding` to repair a changed checkpoint.
+An MLX failure never triggers a CPU download. Existing GGUF installations
+retain their embedding identity. A CPU transition requires a compatible
+GGUF index and is blocked on an incompatible installation.
+
+For a fresh CPU install, set `KOED_EMBEDDING_ACCELERATION=cpu` consistently
+for installation and startup. For an installed MLX candidate, stop Koed and
+run `koed runtime status --provider release --json`. Review `cpuTransition`
+for additional bytes, free space, and index restrictions. A confirmed change
+is available only before a database has been initialized, with a reviewed
+GGUF package and no conflicting Operator override. In Desktop, select CPU
+and review the download before applying. In the CLI, use the current
+`selectionId` from the preview.
+
+```sh
+koed runtime install --provider release --dependency-mode bundled-local \
+  --confirm-cpu-switch "$selectionId" --json
+```
+
+The switch probes CPU inference before activation. The CPU preference takes
+effect when the verified GGUF selection becomes active. After an interrupted
+install, inspect runtime status again. If MLX is still selected, review the
+current preview before retrying. If GGUF is active, the ordinary release
+install command finishes saving the preference without another switch.
+Choosing automatic processing again retains GGUF. Keep an initialized MLX home on
+MLX. To try CPU separately, use a fresh `KOED_HOME`. It has its own database.
+Never remove a database or relabel existing embeddings to allow a switch.
+
+The separate [MLX benchmark](../benchmarks/embedding-service/mlx/README.md)
+compares native Swift and Python implementations of Qwen3 8-bit with
+llama-server Metal on Apple silicon. It includes a check for query
+compatibility with existing GGUF vectors. The experiment leaves the installed
+Embedding Service unchanged.
 
 Packaged Desktop smoke now exercises the packaged Electron bundle with a temporary `KOED_HOME`, unsets `KOED_REPO_ROOT`, and verifies daemon start/status/reconnect/stop without checkout fallbacks. For CI or diagnostics when native assets are absent, run:
 

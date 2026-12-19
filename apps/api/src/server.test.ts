@@ -5602,6 +5602,8 @@ const createFakeEmbeddingCapacityRepository =
     },
     async getSemanticBacklog() {
       return {
+        completedSources: 8,
+        blockedOnDeviceClaim: 2,
         pendingMemoryEvents: 4,
         pendingMemoryNodes: 2,
         pendingMessages: 0,
@@ -11018,6 +11020,8 @@ describe("account and access flows", () => {
       activity: "working",
       service: { healthy: true, model: "qwen3-0.6b", dimensions: 1024 },
       backlog: {
+        completedSources: 8,
+        blockedOnDeviceClaim: 2,
         pendingMemoryEvents: 4,
         pendingMemoryNodes: 2,
         pendingEstimatedTokens: 8_000
@@ -13641,51 +13645,67 @@ describe("account and access flows", () => {
     const teamMemoryEventId = randomUUID();
     const teamLogicalMemoryId = randomUUID();
     const teamSourceRevisionHash = "b".repeat(64);
-    repository.searchAuthorizedSharedMemorySemanticItems = async () => [
-      {
-        source: {
-          kind: "personal_note",
-          noteId: teamNoteId,
-          noteRevision: 1,
-          memoryEventId: teamMemoryEventId,
-          logicalMemoryId: teamLogicalMemoryId
+    repository.searchAuthorizedSharedMemorySemanticItems = async (
+      _actor,
+      input
+    ) => {
+      input.reportIncompleteCoverage?.();
+      return [
+        {
+          source: {
+            kind: "personal_note",
+            noteId: teamNoteId,
+            noteRevision: 1,
+            memoryEventId: teamMemoryEventId,
+            logicalMemoryId: teamLogicalMemoryId
+          },
+          candidateId: teamCandidateId,
+          shareGrantId: teamShareGrantId,
+          sourceArtifactId: teamSourceArtifactId,
+          sourceRevisionHash: teamSourceRevisionHash,
+          representationId: randomUUID(),
+          representation: "lcm_rollups",
+          pseudonymousSourceId: "team-source",
+          sourceItemIndex: 0,
+          sourceRevision: 1,
+          provenanceHash: "a".repeat(64),
+          representationPolicyRevision: 1,
+          contentPolicyVersion: 1,
+          classifierVersion: 1,
+          embeddingModel: "qwen3-0.6b",
+          embeddingDimensions: 1024,
+          embeddingVersion: "1",
+          itemType: "lcm_rollup",
+          occurredAt: null,
+          text: "Team evidence must not be returned during score scan.",
+          lexicalAnchors: [],
+          score: 0.9,
+          freshness: "fresh"
+        }
+      ];
+    };
+    let missingCoverage = false;
+    repository.scanAuthorizedSharedMemorySemanticItems = async (
+      _actor,
+      input
+    ) => {
+      if (missingCoverage) {
+        input.reportIncompleteCoverage?.();
+        return [];
+      }
+      return [
+        {
+          representation: "lcm_rollups",
+          candidateCount: 1,
+          topScore: 0.9
         },
-        candidateId: teamCandidateId,
-        shareGrantId: teamShareGrantId,
-        sourceArtifactId: teamSourceArtifactId,
-        sourceRevisionHash: teamSourceRevisionHash,
-        representationId: randomUUID(),
-        representation: "lcm_rollups",
-        pseudonymousSourceId: "team-source",
-        sourceItemIndex: 0,
-        sourceRevision: 1,
-        provenanceHash: "a".repeat(64),
-        representationPolicyRevision: 1,
-        contentPolicyVersion: 1,
-        classifierVersion: 1,
-        embeddingModel: "qwen3-0.6b",
-        embeddingDimensions: 1024,
-        embeddingVersion: "1",
-        itemType: "lcm_rollup",
-        occurredAt: null,
-        text: "Team evidence must not be returned during score scan.",
-        lexicalAnchors: [],
-        score: 0.9,
-        freshness: "fresh"
-      }
-    ];
-    repository.scanAuthorizedSharedMemorySemanticItems = async () => [
-      {
-        representation: "lcm_rollups",
-        candidateCount: 1,
-        topScore: 0.9
-      },
-      {
-        representation: "memory_events",
-        candidateCount: 1,
-        topScore: 0.8
-      }
-    ];
+        {
+          representation: "memory_events",
+          candidateCount: 1,
+          topScore: 0.8
+        }
+      ];
+    };
     repository.freezeSharedMemorySemanticRecallBoundary = async (
       _actor,
       input
@@ -13826,6 +13846,40 @@ describe("account and access flows", () => {
         team_workspace_id: teamWorkspaceId,
         limit: 1
       }
+    });
+    missingCoverage = true;
+    const missing = await app.inject({
+      method: "POST",
+      url: "/v1/memory/answer",
+      headers: { authorization: device.authorization },
+      payload: {
+        query: "Seraphina",
+        team_workspace_id: teamWorkspaceId,
+        retrieval_stage: "score_scan",
+        limit: 2
+      }
+    });
+    missingCoverage = false;
+    expect(missing.statusCode).toBe(200);
+    const incomplete = {
+      semanticRetrievalComplete: false,
+      semanticRetrievalError:
+        "Some shared memories could not be searched with the selected embedding model."
+    };
+    expect(missing.json()).toMatchObject({
+      ...incomplete,
+      evidence: [],
+      retrieval: incomplete,
+      evidenceBundle: { retrieval: incomplete }
+    });
+    expect(deviceTeamSearch.json()).toMatchObject({
+      ...incomplete,
+      retrieval: incomplete,
+      hits: [{ visibility: "team" }]
+    });
+    expect(deviceScoreScan.json()).toMatchObject({
+      semanticRetrievalComplete: true,
+      retrieval: { semanticRetrievalComplete: true }
     });
     const deviceTeamQuestion = await app.inject({
       method: "POST",

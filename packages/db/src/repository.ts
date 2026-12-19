@@ -1,3 +1,17 @@
+import {
+  deviceEmbeddingContractHash,
+  deviceClaimReadySql,
+  nodeEmbeddingTextSql,
+  ENCRYPTED_MEMORY_NODE_TEXT,
+  nodeWorkRevisionSql
+} from "./embedding-coverage.js";
+import { embeddingWorkFence } from "./embedding-work-fence.js";
+import {
+  localEmbeddingMatchSql,
+  matchingQueuedSourceSql,
+  currentDirectEmbeddingSql,
+  mixedLocalRecall
+} from "./embedding-provenance-sql.js";
 import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import {
   encryptedConversationItemSource,
@@ -160,6 +174,7 @@ import { createMemoryQuestionRepository } from "./memory-question-repository.js"
 import { createMemoryAnswerTaskRepository } from "./memory-answer-task-repository.js";
 import { createPersonalDeviceSyncRepository } from "./personal-device-sync-repository.js";
 import { createPersonalDeviceSyncLocalRepository } from "./personal-device-sync-local-repository.js";
+import { hasImportedProjection } from "./replica-projection.js";
 import { createPersonalDeviceArtifactRepository } from "./personal-device-artifact-repository.js";
 import { createPersonalProjectSelectionRepository } from "./personal-project-selection-repository.js";
 import { createPersonalDeviceSyncLifecycleRepository } from "./personal-device-sync-lifecycle-repository.js";
@@ -209,6 +224,7 @@ import {
   decideConversationItemPresentation,
   DEFAULT_EMBEDDING_QUERY_INSTRUCTION,
   formatEmbeddingRetrievalQuery,
+  matchesEmbeddingResponse,
   resolveSupportedEmbeddingModelConfig,
   pdsArtifactCompatibilityHash,
   lcmCompactionQueueJobId,
@@ -1841,20 +1857,8 @@ const managedCloudPlaintextMemoryPayloadsDisabled = (): boolean => {
 };
 
 const ENCRYPTED_MESSAGE_CONTENT = "[koed encrypted message]";
-const ENCRYPTED_MEMORY_NODE_TEXT = "[koed encrypted memory node]";
 const ENCRYPTED_MEMORY_EVENT_TEXT = "[koed encrypted memory event]";
 const ENCRYPTED_EMBEDDING_SOURCE_TEXT = "[koed encrypted embedding source]";
-
-// Test the stored fields before joining them. Captured code can quote either
-// placeholder inside an otherwise ordinary summary.
-const nodeEmbeddingTextSql = `
-  ('${ENCRYPTED_MEMORY_NODE_TEXT}' in (mn.summary_text, mn.body_text)) is true as encrypted_node_text,
-  case
-    when mn.body_text is null or btrim(mn.body_text) = ''
-      or btrim(mn.body_text) = btrim(mn.summary_text)
-    then btrim(mn.summary_text)
-    else btrim(mn.summary_text || ' ' || mn.body_text)
-  end as text`;
 
 const encryptedDisplayPayloadMarker = (
   sourceTable: "messages" | "tool_events"
@@ -3480,6 +3484,7 @@ const embedTexts = async (
     dimensions?: number;
     vectors?: number[][];
     measuredTokens?: number | null;
+    artifactHash?: string;
     detail?: string;
   };
 
@@ -3490,7 +3495,12 @@ const embedTexts = async (
   }
   if (
     !payload.model ||
-    !payload.dimensions ||
+    !matchesEmbeddingResponse(
+      localEmbeddingModel(),
+      payload.model,
+      payload.artifactHash
+    ) ||
+    payload.dimensions !== localEmbeddingDimensions() ||
     !Array.isArray(payload.vectors)
   ) {
     throw new Error("embedding service returned an invalid response");
@@ -5338,6 +5348,26 @@ export const createMemorySourceRepository = (
               (sourceIdentity) =>
                 includeInLcmBySourceIdentity.get(sourceIdentity) === true
             );
+            if (
+              first.row.visibility === "personal" &&
+              !supportingSourceIds.length &&
+              items.every(
+                (item) => item.row.source_transport === "pds_relay"
+              ) &&
+              (await hasImportedProjection(projectionCoordinatorClient, {
+                first,
+                chunk,
+                unitType,
+                actor: unitActor,
+                sealedReason,
+                embeddingContent,
+                lcmContent,
+                includeInEmbedding,
+                includeInLcm,
+                model
+              }))
+            )
+              continue;
             const unitHash = createHash("sha256")
               .update(
                 JSON.stringify({
@@ -8664,19 +8694,8 @@ export const createMemorySourceRepository = (
       const embeddingTable = embeddingTableForDimensions(
         embeddingModelConfig.dimensions
       );
-      const portableEmbeddingContractHash = pdsArtifactCompatibilityHash({
-        artifactClass: "memory_embedding/v1",
-        modelKey: embeddingModelConfig.key,
-        modelArtifactHash:
-          process.env.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
-          embeddingModelConfig.defaultArtifactSha256,
-        dimensions: String(embeddingModelConfig.dimensions),
-        tokenizer: embeddingModelConfig.tokenizer,
-        inputTransform: embeddingModelConfig.inputTransform,
-        pooling: embeddingModelConfig.pooling,
-        normalization: embeddingModelConfig.normalization,
-        embeddingVersion: embeddingModelConfig.key
-      });
+      const portableEmbeddingContractHash =
+        deviceEmbeddingContractHash(embeddingModelConfig);
       const result = await pool.query<{
         source_type: EmbeddableSourceType;
         source_id: string;
@@ -8698,12 +8717,7 @@ export const createMemorySourceRepository = (
             mn.id as source_id,
             mn.owner_user_id,
             mn.visibility,
-            encode(digest(
-              coalesce(mn.source_hash, mn.id::text)
-                || ':lcm-summary-embedding-anchors-v1:'
-                || mn.summary_embedding_revision::text,
-              'sha256'
-            ), 'hex') as source_hash,
+            ${nodeWorkRevisionSql} as source_hash,
             mn.updated_at as source_revision,
             mn.summary_structured_json,
             mn.summary_model,
@@ -8827,9 +8841,8 @@ export const createMemorySourceRepository = (
             from memory_embeddings me
             join ${embeddingTable} vectors on vectors.memory_embedding_id = me.id
             where me.invalidated_at is null and me.personal_deleted_at is null
-              and me.embedding_model = $1
-              and me.embedding_dimensions = $2
-              and me.embedding_version = $3
+              and ${localEmbeddingMatchSql("me", 1, "work", "vectors")}
+              and ${matchingQueuedSourceSql}
               and me.source_hash = coalesce(
                 s.source_hash,
                 encode(
@@ -8845,59 +8858,16 @@ export const createMemorySourceRepository = (
                 or (s.source_type = 'memory_event' and me.memory_event_id = s.source_id)
                 or (s.source_type = 'curated_memory' and me.curated_memory_assertion_id = s.source_id)
               )
-            group by me.source_hash
-            having count(*) = max(me.source_chunk_count)
+            group by me.source_hash, me.embedding_model, me.pds_embedding_receipt->>'artifactId'
+            having (me.embedding_model = $1 or count(distinct me.embedding_source_content_hash) = 1)
+              and count(*) = max(me.source_chunk_count)
               and count(distinct me.source_chunk_index) = max(me.source_chunk_count)
               and min(me.source_chunk_index) = 0
               and max(me.source_chunk_index) = max(me.source_chunk_count) - 1
               and min(me.source_chunk_count) = max(me.source_chunk_count)
           )
           and (
-            not exists (
-              select 1
-              from pds_memory_event_mappings event_mapping
-              where s.source_type = 'memory_event'
-                and event_mapping.memory_event_id = s.source_id
-              union all
-              select 1
-              from pds_lcm_node_mappings node_mapping
-              where s.source_type = 'memory_node'
-                and node_mapping.memory_node_id = s.source_id
-            )
-            or (
-              s.source_type = 'memory_event'
-              and exists (
-                select 1
-                from pds_memory_event_mappings source_mapping
-                join pds_semantic_work_claims claim
-                  on claim.group_id = source_mapping.group_id
-                 and claim.local_source_type = 'memory_event'
-                 and claim.local_source_id = source_mapping.memory_event_id
-                 and claim.source_content_hash = source_mapping.content_hash
-                where source_mapping.memory_event_id = s.source_id
-                  and claim.work_class = 'memory_embedding'
-                  and claim.compatibility_contract_hash = $5
-                  and claim.state = 'active'
-                  and claim.expires_at > now()
-              )
-            )
-            or (
-              s.source_type = 'memory_node'
-              and exists (
-                select 1
-                from pds_lcm_node_mappings source_mapping
-                join pds_semantic_work_claims claim
-                  on claim.group_id = source_mapping.group_id
-                 and claim.local_source_type = 'lcm_node'
-                 and claim.local_source_id = source_mapping.memory_node_id
-                 and claim.source_content_hash = source_mapping.content_hash
-                where source_mapping.memory_node_id = s.source_id
-                  and claim.work_class = 'memory_embedding'
-                  and claim.compatibility_contract_hash = $5
-                  and claim.state = 'active'
-                  and claim.expires_at > now()
-              )
-            )
+            ${deviceClaimReadySql(5)}
           )
           and not exists (
             select 1
@@ -9115,12 +9085,7 @@ export const createMemorySourceRepository = (
             mn.id as source_id,
             mn.owner_user_id,
             mn.visibility,
-            encode(digest(
-              coalesce(mn.source_hash, mn.id::text)
-                || ':lcm-summary-embedding-anchors-v1:'
-                || mn.summary_embedding_revision::text,
-              'sha256'
-            ), 'hex') as source_hash,
+            ${nodeWorkRevisionSql} as source_hash,
             mn.updated_at as source_revision,
             mn.summary_structured_json,
             mn.summary_model,
@@ -9377,6 +9342,13 @@ export const createMemorySourceRepository = (
         : null;
     },
 
+    async getEmbeddingWorkFence(source, contract, policyUpdatedAt) {
+      const fence = await embeddingWorkFence(pool, source, contract);
+      if (fence.policyUpdatedAt !== policyUpdatedAt)
+        throw new Error("Embedding policy changed before inference");
+      return fence.digest;
+    },
+
     async getCurrentSourceEmbeddingChunkCount(input) {
       const embeddingTable = embeddingTableForDimensions(input.dimensions);
       const result = await pool.query<{ chunk_count: number }>(
@@ -9387,16 +9359,18 @@ export const createMemorySourceRepository = (
           on vectors.memory_embedding_id = me.id
         where me.invalidated_at is null
           and me.personal_deleted_at is null
-          and me.embedding_model = $1
-          and me.embedding_dimensions = $2
-          and me.embedding_version = $3
+          and ${localEmbeddingMatchSql("me", 1, "work", "vectors")}
           and me.source_hash = $4
+          and (me.embedding_model = $1 or (
+            me.owner_user_id = $7::uuid and me.embedding_source_content_hash = $8
+          ))
           and (
             ($5 = 'memory_node' and me.memory_node_id = $6::uuid)
             or ($5 = 'memory_event' and me.memory_event_id = $6::uuid)
             or ($5 = 'message' and me.message_id = $6::uuid)
             or ($5 = 'curated_memory' and me.curated_memory_assertion_id = $6::uuid)
           )
+        group by me.embedding_model, me.pds_embedding_receipt->>'artifactId'
         having min(me.source_chunk_count) = max(me.source_chunk_count)
           and count(*) = min(me.source_chunk_count)
           and count(distinct me.source_chunk_index) = min(me.source_chunk_count)
@@ -9409,7 +9383,11 @@ export const createMemorySourceRepository = (
           input.version,
           input.source.sourceHash,
           input.source.sourceType,
-          input.source.sourceId
+          input.source.sourceId,
+          input.source.ownerUserId,
+          createHash("sha256")
+            .update(input.source.text, "utf8")
+            .digest("base64url")
         ]
       );
       return result.rows[0]?.chunk_count ?? null;
@@ -10767,6 +10745,14 @@ export const createMemorySourceRepository = (
         );
       }
 
+      const sourceContentHash = createHash("sha256")
+        .update(input.source.text, "utf8")
+        .digest("base64url");
+      const inputHashes = input.chunks.map((chunk) =>
+        createHash("sha256")
+          .update(chunk.sourceText, "utf8")
+          .digest("base64url")
+      );
       const client = await pool.connect();
       try {
         await client.query("begin");
@@ -10810,7 +10796,9 @@ export const createMemorySourceRepository = (
           }
         }
         await assertCurrentEmbeddingSourceRevision(client, input.source, {
-          requirePortableRevision: Boolean(input.hostedPersonalAuthority)
+          requirePortableRevision: Boolean(
+            input.hostedPersonalAuthority || input.workFence
+          )
         });
         await client.query(
           "select pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -10818,23 +10806,34 @@ export const createMemorySourceRepository = (
             `embedding-set:${input.source.sourceType}:${input.source.sourceId}:${input.model}:${input.dimensions}:${input.version}`
           ]
         );
-        const existing = await client.query<{ id: string }>(
+        const existing = await client.query<{ ids: string[] }>(
           `
-            select id
+            select array_agg(id order by source_chunk_index) as ids
             from memory_embeddings
             where invalidated_at is null
-              and embedding_model = $1
-              and embedding_dimensions = $2
-              and embedding_version = $3
+              and ${
+                input.hostedPersonalAuthority
+                  ? "embedding_model = $1 and embedding_dimensions = $2 and embedding_version = $3"
+                  : localEmbeddingMatchSql("", 1, "work")
+              }
               and source_hash = $4
               and source_chunk_count = $5
+              and (embedding_model = $1 or (
+                owner_user_id = $8::uuid and embedding_source_content_hash = $9
+                and embedding_input_hash = ($10::text[])[source_chunk_index + 1]
+                and personal_deleted_at is null
+              ))
               and (
                 ($6 = 'memory_node' and memory_node_id = $7::uuid)
                 or ($6 = 'memory_event' and memory_event_id = $7::uuid)
                 or ($6 = 'message' and message_id = $7::uuid)
                 or ($6 = 'curated_memory' and curated_memory_assertion_id = $7::uuid)
               )
-            order by source_chunk_index asc
+            group by embedding_model, pds_embedding_receipt->>'artifactId'
+            having count(*) = $5 and count(distinct source_chunk_index) = $5
+              and min(source_chunk_index) = 0 and max(source_chunk_index) = $5 - 1
+            order by (embedding_model = $1) desc
+            limit 1
           `,
           [
             input.model,
@@ -10843,26 +10842,29 @@ export const createMemorySourceRepository = (
             input.source.sourceHash,
             expectedCount,
             input.source.sourceType,
-            input.source.sourceId
+            input.source.sourceId,
+            input.source.ownerUserId,
+            sourceContentHash,
+            inputHashes
           ]
         );
-        if (existing.rows.length === expectedCount) {
+        if (existing.rows[0]) {
           await client.query("commit");
           return {
-            ids: existing.rows.map((row) => row.id),
+            ids: existing.rows[0].ids,
             inserted: false
           };
         }
 
+        // Replacing an incomplete set only supersedes that exact producer.
+        // A compatibility rule cannot authorise invalidating another result.
         await client.query(
           `
             update memory_embeddings
             set invalidated_at = now(),
                 invalidation_reason = 'embedding_set_replaced'
             where invalidated_at is null
-              and embedding_model = $1
-              and embedding_dimensions = $2
-              and embedding_version = $3
+              and embedding_model = $1 and embedding_dimensions = $2 and embedding_version = $3
               and (
                 ($4 = 'memory_node' and memory_node_id = $5::uuid)
                 or ($4 = 'memory_event' and memory_event_id = $5::uuid)
@@ -10907,7 +10909,7 @@ export const createMemorySourceRepository = (
                 pooling,
                 normalization,
                 embedding_source_content_hash,
-                embedding_input_hash
+                embedding_input_hash, local_processing_contract
               )
               values (
                 case when $1 = 'memory_node' then $2::uuid else null end,
@@ -10915,7 +10917,7 @@ export const createMemorySourceRepository = (
                 case when $1 = 'message' then $2::uuid else null end,
                 case when $1 = 'curated_memory' then $2::uuid else null end,
                 $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                $13, $14, $15, $16, $17, $18, $19
+                $13, $14, $15, $16, $17, $18, $19, $20
               )
               returning id
             `,
@@ -10937,12 +10939,11 @@ export const createMemorySourceRepository = (
               input.inputTransform,
               input.pooling,
               input.normalization,
-              createHash("sha256")
-                .update(input.source.text, "utf8")
-                .digest("base64url"),
-              createHash("sha256")
-                .update(chunk.sourceText, "utf8")
-                .digest("base64url")
+              sourceContentHash,
+              inputHashes[chunk.chunkIndex],
+              input.hostedPersonalAuthority
+                ? null
+                : (input.localProcessingContract ?? null)
             ]
           );
           const id = embedding.rows[0]?.id;
@@ -10996,6 +10997,28 @@ export const createMemorySourceRepository = (
               { memoryEventId: input.source.sourceId }
             );
           }
+        }
+        if (input.workFence !== undefined) {
+          const fence = await embeddingWorkFence(
+            client,
+            input.source,
+            {
+              artifactClass: "memory_embedding/v1",
+              modelKey: input.model,
+              modelArtifactHash: input.modelArtifactHash,
+              dimensions: String(input.dimensions),
+              tokenizer: input.tokenizer,
+              inputTransform: input.inputTransform,
+              pooling: input.pooling,
+              normalization: input.normalization,
+              embeddingVersion: input.version
+            },
+            true
+          );
+          if (fence.digest !== input.workFence)
+            throw new Error(
+              "Embedding work authority changed during inference"
+            );
         }
         await client.query("commit");
         return { ids, inserted: true };
@@ -12011,6 +12034,21 @@ export const createMemorySourceRepository = (
             const embeddingTable = embeddingTableForDimensions(
               embedded.dimensions
             );
+            let checkCoverage = mixedLocalRecall();
+            if (!checkCoverage && visibility === "personal") {
+              // An upgrade can remove the last import grant. Only opt into
+              // coverage accounting here. The scoped candidate SQL below
+              // still decides which sources this query may see and score.
+              databaseReads++;
+              const imported = await pool.query(
+                `select 1 from memory_embeddings where owner_user_id=$1
+                  and pds_embedding_receipt is not null and invalidated_at is null
+                  and personal_deleted_at is null limit 1`,
+                [actor.userId]
+              );
+              checkCoverage = imported.rows.length > 0;
+            }
+            let missingCoverage = false;
             const runStage = async (
               stage: RetrievalStageName,
               limit: number,
@@ -12032,11 +12070,22 @@ export const createMemorySourceRepository = (
               // Admit summary generations, then retain their chunks as citations.
               const candidates = personalSearchCandidatesSql(
                 searchDomain,
-                stage
+                stage,
+                checkCoverage
               );
-              const vectorResult = await pool.query<VectorRow>(
+              const match = localEmbeddingMatchSql("me", 5, "recall", "v");
+              const groupBySource =
+                searchDomain === "global" ||
+                candidates.summaryStage ||
+                checkCoverage;
+              // Only qualified rows get a distance. Retain a single coverage
+              // flag even if no vector qualifies, without returning excluded
+              // content or allowing unsupported replicas to consume a slot.
+              const vectorResult = await pool.query<
+                VectorRow & { missing_coverage?: boolean }
+              >(
                 `
-              with ${candidates.ctes} candidates as (
+              with ${candidates.ctes} ${checkCoverage ? "authorised" : "candidates"} as (
                 select
                   coalesce(cma.id, mns.memory_node_id, me.memory_node_id, me.memory_event_id, me.message_id) as id,
                   me.id::text as embedding_id,
@@ -12074,7 +12123,7 @@ export const createMemorySourceRepository = (
                     when me.memory_node_id is not null then mn.summary_embedding_revision
                     else null
                   end as source_generation,
-                  1 - (v.embedding <=> $3::vector) as score,
+                  ${checkCoverage ? `case when ${match} and ${currentDirectEmbeddingSql} then 1 - (v.embedding <=> $3::vector) end` : "1 - (v.embedding <=> $3::vector)"} as score,
                   coalesce(
                     case
                       when me.memory_node_id is not null then (
@@ -12100,6 +12149,7 @@ export const createMemorySourceRepository = (
                   ) as occurred_at,
                   me.created_at as created_at,
                   me.embedding_model,
+                  me.pds_embedding_receipt->>'artifactId' as peer_artifact,
                   me.embedding_dimensions,
                   me.source_chunk_index,
                   me.source_chunk_count,
@@ -12116,7 +12166,7 @@ export const createMemorySourceRepository = (
                   ) as candidate_key,
                   ${candidates.repositoryContexts} as repository_contexts
                 from ${candidates.from}
-                join ${embeddingTable} v on v.memory_embedding_id = me.id
+                ${checkCoverage ? "left" : ""} join ${embeddingTable} v on v.memory_embedding_id = me.id
                 left join memory_nodes mn on mn.id = me.memory_node_id and mn.invalidated_at is null and mn.personal_deleted_at is null
                 left join memory_events ev on ev.id = me.memory_event_id and ev.invalidated_at is null and ev.include_in_embedding = true
                 left join messages msg on msg.id = me.message_id and msg.invalidated_at is null and msg.recall_eligible = true
@@ -12146,9 +12196,7 @@ export const createMemorySourceRepository = (
                         and ${approvalConversationItemSql("approval_item")}
                     )
                   )
-                  and me.embedding_model = $5
-                  and me.embedding_dimensions = $6
-                  and me.embedding_version = $7
+                  and ${checkCoverage ? "me.personal_deleted_at is null" : match}
                   and (
                     (
                       me.memory_node_id is not null
@@ -12224,9 +12272,43 @@ export const createMemorySourceRepository = (
                     )
                   )
               )
-              select * from (
+              ${
+                checkCoverage
+                  ? `, producer_coverage as (
+                select source_type, source_id, source_generation, embedding_model, peer_artifact,
+                  max(score) as strongest,
+                  count(distinct source_chunk_index) filter (where score is not null) = max(source_chunk_count)
+                    and min(source_chunk_count) = max(source_chunk_count)
+                    and min(source_chunk_index) = 0 and max(source_chunk_index) = max(source_chunk_count)-1 as complete
+                from authorised
+                group by source_type, source_id, source_generation, embedding_model, peer_artifact
+              ), direct_producer as (
+                -- Split points may differ by engine. Choose one current
+                -- representation before quotas, preserving each distinct
+                -- excerpt and its citation within that representation.
+                select distinct on (source_type,source_id) source_type,source_id,embedding_model,peer_artifact
+                from producer_coverage
+                where source_type<>'memory_node' and strongest is not null
+                order by source_type,source_id,complete desc,strongest desc,(embedding_model=$5) desc,embedding_model,peer_artifact
+              ), candidates as (
+                select a.* from authorised a
+                where a.score is not null and (a.source_type='memory_node' or exists (
+                  select 1 from direct_producer d where d.source_type=a.source_type
+                    and d.source_id=a.source_id and d.embedding_model=a.embedding_model
+                    and d.peer_artifact is not distinct from a.peer_artifact
+                ))
+              ), coverage as (
+                select exists(
+                  select 1 from producer_coverage
+                  group by source_type, source_id, source_generation
+                  having not bool_or(complete)
+                ) as missing_coverage
+              )
+              select * from coverage left join`
+                  : "select * from"
+              } (
                 ${
-                  searchDomain === "global" || candidates.summaryStage
+                  groupBySource
                     ? `(select candidates.*, 'global'::text as candidate_pool from candidates
                   join (
                     select candidate_key from candidates group by candidate_key
@@ -12237,7 +12319,7 @@ export const createMemorySourceRepository = (
                 }
                 union all
                 ${
-                  candidates.summaryStage
+                  candidates.summaryStage || checkCoverage
                     ? `(select candidates.*, 'current'::text as candidate_pool from candidates
                   join (
                     select candidate_key from candidates
@@ -12253,7 +12335,7 @@ export const createMemorySourceRepository = (
                       where not coalesce(repository_scope_matches(context->'identity',$12::text),false))
                   order by score desc, created_at desc, source_id limit $13)`
                 }
-              ) pooled order by score desc, created_at desc, source_id
+              ) pooled ${checkCoverage ? "on true" : ""} order by score desc, created_at desc, source_id
             `,
                 [
                   actor.userId,
@@ -12275,6 +12357,8 @@ export const createMemorySourceRepository = (
               );
               const uniqueRows = new Map<string, VectorRow>();
               for (const row of vectorResult.rows) {
+                if (row.missing_coverage) missingCoverage = true;
+                if (checkCoverage && !row.embedding_id) continue;
                 const key = canonicalGlobalCandidateKey(row);
                 const previous = uniqueRows.get(key);
                 const reference: MemorySearchResult["citation"] = {
@@ -12296,11 +12380,7 @@ export const createMemorySourceRepository = (
                     )
                   }
                 };
-                if (
-                  previous &&
-                  (searchDomain === "global" ||
-                    row.source_type === "memory_node")
-                ) {
+                if (previous && groupBySource) {
                   previous.observed_references = [
                     ...(previous.observed_references ?? []),
                     reference
@@ -12313,8 +12393,7 @@ export const createMemorySourceRepository = (
                   ];
                 } else
                   uniqueRows.set(
-                    searchDomain === "global" ||
-                      row.source_type === "memory_node"
+                    groupBySource
                       ? key
                       : JSON.stringify([key, row.id, uniqueRows.size]),
                     { ...row, observed_references: [reference] }
@@ -12471,7 +12550,13 @@ export const createMemorySourceRepository = (
                 vectorCandidateCount: vectorRows.length,
                 embeddingModel: embedded.model,
                 embeddingDimensions: embedded.dimensions,
-                semanticRetrievalComplete: true,
+                semanticRetrievalComplete: !missingCoverage,
+                ...(missingCoverage
+                  ? {
+                      semanticRetrievalError:
+                        "Some memories could not be searched with the selected embedding model."
+                    }
+                  : {}),
                 databaseReads,
                 hydrationCount,
                 hydrationBytes,

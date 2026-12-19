@@ -56,6 +56,126 @@ describe("hardware onboarding", () => {
     [...container.querySelectorAll("button")].find(
       (node) => node.textContent?.trim() === "Continue"
     )!;
+  it("keeps GGUF by default and submits a reviewed plan only after explicit confirmation", async () => {
+    const value = accelerationSnapshot();
+    value.hardware = {
+      ...value.hardware,
+      backend: "metal",
+      name: "Apple Silicon"
+    };
+    value.model.runtimeKind = "llama-server";
+    value.model.present = true;
+    value.mlxTransition = {
+      allowed: true,
+      planId: "c".repeat(64),
+      downloadBytes: 755_000_000,
+      requiredFreeBytes: 1_245_000_000
+    };
+    const result = await render(value);
+    const click = async (selector: string) =>
+      act(async () =>
+        container.querySelector<HTMLButtonElement>(selector)!.click()
+      );
+    const review = async () => {
+      expect(radio("gguf").checked).toBe(true);
+      await act(async () => radio("mlx").click());
+      await click(".lp-primary-button");
+      expect(result.inspect).toHaveBeenLastCalledWith(true);
+      expect(container.querySelector(".lp-client-intro")?.textContent).toBe(
+        "You’ll keep all your stored memories. MLX can process new memories faster. You won’t be able to switch back to GGUF from Settings."
+      );
+      expect(container.querySelector(".lp-hardware-note")).toBeNull();
+      expect(container.textContent).not.toContain("1,245 MB");
+      expect(container.textContent).toContain("755 MB");
+      expect(result.onContinue).not.toHaveBeenCalled();
+    };
+    await review();
+    await click(".lp-client-actions .lp-text-button");
+    await review();
+    await click(".lp-primary-button");
+    expect(result.onContinue).toHaveBeenCalledWith({
+      preference: "auto",
+      installCuda: false,
+      expectedRevision: value.revision,
+      confirmMlxSwitch: value.mlxTransition.planId
+    });
+    expect(result.apply).not.toHaveBeenCalled();
+  });
+  it("withholds confirmation until the fresh MLX check finishes", async () => {
+    const value = accelerationSnapshot();
+    value.hardware.backend = "metal";
+    value.model.runtimeKind = "llama-server";
+    value.model.present = true;
+    value.mlxTransition = {
+      allowed: true,
+      planId: "c".repeat(64),
+      downloadBytes: 755e6,
+      requiredFreeBytes: 1e9
+    };
+    const result = await render(value);
+    let finish!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    result.inspect.mockImplementationOnce(async () => {
+      await wait;
+      return { snapshot: value, operation: null };
+    });
+    await act(async () => radio("mlx").click());
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".lp-primary-button")!.click()
+    );
+    expect(container.textContent).toContain("Checking this Mac");
+    expect(container.querySelector(".lp-primary-button")).toBeNull();
+    await act(async () => finish());
+    expect(
+      container.querySelector(".lp-primary-button")?.textContent
+    ).toContain("Switch to MLX");
+    expect(result.onContinue).not.toHaveBeenCalled();
+  });
+  it.each(["space", "stale", "unavailable"])(
+    "only offers Go back if the MLX review fails (%s)",
+    async (failure) => {
+      const value = accelerationSnapshot();
+      value.hardware.backend = "metal";
+      value.model.runtimeKind = "llama-server";
+      value.model.present = true;
+      value.mlxTransition =
+        failure === "space"
+          ? { allowed: false, reason: "Free up 240 MB.", downloadBytes: 755e6 }
+          : {
+              allowed: true,
+              planId: "c".repeat(64),
+              downloadBytes: 755e6,
+              requiredFreeBytes: 1e9
+            };
+      const result = await render(value);
+      await act(async () => radio("mlx").click());
+      if (failure === "unavailable")
+        result.inspect.mockRejectedValueOnce(new Error("Offline"));
+      if (failure === "stale")
+        result.inspect.mockResolvedValueOnce({
+          operation: null,
+          snapshot: { ...value, revision: "b".repeat(64) }
+        });
+      const primary = () =>
+        container.querySelector<HTMLButtonElement>(".lp-primary-button")!;
+      await act(async () => primary().click());
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        failure === "space"
+          ? "Free up 240 MB"
+          : failure === "stale"
+            ? "setup changed"
+            : "couldn’t check"
+      );
+      expect(primary().textContent).toBe("Go back");
+      expect(container.querySelectorAll("button")).toHaveLength(1);
+      await act(async () => primary().click());
+      expect(radio("gguf").checked).toBe(true);
+      expect(result.onContinue).not.toHaveBeenCalled();
+      expect(result.apply).not.toHaveBeenCalled();
+    }
+  );
   it("defaults fresh Linux to CPU, shows reviewed bytes, and only hands off on Continue", async () => {
     const result = await render();
     expect(radio("cpu").checked).toBe(true);
@@ -93,6 +213,101 @@ describe("hardware onboarding", () => {
       expectedRevision: "a".repeat(64)
     });
   });
+  it("keeps an existing GGUF home on GGUF even with Metal available", async () => {
+    const value = accelerationSnapshot();
+    value.hardware.backend = "metal";
+    value.model.runtimeKind = "llama-server";
+    value.model.present = true;
+    value.recommendedPreference = "auto";
+    await render(value);
+    expect(container.textContent).toContain("Keep GGUF");
+    expect(container.textContent).toContain("GGUF Q8_0");
+    expect(container.textContent).not.toContain("MLX");
+    expect(radio("auto").checked).toBe(true);
+  });
+  it("explains a blocked migration without restoring consent from a draft", async () => {
+    const value = accelerationSnapshot();
+    value.hardware.backend = "metal";
+    value.model.runtimeKind = "llama-server";
+    value.model.present = true;
+    value.recommendedPreference = "auto";
+    value.mlxTransition = {
+      allowed: false,
+      reason: "Could not verify stored memories."
+    };
+    const result = await render(value, {
+      preference: "auto",
+      installCuda: false,
+      expectedRevision: value.revision,
+      confirmMlxSwitch: "a".repeat(64)
+    });
+    expect(container.textContent).toContain(value.mlxTransition.reason);
+    expect(radio("mlx")).toBeNull();
+    await act(async () => next().click());
+    expect(result.onContinue.mock.calls[0]?.[0]).not.toHaveProperty(
+      "confirmMlxSwitch"
+    );
+  });
+  it("respects the effective managed Mac policy instead of a draft", async () => {
+    const value = accelerationSnapshot();
+    value.hardware.backend = "metal";
+    value.freshMacSetup = { mlxDownloadBytes: 761e6, cpuDownloadBytes: 680e6 };
+    value.effectivePolicy = "cpu";
+    value.source = "environment";
+    value.readOnlyReason = "Managed by your Operator.";
+    const result = await render(value, {
+      preference: "auto",
+      installCuda: false,
+      expectedRevision: value.revision
+    });
+    expect(radio("cpu").checked).toBe(true);
+    expect(container.textContent).toContain("680 MB");
+    expect(container.textContent).not.toContain("Recommended");
+    expect(container.querySelector("fieldset")?.disabled).toBe(true);
+    await act(async () => next().click());
+    expect(result.onContinue).toHaveBeenCalledWith(undefined);
+  });
+  it.each([true, false])(
+    "requires explicit consent for an installed MLX CPU change when allowed=%s",
+    async (allowed) => {
+      const value = accelerationSnapshot();
+      value.hardware.backend = "metal";
+      value.model.runtimeKind = "swift-mlx";
+      value.model.present = true;
+      value.recommendedPreference = "auto";
+      value.cpuTransition = {
+        allowed,
+        reason: "Keep the existing installation.",
+        downloadBytes: 680e6,
+        requiredFreeBytes: 940e6
+      };
+      const result = await render(value, {
+        preference: "cpu",
+        installCuda: false,
+        expectedRevision: value.revision
+      });
+      expect(radio("cpu").disabled).toBe(!allowed);
+      expect(radio("auto").checked).toBe(!allowed);
+      if (!allowed) {
+        expect(container.textContent).toContain(value.cpuTransition.reason);
+        expect(container.textContent).not.toContain("680 MB");
+        return;
+      }
+      expect(container.textContent).toContain("940 MB");
+      expect(container.textContent).toContain("680 MB");
+      expect(result.onContinue).not.toHaveBeenCalled();
+      const primary =
+        container.querySelector<HTMLButtonElement>(".lp-primary-button")!;
+      expect(primary.textContent).toContain("Switch to CPU");
+      await act(async () => primary.click());
+      expect(result.onContinue).toHaveBeenCalledWith({
+        preference: "cpu",
+        installCuda: false,
+        expectedRevision: value.revision,
+        confirmCpuSwitch: true
+      });
+    }
+  );
   it("captures CUDA opt-in only when the User selects that option", async () => {
     const result = await render();
     expect(result.onChoice).not.toHaveBeenCalled();

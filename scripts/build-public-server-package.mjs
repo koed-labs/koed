@@ -118,7 +118,7 @@ const main = async () => {
       "",
       "## 1. Install Koed",
       "",
-      "For a local Personal setup, install Node.js 24 and Homebrew first. Then install the Koed command-line tool:",
+      "For a fresh local Personal setup on a supported Apple silicon Mac or Linux x64 host, install Node.js 24 first. Then install the Koed command-line tool:",
       "",
       "```sh",
       `npm install --global @koed-labs/server@${sourceManifest.version}`,
@@ -139,10 +139,10 @@ const main = async () => {
           ""
         ];
       }),
-      "Then install the runtime and embedding model:",
+      "Install the verified release runtime and its matching embedding model. Koed selects Swift MLX on qualified new Apple silicon installations. Existing GGUF installations keep their embedding identity. If you already use Homebrew or a packaged runtime, keep your current provider.",
       "",
       "```sh",
-      "koed runtime install --provider homebrew --dependency-mode bundled-local --json",
+      "koed runtime install --provider release --dependency-mode bundled-local --json",
       "koed models install --kind embedding --json",
       "```",
       "",

@@ -2,15 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { LlamaEmbeddingClient } from "./runtime.js";
 import { EmbeddingRuntime } from "./runtime.js";
 import type { TokenPiece } from "./llama-server.js";
-import { testConfig, testLogger } from "./test-helpers.js";
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
+import { deferred, testConfig, testLogger } from "./test-helpers.js";
 
 class FakeLlamaServer implements LlamaEmbeddingClient {
   embedInputs: string[][] = [];
@@ -124,6 +116,65 @@ describe("EmbeddingRuntime", () => {
     expect(runtime.isModelLoaded()).toBe(false);
   });
 
+  it.each([
+    { sizes: [4096, 1000, 1000, 1000], groups: [3, 1] },
+    { sizes: [4095, 1000, 1000, 1000], groups: [4] },
+    { sizes: Array(12).fill(682), groups: [11, 1] },
+    { sizes: Array(16).fill(511), groups: [16] },
+    { sizes: Array(513).fill(1), groups: [512, 1] }
+  ])(
+    "accounts for MLX padding, end tokens and row limits for $groups",
+    async ({ sizes, groups }) => {
+      const texts = sizes.map((size, i) =>
+        Array(size).fill(String(i)).join(" ")
+      );
+      for (const mlx of [true, false]) {
+        const server = new FakeLlamaServer();
+        const runtime = new EmbeddingRuntime(
+          testConfig({
+            runtime: mlx
+              ? { kind: "swift-mlx", binary: "/test" }
+              : { kind: "llama-server" },
+            llamaNCtx: 8192,
+            llamaNBatch: 8192,
+            llamaNUbatch: 8192,
+            llamaBatchTokenHeadroom: 8,
+            embeddingMaxTokens: 4096
+          }),
+          testLogger()
+        );
+        runtime.embeddingServer = server;
+        const result = await runtime.embedText(texts, "background");
+        expect(server.embedInputs.map((group) => group.length)).toEqual(
+          mlx ? groups : [texts.length]
+        );
+        expect(server.embedInputs.flat()).toEqual(texts);
+        expect(result.chunks.map((chunk) => chunk.tokenCount)).toEqual(sizes);
+      }
+    }
+  );
+
+  it("leaves room for the MLX end token on a single long input", async () => {
+    const server = new FakeLlamaServer();
+    const runtime = new EmbeddingRuntime(
+      testConfig({
+        runtime: { kind: "swift-mlx", binary: "/test" },
+        llamaNCtx: 8192,
+        llamaNBatch: 8192,
+        llamaNUbatch: 8192,
+        embeddingMaxTokens: 8192
+      }),
+      testLogger()
+    );
+    runtime.embeddingServer = server;
+    const result = await runtime.embedText(
+      [Array(8192).fill("a").join(" ")],
+      "background"
+    );
+    expect(result.chunks.map((chunk) => chunk.tokenCount)).toEqual([8191, 1]);
+    expect(server.embedInputs).toHaveLength(2);
+  });
+
   it("preserves chunk order and metadata", async () => {
     const fakeServer = new FakeLlamaServer();
     const runtime = new EmbeddingRuntime(testConfig(), testLogger());
@@ -173,7 +224,7 @@ describe("EmbeddingRuntime", () => {
           { tokenId: 101, text: "caf" },
           { tokenId: 102, text: "�" },
           { tokenId: 103, text: " " },
-          { tokenId: 104, text: " au" },
+          { tokenId: 104, text: " " },
           { tokenId: 105, text: " lait" }
         ];
       }
@@ -181,8 +232,8 @@ describe("EmbeddingRuntime", () => {
       override async detokenize(tokenIds: number[]): Promise<string> {
         const mapping = new Map([
           ["101,102", "café"],
-          ["103,104", " "],
-          ["105", "lait"]
+          ["103,104", "  "],
+          ["105", " lait"]
         ]);
         return mapping.get(tokenIds.join(",")) ?? "";
       }
@@ -193,11 +244,53 @@ describe("EmbeddingRuntime", () => {
     );
     runtime.embeddingServer = new UnicodeSplitServer();
 
-    const chunks = await runtime.splitTextByEmbeddingTokens("café au lait", 0);
+    const chunks = await runtime.splitTextByEmbeddingTokens("café   lait", 0);
 
     expect(chunks.map((chunk) => chunk.text)).toEqual(["café", "lait"]);
     expect(chunks.map((chunk) => chunk.tokenCount)).toEqual([2, 1]);
     expect(chunks.map((chunk) => chunk.chunkCount)).toEqual([2, 2]);
+  });
+
+  it.each([1, 2, 3])(
+    "backs off %i partial UTF-8 bytes without losing tokens",
+    async (partial) => {
+      const server = new FakeLlamaServer();
+      const source = "x".repeat(4 - partial) + "🪻y";
+      const bytes = Buffer.from(source);
+      server.tokenize = async () =>
+        Array.from(bytes, (tokenId) => ({
+          tokenId,
+          text: Buffer.from([tokenId]).toString()
+        }));
+      server.detokenize = async (ids) => Buffer.from(ids).toString();
+      const runtime = new EmbeddingRuntime(
+        testConfig({ embeddingMaxTokens: 4 }),
+        testLogger()
+      );
+      runtime.embeddingServer = server;
+      const chunks = await runtime.splitTextByEmbeddingTokens(source, 0);
+      expect(chunks.map((c) => c.text)).toEqual([
+        "x".repeat(4 - partial),
+        "🪻",
+        "y"
+      ]);
+      expect(chunks.map((c) => c.tokenCount)).toEqual([4 - partial, 4, 1]);
+    }
+  );
+
+  it("preserves a literal replacement character and rejects lossy decoding", async () => {
+    const server = new FakeLlamaServer();
+    const runtime = new EmbeddingRuntime(
+      testConfig({ embeddingMaxTokens: 1 }),
+      testLogger()
+    );
+    runtime.embeddingServer = server;
+    const chunks = await runtime.splitTextByEmbeddingTokens("� y", 0);
+    expect(chunks.map((c) => c.text)).toEqual(["�", "y"]);
+    server.detokenize = async () => "�";
+    await expect(runtime.splitTextByEmbeddingTokens("x y", 0)).rejects.toThrow(
+      "reconstruct"
+    );
   });
 
   it("respects batch token headroom for splitting and groups", async () => {

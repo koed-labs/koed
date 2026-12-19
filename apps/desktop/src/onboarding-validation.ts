@@ -98,7 +98,8 @@ export function installOnboardingValidation() {
       stages: snapshot.stages.map((s, i) => ({
         ...s,
         state: i < index ? "complete" : i === index ? "running" : "pending",
-        completedBytes: i === index ? fraction * 512 * 1_048_576 : null,
+        completedBytes:
+          i === index && fraction ? fraction * 512 * 1_048_576 : null,
         totalBytes: i === index && fraction ? 512 * 1_048_576 : null
       }))
     };
@@ -248,6 +249,12 @@ export function installOnboardingValidation() {
           };
         },
         run: (choice?: AccelerationChoice) => {
+          if (choice?.confirmMlxSwitch && query.get("check") === "metal")
+            return Promise.reject(
+              new Error(
+                "Koed couldn’t run MLX on this Mac. You’re still using GGUF."
+              )
+            );
           acceleration.run(choice);
           calls.push({
             command: "setup_run",
@@ -273,6 +280,17 @@ export function installOnboardingValidation() {
           stage("package");
           return new Promise<DesktopSetupSnapshot>((resolve) => {
             resolveRun = resolve;
+            if (query.get("device") === "mlx" && scene === "hardware") {
+              const steps =
+                query.get("scenario") === "existing" &&
+                !choice?.confirmMlxSwitch
+                  ? (["services", "verification"] as const)
+                  : stageIds.slice(1);
+              steps.forEach((id, i) =>
+                window.setTimeout(() => stage(id), (i + 1) * 540)
+              );
+              window.setTimeout(completeSetup, (steps.length + 1) * 540);
+            }
           });
         }
       },

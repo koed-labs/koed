@@ -18,7 +18,9 @@ const runtime = new EmbeddingRuntime(config, logger);
 let shutdownPromise: Promise<void> | null = null;
 
 const start = async (): Promise<void> => {
-  await verifyEmbeddingModelArtifact(config);
+  // Swift MLX verifies its resolved checkpoint generation on each launch.
+  if (config.runtime.kind === "llama-server")
+    await verifyEmbeddingModelArtifact(config);
   await runtime.loadEmbeddingModel();
 
   const service = createEmbeddingService(config, runtime, logger);

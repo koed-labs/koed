@@ -660,17 +660,19 @@ const localServiceEnv = (
           repoEnv.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           process.env.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           createOpaqueSecret("privacy-control")),
-    EMBEDDING_MODEL:
-      environment.EMBEDDING_MODEL_KEY ??
-      environment.EMBEDDING_MODEL ??
-      repoEnv.EMBEDDING_MODEL_KEY ??
-      embeddingModel.key,
-    MODEL_KEY:
-      environment.EMBEDDING_MODEL_KEY ??
-      environment.MODEL_KEY ??
-      environment.EMBEDDING_MODEL ??
-      repoEnv.EMBEDDING_MODEL_KEY ??
-      embeddingModel.key,
+    EMBEDDING_MODEL: embeddingModel.bundle
+      ? embeddingModel.key
+      : (environment.EMBEDDING_MODEL_KEY ??
+        environment.EMBEDDING_MODEL ??
+        repoEnv.EMBEDDING_MODEL_KEY ??
+        embeddingModel.key),
+    MODEL_KEY: embeddingModel.bundle
+      ? embeddingModel.key
+      : (environment.EMBEDDING_MODEL_KEY ??
+        environment.MODEL_KEY ??
+        environment.EMBEDDING_MODEL ??
+        repoEnv.EMBEDDING_MODEL_KEY ??
+        embeddingModel.key),
     EMBEDDING_MODEL_PATH:
       serverConfig.dependencyMode === "bundled-local"
         ? localEmbeddingModelPath
@@ -1229,6 +1231,11 @@ export const startKoedServer = async ({
       paths
     );
     refreshedEnv.WORK_QUEUE_BACKEND = requiredRuntime.queue;
+    // Never take local provenance or a mixed-index rule from launch settings.
+    delete refreshedEnv.KOED_LOCAL_GGUF_EPOCH;
+    delete refreshedEnv.KOED_LOCAL_MLX_EPOCH;
+    delete refreshedEnv.KOED_LOCAL_EMBEDDING_SELECTION;
+    delete refreshedEnv.KOED_LOCAL_MLX_SELECTION;
     const apiUrlEnvironment = { ...environment };
     if (
       requestedEnvironment.API_HOST_PORT?.trim() &&
@@ -1417,6 +1424,7 @@ export const startKoedServer = async ({
         );
         assertKoedAppRuntimeAvailable(appRuntime, paths);
       }
+      let migrationDatabase: string | undefined;
       if (
         useBundledLocalDependencies &&
         hasReleaseRuntime(paths) &&
@@ -1427,16 +1435,77 @@ export const startKoedServer = async ({
       ) {
         const { resolveSelectedCoreForStart } =
           await import("./runtime-release.js");
+        const { canonicalProcessing, standardMigrationDatabase } =
+          await import("./mlx-migration.js");
+        const { localGgufEpoch, localMlxEpoch, mlxModelKey } =
+          await import("@koed-labs/shared");
+        let verifySource = false;
         const admitSelection = () =>
           resolveSelectedCoreForStart(
             paths,
             refreshedEnv,
-            !nativeLlamaServerOverride(refreshedEnv)
+            !nativeLlamaServerOverride(refreshedEnv),
+            ({ id, pin, localRetrieval }) => {
+              if (localRetrieval) {
+                if (
+                  !canonicalProcessing(refreshedEnv) ||
+                  !standardMigrationDatabase(refreshedEnv)
+                )
+                  throw new Error(
+                    "The migrated index requires its verified local model, processing settings and database."
+                  );
+                migrationDatabase = localRetrieval.database;
+                if (localRetrieval.version === 1)
+                  refreshedEnv.KOED_LOCAL_MLX_SELECTION = id;
+                else refreshedEnv.KOED_LOCAL_EMBEDDING_SELECTION = id;
+              }
+              if (
+                pin.target.platform === "macos" &&
+                "swiftMlx" in pin.components &&
+                canonicalProcessing(refreshedEnv) &&
+                refreshedEnv.EMBEDDING_MODEL === mlxModelKey &&
+                refreshedEnv.MODEL_KEY === mlxModelKey
+              ) {
+                refreshedEnv.KOED_LOCAL_MLX_EPOCH = localMlxEpoch;
+              } else if (
+                pin.target.platform === "macos" &&
+                "llamaCpp" in pin.components &&
+                pin.components.llamaCpp.version === "b10514" &&
+                canonicalProcessing(refreshedEnv) &&
+                refreshedEnv.EMBEDDING_MODEL === "qwen3-0.6b" &&
+                refreshedEnv.MODEL_KEY === "qwen3-0.6b"
+              ) {
+                verifySource = true;
+              }
+            }
           );
         const selected = generationPin
           ? admitSelection()
           : withSourceNativeStartLock(paths, admitSelection);
-        if (selected) paths.nativeSelectionRoot = selected;
+        if (selected) {
+          paths.nativeSelectionRoot = selected;
+          if (verifySource) {
+            const { collectLocalModelStatus } =
+              await import("./local-models-runtime.js");
+            const status = await collectLocalModelStatus(
+              paths,
+              "embedding",
+              refreshedEnv
+            );
+            if (
+              status.state === "installed" &&
+              status.sha256 === status.manifest.defaultSha256
+            )
+              refreshedEnv.KOED_LOCAL_GGUF_EPOCH = localGgufEpoch;
+          }
+          if (
+            resolveLocalModelManifest(paths, "embedding", refreshedEnv).bundle
+          ) {
+            const { mlxLayoutIssue } = await import("./mlx-model-bundle.js");
+            const issue = await mlxLayoutIssue(paths.modelsDir);
+            if (issue) throw new Error(issue.message + " " + issue.action);
+          }
+        }
       }
       if (appRuntime.kind === "source") {
         runCommand(
@@ -1509,6 +1578,7 @@ export const startKoedServer = async ({
 
       if (useBundledLocalDependencies) {
         const result = startLocalPostgresRuntime(paths, refreshedEnv, {
+          ...(migrationDatabase ? { migrationDatabase } : {}),
           spawnSync
         });
         Object.assign(refreshedEnv, result.env);

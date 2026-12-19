@@ -238,6 +238,11 @@ test("assembled public package has only koed bin and self-contained control plan
       );
       assert.ok(packedReadme.includes(`${asset}.manifest.json`));
     }
+    assert.match(
+      packedReadme,
+      /koed runtime install --provider release --dependency-mode bundled-local --json\nkoed models install --kind embedding --json/
+    );
+    assert.doesNotMatch(packedReadme, /--provider homebrew/);
     assert.match(packedReadme, /koed setup core --json/);
     assert.match(packedReadme, /koed doctor --json/);
     assert.match(packedReadme, /koed setup codex --json/);

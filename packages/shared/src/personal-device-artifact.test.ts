@@ -5,6 +5,7 @@ import {
   createPdsArtifactRecord,
   pdsArtifactCompatibilityHash,
   pdsArtifactPayloadHash,
+  pdsEmbeddingCoversText,
   pdsPortableEmbeddingSourceHash,
   pdsPortableEmbeddingVectorHash,
   pdsPortableLcmNodeContentHash,
@@ -135,6 +136,19 @@ describe("portable Personal artifacts", () => {
     expect(() => validatePdsArtifactRecord(classMismatch)).toThrow("class");
   });
 
+  it("matches every input character except whitespace trimmed at chunk boundaries", () => {
+    const input = "  A😀 B\n\n一二三. ";
+    expect(pdsEmbeddingCoversText(input, ["A😀 B", "一二", "三."])).toBe(true);
+    for (const chunks of [
+      [],
+      ["A😀 B"],
+      ["A😀B", "一二三."],
+      ["A😀 B", "二三."],
+      ["A😀 B", "", "一二三."],
+      ["一二三.", "A😀 B"]
+    ])
+      expect(pdsEmbeddingCoversText(input, chunks)).toBe(false);
+  });
   it.each(["memory_event", "lcm_node"] as const)(
     "binds a portable embedding to its logical %s source and exact model contract",
     (logicalSourceType) => {
@@ -198,22 +212,94 @@ describe("portable Personal artifacts", () => {
       payload.items[0]!.sourceTextHash = createHash("sha256")
         .update(payload.items[0]!.sourceText)
         .digest("base64url");
-      const record = createPdsArtifactRecord({
-        groupId: "group-1",
-        workIdentity: logicalEmbeddingId,
-        sourcePackageId: hash(4),
-        sourceManifestHash: hash(5),
-        sourceFingerprint: hash(1),
-        sourceClosureHash: hash(2),
-        producerDeviceId: "device-1",
-        producerSigningKeyId: "signing-key-1",
-        claimGeneration: "1",
-        compatibilityContract: contract,
-        payload,
-        createdAt: "2026-07-29T00:00:00.000Z",
-        producerSigningPrivateKey: keys.privateKey
-      });
+      const sign = () =>
+        createPdsArtifactRecord({
+          groupId: "group-1",
+          workIdentity: logicalEmbeddingId,
+          sourcePackageId: hash(4),
+          sourceManifestHash: hash(5),
+          sourceFingerprint: hash(1),
+          sourceClosureHash: hash(2),
+          producerDeviceId: "device-1",
+          producerSigningKeyId: "signing-key-1",
+          claimGeneration: "1",
+          compatibilityContract: contract,
+          payload,
+          createdAt: "2026-07-29T00:00:00.000Z",
+          producerSigningPrivateKey: keys.privateKey
+        });
+      const record = sign();
       expect(verifyPdsArtifactRecord(record, keys.publicKey)).toEqual(record);
+      const proof = {
+        contract: "a".repeat(64),
+        rule: "b".repeat(64),
+        inputTokenCount: "8"
+      };
+      payload.items[0]!.processing = proof;
+      const attested = sign();
+      expect(verifyPdsArtifactRecord(attested, keys.publicKey)).toEqual(
+        attested
+      );
+      expect(() =>
+        verifyPdsArtifactRecord(
+          { ...record, payload: attested.payload },
+          keys.publicKey
+        )
+      ).toThrow();
+      expect(() =>
+        verifyPdsArtifactRecord(
+          { ...attested, payload: record.payload },
+          keys.publicKey
+        )
+      ).toThrow();
+      for (const inputTokenCount of ["0", "4097", "1.5"]) {
+        payload.items[0]!.processing = { ...proof, inputTokenCount };
+        expect(sign).toThrow();
+      }
+      const template = payload.items[0]!;
+      const [first, second] = ["Portable embedding", "source."].map(
+        (sourceText, index) => {
+          const sourceChunkIndex = String(index);
+          const sourceChunkCount = "2";
+          return {
+            ...template,
+            processing: proof,
+            sourceChunkIndex,
+            sourceChunkCount,
+            sourceText,
+            sourceTextHash: createHash("sha256")
+              .update(sourceText)
+              .digest("base64url"),
+            logicalEmbeddingId: pdsPortableMemoryEmbeddingId({
+              logicalSourceType,
+              logicalSourceId,
+              sourceContentHash,
+              sourceChunkIndex,
+              sourceChunkCount,
+              canonicalSourceTextHash,
+              compatibilityContractHash: pdsArtifactCompatibilityHash(contract),
+              vectorHash
+            })
+          };
+        }
+      ) as [typeof template, typeof template];
+      payload.items = [first, second];
+      const complete = sign();
+      expect(verifyPdsArtifactRecord(complete, keys.publicKey)).toEqual(
+        complete
+      );
+      const unverified = { ...second };
+      delete unverified.processing;
+      for (const items of [
+        [first],
+        [second, first],
+        [first, first],
+        [first, unverified],
+        [first, { ...second, processing: { ...proof, rule: "d".repeat(64) } }]
+      ]) {
+        payload.items = items;
+        expect(sign).toThrow("incomplete or inconsistent");
+      }
     }
   );
 

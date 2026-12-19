@@ -1,3 +1,4 @@
+import { MlxServerClient } from "./mlx-server.js";
 import { HttpError } from "./auth.js";
 import { type EmbeddingServiceEnv } from "./env-config.js";
 import {
@@ -17,6 +18,10 @@ import {
   type ResolvedAcceleration
 } from "./acceleration.js";
 
+// Match Embedder.embed in Swift. Each input receives one end-of-sequence
+// token before the rows are padded to the width of the longest input.
+const mlxLimits = { rows: 512, tokens: 8192, paddedTokens: 16384 };
+
 export interface ChunkCandidate {
   inputIndex: number;
   chunkIndex: number;
@@ -27,6 +32,7 @@ export interface ChunkCandidate {
 
 export interface LlamaEmbeddingClient {
   isRunning(): boolean;
+  healthy?(): boolean;
   stop(): Promise<void>;
   // Stops an in-flight startup without letting it fall back to another child.
   shutdown?(): Promise<void>;
@@ -54,7 +60,9 @@ export class EmbeddingRuntime {
     private readonly createClient: (
       options: LlamaServerOptions
     ) => LlamaEmbeddingClient = (options) =>
-      new LlamaServerClient(config, logger, options)
+      config.runtime.kind === "swift-mlx"
+        ? new MlxServerClient(config, logger, options)
+        : new LlamaServerClient(config, logger, options)
   ) {}
 
   embeddingBatchTokenLimit(): number {
@@ -107,7 +115,7 @@ export class EmbeddingRuntime {
     return (
       !this.shuttingDown &&
       this.embeddingServer !== null &&
-      this.embeddingServer.isRunning()
+      (this.embeddingServer.healthy?.() ?? this.embeddingServer.isRunning())
     );
   }
 
@@ -121,6 +129,8 @@ export class EmbeddingRuntime {
 
   modelAcceleration(): string {
     const resolved = this.embeddingAcceleration();
+    if (resolved && this.config.runtime.kind === "swift-mlx")
+      return "metal;runtime=swift-mlx";
     return resolved ? accelerationDescription(resolved) : "loading";
   }
 
@@ -147,7 +157,10 @@ export class EmbeddingRuntime {
       Math.min(
         this.config.embeddingMaxTokens,
         this.config.llamaNCtx,
-        this.embeddingBatchTokenLimit()
+        this.embeddingBatchTokenLimit(),
+        this.config.runtime.kind === "swift-mlx"
+          ? mlxLimits.tokens - 1
+          : Infinity
       )
     );
     const pieces = await server.tokenize(stripped);
@@ -164,13 +177,41 @@ export class EmbeddingRuntime {
       ];
     } else {
       const chunkTexts: Array<{ text: string; tokenCount: number }> = [];
-      for (let start = 0; start < pieces.length; start += maxTokens) {
-        const chunkPieces = pieces.slice(start, start + maxTokens);
-        const tokenIds = chunkPieces.map((piece) => piece.tokenId);
-        const chunk = (await server.detokenize(tokenIds)).trim();
-        if (chunk) {
-          chunkTexts.push({ text: chunk, tokenCount: chunkPieces.length });
+      // A token can end partway through a UTF-8 character. Both servers
+      // decode partial characters as U+FFFD, which can also be literal input.
+      // Accept only exact source prefixes, backing off at most three bytes.
+      let offset = 0;
+      for (let start = 0; start < pieces.length;) {
+        const tokenIds = pieces
+          .slice(start, start + maxTokens)
+          .map((piece) => piece.tokenId);
+        let decoded = await server.detokenize(tokenIds);
+        for (
+          let retry = 0;
+          !decoded || !stripped.startsWith(decoded, offset);
+          retry++
+        ) {
+          if (
+            retry === 3 ||
+            tokenIds.length === 1 ||
+            !decoded.endsWith("\uFFFD")
+          ) {
+            throw new Error(
+              "Embedding tokens do not reconstruct the source text"
+            );
+          }
+          tokenIds.pop();
+          decoded = await server.detokenize(tokenIds);
         }
+        offset += decoded.length;
+        start += tokenIds.length;
+        const chunk = decoded.trim();
+        if (chunk) {
+          chunkTexts.push({ text: chunk, tokenCount: tokenIds.length });
+        }
+      }
+      if (offset !== stripped.length) {
+        throw new Error("Embedding tokens do not reconstruct the source text");
       }
       chunks = chunkTexts.map((chunk, index) => ({
         inputIndex,
@@ -200,27 +241,27 @@ export class EmbeddingRuntime {
     const groups: ChunkCandidate[][] = [];
     let current: ChunkCandidate[] = [];
     let currentTokens = 0;
+    let widest = 0;
     const batchTokenLimit = this.embeddingBatchTokenLimit();
+    const mlx = this.config.runtime.kind === "swift-mlx";
     for (const chunk of chunks) {
-      if (chunk.tokenCount > batchTokenLimit) {
-        if (current.length > 0) {
-          groups.push(current);
-          current = [];
-          currentTokens = 0;
-        }
-        groups.push([chunk]);
-        continue;
-      }
-      if (
-        current.length > 0 &&
-        currentTokens + chunk.tokenCount > batchTokenLimit
-      ) {
+      const rows = current.length + 1;
+      const tokens = currentTokens + chunk.tokenCount;
+      const exceedsMlxLimits =
+        mlx &&
+        (rows > mlxLimits.rows ||
+          tokens + rows > mlxLimits.tokens ||
+          (Math.max(widest, chunk.tokenCount) + 1) * rows >
+            mlxLimits.paddedTokens);
+      if (current.length && (tokens > batchTokenLimit || exceedsMlxLimits)) {
         groups.push(current);
         current = [];
         currentTokens = 0;
+        widest = 0;
       }
       current.push(chunk);
       currentTokens += chunk.tokenCount;
+      widest = Math.max(widest, chunk.tokenCount);
     }
     if (current.length > 0) {
       groups.push(current);
@@ -393,7 +434,7 @@ export class EmbeddingRuntime {
         file: this.config.modelFile
       },
       runtime: {
-        server: "llama-server",
+        server: this.config.runtime.kind,
         n_ctx: this.config.llamaNCtx,
         n_batch: this.config.llamaNBatch,
         batch_token_headroom: this.config.llamaBatchTokenHeadroom,
@@ -437,7 +478,7 @@ export class EmbeddingRuntime {
         key: this.config.modelKey,
         dimensions: this.config.expectedDimensions
       },
-      runtime: { server: "llama-server" }
+      runtime: { server: this.config.runtime.kind }
     });
   }
 

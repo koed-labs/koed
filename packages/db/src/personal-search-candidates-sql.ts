@@ -1,3 +1,4 @@
+import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
 import type { MemorySearchDomain } from "@koed-labs/core";
 import {
   approvalConversationItemSql,
@@ -48,7 +49,10 @@ const sessionSummaryNodesSql = `session_summary_nodes as materialized (
 
 // Materialization keeps recursive lineage, parent selection and Global repository
 // provenance at one evaluation per node when a summary spans many chunks.
-const eligibleSummaryNodesSql = (domain: MemorySearchDomain) => {
+const eligibleSummaryNodesSql = (
+  domain: MemorySearchDomain,
+  filter: string
+) => {
   const options = { correlatedApprovalLookup: domain === "session" };
   return `eligible_summary_nodes as materialized (
     select node.id,
@@ -84,8 +88,7 @@ const eligibleSummaryNodesSql = (domain: MemorySearchDomain) => {
       and exists (
         select 1 from memory_embeddings embedding
         where embedding.memory_node_id = node.id and embedding.invalidated_at is null
-          and embedding.embedding_model = $5 and embedding.embedding_dimensions = $6
-          and embedding.embedding_version = $7
+          and ${filter}
       )
       and (
         ${personalMemoryNodeSelectionSql("node.id", "$14", "$9", "$10", options)}
@@ -149,8 +152,14 @@ const requestedChildrenSql = `requested_children as (
 
 export function personalSearchCandidatesSql(
   domain: MemorySearchDomain,
-  stage: RetrievalStageName
+  stage: RetrievalStageName,
+  checkCoverage = false
 ) {
+  // A mixed query needs to distinguish missing coverage from zero hits.
+  // Keep candidate admission scoped to the same authorised lineage.
+  const filter = checkCoverage
+    ? "embedding.personal_deleted_at is null and embedding.owner_user_id=$1 and embedding.visibility='personal'"
+    : localEmbeddingMatchSql("embedding", 5, "recall");
   if (
     stage === "rollup_search" ||
     stage === "leaf_search" ||
@@ -161,16 +170,14 @@ export function personalSearchCandidatesSql(
       ctes:
         requestedChildrenSql +
         (domain === "session" ? sessionSummaryNodesSql : "") +
-        eligibleSummaryNodesSql(domain),
+        eligibleSummaryNodesSql(domain, filter),
       // Keep the embedding lookup correlated so PostgreSQL starts with eligible nodes.
       from: `eligible_summary_nodes eligible_node
         join lateral (
           select embedding.* from memory_embeddings embedding
           where embedding.memory_node_id = eligible_node.id
             and embedding.invalidated_at is null
-            and embedding.embedding_model = $5
-            and embedding.embedding_dimensions = $6
-            and embedding.embedding_version = $7
+            and ${filter}
           offset 0
         ) me on true`,
       parentNodeIds: "eligible_node.parent_node_ids",

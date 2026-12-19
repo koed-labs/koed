@@ -55,6 +55,9 @@ import {
   parsePdsSessionPackageJson,
   pdsEd25519PrivateKey,
   pdsArtifactCompatibilityHash,
+  pdsEmbeddingPair,
+  pdsEmbeddingWorkRule,
+  pdsPortableMemoryEmbeddingWorkIdentity,
   pdsFinalizedStatementHash,
   pdsFinalizedTwoStageRecordHash,
   pdsSessionPackageDigest,
@@ -892,6 +895,9 @@ const createPdsWorkerRuntimeFromSecret = (
           if (
             !(await relay.completeSemanticWorkClaim({
               workIdentity: pending.workIdentity,
+              ...(pending.boundEmbedding
+                ? { artifactId: pending.artifactId }
+                : {}),
               claimGeneration: pending.claimGeneration
             }))
           ) {
@@ -1013,175 +1019,254 @@ const createPdsWorkerRuntimeFromSecret = (
           }
           if (result.inserted) staged += 1;
         }
-        const environment = input.environment ?? process.env;
-        const embeddingModel = resolveSupportedEmbeddingModelConfig(
-          environment.EMBEDDING_MODEL
-        );
-        const modelArtifactHash =
-          environment.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
-          embeddingModel.defaultArtifactSha256;
-        const embeddingContract = pdsEmbeddingContract({
-          model: embeddingModel,
-          modelArtifactHash
-        });
-        const embeddingClaimCandidates =
-          await input.repository.listPdsMemoryEmbeddingClaimCandidates({
-            userId: secret.userId,
-            groupId: secret.groupId,
-            contract: embeddingContract,
-            limit: 100
+        const policy =
+          await input.repository.getPersonalSourceReplicationPolicy?.({
+            userId: secret.userId
           });
-        if (embeddingClaimCandidates.length > 0) {
-          const status = await input.repository.getLocalEmbeddingStatus();
-          const capability = resolvePdsEmbeddingCapability({
+        if (!(policy?.enabled && policy.mode === "hosted_personal")) {
+          const environment = input.environment ?? process.env;
+          const embeddingModel = resolveSupportedEmbeddingModelConfig(
+            environment.EMBEDDING_MODEL
+          );
+          const modelArtifactHash =
+            environment.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
+            embeddingModel.defaultArtifactSha256;
+          const embeddingContract = pdsEmbeddingContract({
             model: embeddingModel,
-            modelArtifactHash,
-            status
+            modelArtifactHash
           });
-          const advertisedAt = new Date();
-          const accepted = await relay.advertiseSemanticCapability({
-            capability: "memory_embedding",
-            compatibilityContractHash: capability.compatibilityContractHash,
-            readiness: capability.readiness,
-            advertisedAt: advertisedAt.toISOString(),
-            expiresAt: new Date(
-              advertisedAt.getTime() + 2 * 60_000
-            ).toISOString()
-          });
-          if (!accepted) throw new Error("PdsCryptoAuthorityError");
-          if (capability.readiness === "ready") {
-            for (const candidate of embeddingClaimCandidates) {
-              const claim = await relay.acquireSemanticWorkClaim({
-                workIdentity: candidate.workIdentity,
-                workClass: "memory_embedding",
-                compatibilityContractHash: candidate.compatibilityContractHash,
-                leaseSeconds: 3600
-              });
-              if (
-                claim &&
-                claim.claimantDeviceId === runtime.recipient.deviceId
-              ) {
-                await input.repository.recordPdsSemanticWorkClaim({
-                  userId: secret.userId,
-                  groupId: secret.groupId,
-                  claim,
-                  localSource: {
-                    sourceType: candidate.localSourceType,
-                    sourceId: candidate.localSourceId,
-                    contentHash: candidate.sourceContentHash
-                  }
+          const agreedRule = pdsEmbeddingWorkRule();
+          const sender = pdsEmbeddingPair("work", "send");
+          const agreement =
+            agreedRule &&
+            sender?.contractHash ===
+              pdsArtifactCompatibilityHash(embeddingContract)
+              ? (
+                  logicalSourceType: "memory_event" | "lcm_node",
+                  logicalSourceId: string,
+                  sourceContentHash: string,
+                  canonicalSourceTextHash: string
+                ) => {
+                  const identities = agreedRule.contracts.map(
+                    (compatibilityContractHash) =>
+                      pdsPortableMemoryEmbeddingWorkIdentity({
+                        logicalSourceType,
+                        logicalSourceId,
+                        sourceContentHash,
+                        compatibilityContractHash
+                      })
+                  );
+                  return {
+                    embeddingAgreement: {
+                      rule: agreedRule.revision,
+                      token: createHash("sha256")
+                        .update(
+                          canonicalizePdsJson([
+                            "koed/pds-embedding-work/v1",
+                            secret.groupId,
+                            agreedRule.revision,
+                            identities,
+                            canonicalSourceTextHash
+                          ])
+                        )
+                        .digest("base64url")
+                    }
+                  };
+                }
+              : undefined;
+          const embeddingClaimCandidates =
+            await input.repository.listPdsMemoryEmbeddingClaimCandidates({
+              userId: secret.userId,
+              groupId: secret.groupId,
+              contract: embeddingContract,
+              limit: 100
+            });
+          if (embeddingClaimCandidates.length > 0) {
+            const status = await input.repository.getLocalEmbeddingStatus();
+            const capability = resolvePdsEmbeddingCapability({
+              model: embeddingModel,
+              modelArtifactHash,
+              status
+            });
+            const advertisedAt = new Date();
+            const accepted = await relay.advertiseSemanticCapability({
+              capability: "memory_embedding",
+              compatibilityContractHash: capability.compatibilityContractHash,
+              readiness: capability.readiness,
+              advertisedAt: advertisedAt.toISOString(),
+              expiresAt: new Date(
+                advertisedAt.getTime() + 2 * 60_000
+              ).toISOString()
+            });
+            if (!accepted) throw new Error("PdsCryptoAuthorityError");
+            if (capability.readiness === "ready") {
+              for (const candidate of embeddingClaimCandidates) {
+                let binding;
+                if (agreement) {
+                  const source = await input.repository.getEmbeddableSource(
+                    candidate.localSourceType === "lcm_node"
+                      ? "memory_node"
+                      : "memory_event",
+                    candidate.localSourceId
+                  );
+                  if (!source || source.ownerUserId !== secret.userId) continue;
+                  binding = agreement(
+                    candidate.localSourceType,
+                    candidate.logicalSourceId,
+                    candidate.sourceContentHash,
+                    createHash("sha256").update(source.text).digest("base64url")
+                  );
+                }
+                const claim = await relay.acquireSemanticWorkClaim({
+                  ...binding,
+                  workIdentity: candidate.workIdentity,
+                  workClass: "memory_embedding",
+                  compatibilityContractHash:
+                    candidate.compatibilityContractHash,
+                  leaseSeconds: 3600
                 });
+                if (
+                  claim &&
+                  claim.claimantDeviceId === runtime.recipient.deviceId &&
+                  claim.workClass === "memory_embedding" &&
+                  claim.workIdentity === candidate.workIdentity &&
+                  claim.compatibilityContractHash ===
+                    candidate.compatibilityContractHash
+                ) {
+                  await input.repository.recordPdsSemanticWorkClaim({
+                    userId: secret.userId,
+                    groupId: secret.groupId,
+                    claim,
+                    localSource: {
+                      sourceType: candidate.localSourceType,
+                      sourceId: candidate.localSourceId,
+                      contentHash: candidate.sourceContentHash
+                    }
+                  });
+                }
               }
             }
           }
-        }
-        const embeddingCandidates =
-          await input.repository.listPdsPortableMemoryEmbeddingCandidates({
-            userId: secret.userId,
-            groupId: secret.groupId,
-            contract: embeddingContract,
-            limit: 100
-          });
-        for (const candidate of embeddingCandidates) {
-          const compatibilityContractHash = pdsArtifactCompatibilityHash(
-            candidate.compatibilityContract
-          );
-          const claim = await relay.acquireSemanticWorkClaim({
-            workIdentity: candidate.workIdentity,
-            workClass: "memory_embedding",
-            compatibilityContractHash
-          });
-          if (!claim) continue;
-          if (
-            claim.claimantDeviceId !== runtime.recipient.deviceId ||
-            claim.workIdentity !== candidate.workIdentity ||
-            claim.compatibilityContractHash !== compatibilityContractHash ||
-            !(await input.repository.recordPdsSemanticWorkClaim({
+          const embeddingCandidates =
+            await input.repository.listPdsPortableMemoryEmbeddingCandidates({
               userId: secret.userId,
               groupId: secret.groupId,
-              claim
-            }))
-          ) {
-            throw new Error("PdsCryptoAuthorityError");
-          }
-          const record = createPdsArtifactRecord({
-            groupId: secret.groupId,
-            workIdentity: candidate.workIdentity,
-            sourcePackageId: candidate.sourcePackageId,
-            sourceManifestHash: candidate.sourceManifestHash,
-            sourceFingerprint: candidate.sourceFingerprint,
-            sourceClosureHash: candidate.sourceClosureHash,
-            producerDeviceId: runtime.recipient.deviceId,
-            producerSigningKeyId: runtime.recipient.signingKeyId,
-            claimGeneration: claim.claimGeneration,
-            compatibilityContract: candidate.compatibilityContract,
-            payload: {
-              artifactClass: "memory_embedding/v1",
-              items: [candidate.embedding]
-            },
-            createdAt: new Date().toISOString(),
-            producerSigningPrivateKey: signingKey
-          });
-          const canonicalRecord = canonicalizePdsJson(record);
-          const manifestHash = createHash("sha256")
-            .update(canonicalRecord)
-            .digest("base64url");
-          const transport = createPdsEncryptedPayloadPackage({
-            runtime,
-            expiresAt: new Date(
-              Date.now() + 24 * 60 * 60 * 1_000
-            ).toISOString(),
-            servingSigningPrivateKey: signingKey,
-            packageId: record.manifest.artifactId,
-            manifestHash,
-            originDeviceId: runtime.recipient.deviceId,
-            contentEpoch: runtime.epoch,
-            plaintext: canonicalRecord
-          });
-          const encryptedEnvelope =
-            await input.envelopeEncryptionProvider.encrypt({
-              plaintext: canonicalizePdsJson(transport),
-              scope: {
-                tenantId: secret.userId,
-                objectClass: "pds_outbound_artifact"
-              },
-              provenance: {
-                rowFamily: "pds_portable_artifacts",
-                sourceTable: "pds_portable_artifacts",
-                sourceId: record.manifest.artifactId
-              },
-              ciphertextLocation: "pds_portable_artifacts",
-              aad: {
-                ownerUserId: secret.userId,
-                groupId: secret.groupId,
-                artifactId: record.manifest.artifactId
-              }
+              contract: embeddingContract,
+              limit: 100
             });
-          const result = await input.repository.stagePdsPortableArtifact({
-            userId: secret.userId,
-            groupId: secret.groupId,
-            localSessionId: candidate.localSessionId,
-            localMemoryEmbeddingId: candidate.localMemoryEmbeddingId,
-            record,
-            transportManifestHash: manifestHash,
-            encryptedEnvelope
-          });
-          if (
-            !(await relay.completeSemanticWorkClaim({
-              workIdentity: claim.workIdentity,
-              claimGeneration: claim.claimGeneration
-            })) ||
-            !(await input.repository.markPdsArtifactClaimCompleted({
+          for (const candidate of embeddingCandidates) {
+            const first = candidate.chunks[0]!.embedding;
+            const compatibilityContractHash = pdsArtifactCompatibilityHash(
+              candidate.compatibilityContract
+            );
+            const claim = await relay.acquireSemanticWorkClaim({
+              workIdentity: candidate.workIdentity,
+              workClass: "memory_embedding",
+              ...agreement?.(
+                first.logicalSourceType,
+                first.logicalSourceId,
+                first.sourceContentHash,
+                first.canonicalSourceTextHash
+              ),
+              compatibilityContractHash
+            });
+            if (!claim) continue;
+            if (
+              claim.claimantDeviceId !== runtime.recipient.deviceId ||
+              claim.workIdentity !== candidate.workIdentity ||
+              claim.compatibilityContractHash !== compatibilityContractHash ||
+              !(await input.repository.recordPdsSemanticWorkClaim({
+                userId: secret.userId,
+                groupId: secret.groupId,
+                claim
+              }))
+            ) {
+              throw new Error("PdsCryptoAuthorityError");
+            }
+            const record = createPdsArtifactRecord({
+              groupId: secret.groupId,
+              workIdentity: candidate.workIdentity,
+              sourcePackageId: candidate.sourcePackageId,
+              sourceManifestHash: candidate.sourceManifestHash,
+              sourceFingerprint: candidate.sourceFingerprint,
+              sourceClosureHash: candidate.sourceClosureHash,
+              producerDeviceId: runtime.recipient.deviceId,
+              producerSigningKeyId: runtime.recipient.signingKeyId,
+              claimGeneration: claim.claimGeneration,
+              compatibilityContract: candidate.compatibilityContract,
+              payload: {
+                artifactClass: "memory_embedding/v1",
+                items: candidate.chunks.map((chunk) => chunk.embedding)
+              },
+              createdAt: new Date().toISOString(),
+              producerSigningPrivateKey: signingKey
+            });
+            const canonicalRecord = canonicalizePdsJson(record);
+            const manifestHash = createHash("sha256")
+              .update(canonicalRecord)
+              .digest("base64url");
+            const transport = createPdsEncryptedPayloadPackage({
+              runtime,
+              expiresAt: new Date(
+                Date.now() + 24 * 60 * 60 * 1_000
+              ).toISOString(),
+              servingSigningPrivateKey: signingKey,
+              packageId: record.manifest.artifactId,
+              manifestHash,
+              originDeviceId: runtime.recipient.deviceId,
+              contentEpoch: runtime.epoch,
+              plaintext: canonicalRecord
+            });
+            const encryptedEnvelope =
+              await input.envelopeEncryptionProvider.encrypt({
+                plaintext: canonicalizePdsJson(transport),
+                scope: {
+                  tenantId: secret.userId,
+                  objectClass: "pds_outbound_artifact"
+                },
+                provenance: {
+                  rowFamily: "pds_portable_artifacts",
+                  sourceTable: "pds_portable_artifacts",
+                  sourceId: record.manifest.artifactId
+                },
+                ciphertextLocation: "pds_portable_artifacts",
+                aad: {
+                  ownerUserId: secret.userId,
+                  groupId: secret.groupId,
+                  artifactId: record.manifest.artifactId
+                }
+              });
+            const result = await input.repository.stagePdsPortableArtifact({
               userId: secret.userId,
               groupId: secret.groupId,
-              artifactId: record.manifest.artifactId,
-              producerDeviceId: runtime.recipient.deviceId,
-              claimGeneration: claim.claimGeneration
-            }))
-          ) {
-            throw new Error("PdsRelayRetryableError");
+              localSessionId: candidate.localSessionId,
+              localMemoryEmbeddingIds: candidate.chunks.map(
+                (chunk) => chunk.localMemoryEmbeddingId
+              ),
+              record,
+              transportManifestHash: manifestHash,
+              encryptedEnvelope
+            });
+            if (
+              !(await relay.completeSemanticWorkClaim({
+                ...(first.processing
+                  ? { artifactId: record.manifest.artifactId }
+                  : {}),
+                workIdentity: claim.workIdentity,
+                claimGeneration: claim.claimGeneration
+              })) ||
+              !(await input.repository.markPdsArtifactClaimCompleted({
+                userId: secret.userId,
+                groupId: secret.groupId,
+                artifactId: record.manifest.artifactId,
+                producerDeviceId: runtime.recipient.deviceId,
+                claimGeneration: claim.claimGeneration
+              }))
+            ) {
+              throw new Error("PdsRelayRetryableError");
+            }
+            if (result.inserted) staged += 1;
           }
-          if (result.inserted) staged += 1;
         }
         const claimedLcmWorkIntents =
           await input.repository.listClaimedPdsLcmWorkIntents({
@@ -1436,6 +1521,8 @@ const createPdsWorkerRuntimeFromSecret = (
         );
         if (
           pkg.header.packageId !== work.packageId ||
+          pkg.header.groupId !== secret.groupId ||
+          pkg.header.servingDeviceId !== runtime.recipient.deviceId ||
           pkg.header.packageId !== work.artifactId ||
           pkg.header.sourceManifestHash !== work.manifestHash
         ) {
@@ -1569,18 +1656,16 @@ const createPdsWorkerRuntimeFromSecret = (
             ),
             authorityPublicKey: secret.authority.publicKey,
             expectedAuthorizationKeyId: authorization.signerKeyId as string,
+            expectedAuthorityKeyId: secret.authority.keyId,
             expectedGroupId: secret.groupId
           };
           if (control.kind === "tombstone")
             validatePdsTombstone(tombstone, validation);
           else validatePdsConflictResolution(tombstone, validation);
           const statement = record(control.statement, "lifecycle statement");
-          validatePdsGroupStatement(statement as never, {
-            authorizationPublicKey:
-              certificate.deviceSigningPublicKey as string,
-            authorityPublicKey: secret.authority.publicKey,
-            expectedGroupId: secret.groupId
-          });
+          // The same enrolled author signs the control and its statement.
+          // The receiving device may be a different member.
+          validatePdsGroupStatement(statement as never, validation);
           validatePdsLifecycleStatementBinding(
             control.kind,
             tombstone,
@@ -1918,7 +2003,14 @@ const createPdsWorkerRuntimeFromSecret = (
             originDeviceId: servingRuntime.serving.deviceId
           };
         }
-        if (plaintextRecord.protocol === PDS_ARTIFACT_PROTOCOL) {
+        // Artifact records wrap the signed manifest and payload. Source
+        // packages carry their protocol at the root instead.
+        if (
+          typeof plaintextRecord.manifest === "object" &&
+          plaintextRecord.manifest !== null &&
+          (plaintextRecord.manifest as Record<string, unknown>).protocol ===
+            PDS_ARTIFACT_PROTOCOL
+        ) {
           const unverifiedArtifact = parsePdsArtifactRecordJson(
             decrypted.plaintext
           );
@@ -1934,6 +2026,8 @@ const createPdsWorkerRuntimeFromSecret = (
             );
           if (
             !producerCertificate ||
+            pkg.header.originDeviceId !==
+              unverifiedArtifact.manifest.producerDeviceId ||
             pkg.header.servingDeviceId !==
               unverifiedArtifact.manifest.producerDeviceId ||
             pkg.header.servingSigningKeyId !==
@@ -1951,12 +2045,39 @@ const createPdsWorkerRuntimeFromSecret = (
             .digest("base64url");
           if (
             artifact.manifest.artifactId !== work.packageId ||
+            work.groupId !== secret.groupId ||
             artifact.manifest.groupId !== work.groupId ||
             pkg.header.packageId !== artifact.manifest.artifactId ||
             pkg.header.sourceManifestHash !== work.sourceManifestHash ||
             artifactManifestHash !== work.sourceManifestHash
           ) {
             throw new Error("PdsCryptoIdentityError");
+          }
+          // Only the authenticated group authority can confirm completion.
+          // A transport receipt or a signed generation alone is insufficient.
+          let verifiedCompletionId: string | undefined;
+          if (
+            artifact.payload.artifactClass === "memory_embedding/v1" &&
+            artifact.payload.items.some((item) => item.processing)
+          ) {
+            const {
+              artifactId,
+              workIdentity,
+              claimGeneration,
+              producerDeviceId,
+              compatibilityContractHash
+            } = artifact.manifest;
+            if (
+              !(await relay.verifyEmbeddingCompletion({
+                artifactId,
+                workIdentity,
+                claimGeneration,
+                producerDeviceId,
+                compatibilityContractHash
+              }))
+            )
+              throw new TypeError("PdsCryptoEmbeddingClaimError");
+            verifiedCompletionId = artifactId;
           }
           const encryptedArtifactEnvelope =
             await input.envelopeEncryptionProvider.encrypt({
@@ -1984,6 +2105,7 @@ const createPdsWorkerRuntimeFromSecret = (
             workerId: work.workerId,
             transportManifestHash: artifactManifestHash,
             record: artifact,
+            verifiedCompletionId,
             encryptedEnvelope: encryptedArtifactEnvelope
           });
           downloaded.set(work.inboxId, {
@@ -2284,6 +2406,15 @@ export const createReloadablePdsWorkerRuntimeFromEnvironment = (
     },
     async refreshPeerRoutes() {
       await requiredRuntime().refreshPeerRoutes?.();
+    },
+    async reconcileArtifacts() {
+      return (await requiredRuntime().reconcileArtifacts?.()) ?? 0;
+    },
+    async publishArtifact(work) {
+      const runtime = requiredRuntime();
+      if (!runtime.publishArtifact)
+        throw new Error("PdsArtifactRuntimeUnavailableError");
+      return runtime.publishArtifact(work);
     },
     async reconcilePersonalConfiguration() {
       return (await requiredRuntime().reconcilePersonalConfiguration?.()) ?? 0;

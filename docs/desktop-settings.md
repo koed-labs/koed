@@ -189,6 +189,13 @@ Performance values describe the resolved startup configuration, not measured
 CPU usage or a guarantee of the operating system's scheduling priority.
 
 Embedding is up to date only when idle activity is backed by backlog telemetry.
+The local status API reports `completedSources` for current Memory Events
+and LCM summaries with complete work. A changed revision returns to the
+backlog. `blockedOnDeviceClaim` counts pending sources that need a matching
+Personal Device Sync claim. It is a subset of the pending event and node
+counts. These totals contain no source text or identifiers. They neither
+grant a lease nor describe the availability of a hosted service.
+
 Missing telemetry reports unknown or unavailable progress. An unavailable
 Embedding Service or incompatible model needs attention. Historical import can
 pause while live capture has priority; its displayed reason describes admission,

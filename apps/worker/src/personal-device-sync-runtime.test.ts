@@ -15,6 +15,12 @@ import type { MemorySourceRepository } from "@koed-labs/db";
 import type { PdsSessionManifest, PdsSessionPackage } from "@koed-labs/shared";
 import {
   canonicalizePdsJson,
+  createPdsArtifactRecord,
+  pdsArtifactCompatibilityHash,
+  pdsPortableEmbeddingSourceHash,
+  pdsPortableEmbeddingVectorHash,
+  pdsPortableMemoryEmbeddingId,
+  pdsPortableMemoryEmbeddingWorkIdentity,
   PDS_PROJECT_SELECTION_PROTOCOL,
   pdsProjectSelectionPackageId,
   signPdsProjectSelection,
@@ -159,7 +165,7 @@ const testMembershipCertificate = (input: {
   });
 };
 
-it("imports authenticated encrypted Project configuration without a Session and retries storage failures", async () => {
+function inboundDevices() {
   const authority = testKeyPair("ed25519");
   const groupId = testRelayId("selection_group");
   const authorityKeyId = testRelayId("selection_authority");
@@ -202,44 +208,6 @@ it("imports authenticated encrypted Project configuration without a Session and 
     recipientCertificate: source.certificate,
     recipientCertificates: certificates
   });
-  const selection = signPdsProjectSelection(
-    {
-      protocol: PDS_PROJECT_SELECTION_PROTOCOL,
-      groupId,
-      associationId: "association",
-      selectionId: "selection",
-      revisionId: "revision",
-      authorDeviceId: source.deviceId,
-      authorSigningKeyId: source.signingKeyId,
-      replaces: [],
-      operation: { kind: "set", anchorFingerprint: "gr_private_repository" }
-    },
-    source.signing.privateKey
-  );
-  const plaintext = canonicalizePdsJson(selection);
-  const hash = createHash("sha256").update(plaintext).digest("base64url");
-  const transportId = Buffer.alloc(32, 6).toString("base64url");
-  const packageId = pdsProjectSelectionPackageId(hash, transportId);
-  const pkg = createPdsEncryptedPayloadPackage({
-    runtime: authorRuntime,
-    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-    servingSigningPrivateKey: source.signing.privateKey,
-    transportId,
-    packageId,
-    manifestHash: hash,
-    originDeviceId: source.deviceId,
-    contentEpoch: "1",
-    plaintext
-  });
-  expect(canonicalizePdsJson(pkg)).not.toContain("gr_private_repository");
-  const appendVerified = vi.fn().mockResolvedValue({ inserted: true });
-  const repository = {
-    applyPdsDeletionFloors: vi.fn().mockResolvedValue(undefined),
-    getPdsInboundTransport: vi.fn().mockResolvedValue(pkg.header.transportId),
-    personalProjectSelections: { appendVerified },
-    personalConfiguration: {},
-    createCapturedSession: vi.fn()
-  } as unknown as MemorySourceRepository;
   const secret = {
     version: 1 as const,
     userId: "owner",
@@ -268,6 +236,43 @@ it("imports authenticated encrypted Project configuration without a Session and 
       projectAliasKey: Buffer.alloc(32, 4).toString("base64url")
     }
   };
+  return { groupId, source, authorRuntime, secret };
+}
+
+function inboundPayload(
+  { groupId, source, authorRuntime, secret }: ReturnType<typeof inboundDevices>,
+  value: unknown,
+  artifactId?: string
+) {
+  const plaintext = canonicalizePdsJson(value);
+  const hash = createHash("sha256").update(plaintext).digest("base64url");
+  const transportId = Buffer.alloc(32, 6).toString("base64url");
+  const packageId =
+    artifactId ?? pdsProjectSelectionPackageId(hash, transportId);
+  const pkg = createPdsEncryptedPayloadPackage({
+    runtime: authorRuntime,
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    servingSigningPrivateKey: source.signing.privateKey,
+    transportId,
+    packageId,
+    manifestHash: hash,
+    originDeviceId: source.deviceId,
+    contentEpoch: "1",
+    plaintext
+  });
+  expect(canonicalizePdsJson(pkg)).not.toContain("gr_private_repository");
+  const appendVerified = vi.fn().mockResolvedValue({ inserted: true });
+  const importPdsPortableArtifact = vi
+    .fn()
+    .mockResolvedValue({ state: "ready" });
+  const repository = {
+    importPdsPortableArtifact,
+    applyPdsDeletionFloors: vi.fn().mockResolvedValue(undefined),
+    getPdsInboundTransport: vi.fn().mockResolvedValue(pkg.header.transportId),
+    personalProjectSelections: { appendVerified },
+    personalConfiguration: {},
+    createCapturedSession: vi.fn()
+  } as unknown as MemorySourceRepository;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string | URL | Request) => {
@@ -289,16 +294,55 @@ it("imports authenticated encrypted Project configuration without a Session and 
       });
     })
   );
+  const runtime = createReloadablePdsWorkerRuntimeFromEnvironment({
+    repository,
+    environment: {
+      KOED_PERSONAL_DEVICE_SYNC_ENABLED: "true",
+      PDS_SECRET_PROVIDER: "headless"
+    },
+    resolveSecret: () => secret,
+    envelopeEncryptionProvider: {
+      encrypt: vi.fn().mockResolvedValue({ ciphertext: "fixture" })
+    } as never
+  })!;
+  const work = {
+    workerId: "worker",
+    inboxId: "inbox",
+    groupId,
+    packageId,
+    sourceManifestHash: hash
+  };
+  return {
+    repository,
+    runtime,
+    work,
+    appendVerified,
+    importPdsPortableArtifact
+  };
+}
+
+it("imports authenticated encrypted Project configuration without a Session and retries storage failures", async () => {
+  const devices = inboundDevices();
+  const { groupId, source } = devices;
+  const selection = signPdsProjectSelection(
+    {
+      protocol: PDS_PROJECT_SELECTION_PROTOCOL,
+      groupId,
+      associationId: "association",
+      selectionId: "selection",
+      revisionId: "revision",
+      authorDeviceId: source.deviceId,
+      authorSigningKeyId: source.signingKeyId,
+      replaces: [],
+      operation: { kind: "set", anchorFingerprint: "gr_private_repository" }
+    },
+    source.signing.privateKey
+  );
   try {
-    const runtime = createReloadablePdsWorkerRuntimeFromEnvironment({
-      repository,
-      environment: {
-        KOED_PERSONAL_DEVICE_SYNC_ENABLED: "true",
-        PDS_SECRET_PROVIDER: "headless"
-      },
-      resolveSecret: () => secret,
-      envelopeEncryptionProvider: {} as never
-    })!;
+    const { repository, runtime, work, appendVerified } = inboundPayload(
+      devices,
+      selection
+    );
     expect(await runtime.heartbeatGroups?.()).toEqual([groupId]);
     await runtime.refreshPeerRoutes?.();
     await runtime.refreshPeerRoutes?.();
@@ -316,13 +360,6 @@ it("imports authenticated encrypted Project configuration without a Session and 
     } finally {
       clock.mockRestore();
     }
-    const work = {
-      workerId: "worker",
-      inboxId: "inbox",
-      groupId,
-      packageId,
-      sourceManifestHash: hash
-    };
     expect(await runtime.materialize(work)).toMatchObject({
       kind: "project_selection",
       userId: "owner",
@@ -350,6 +387,118 @@ it("imports authenticated encrypted Project configuration without a Session and 
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["qwen3-0.6b", "qwen3-0.6b-mlx-8bit"])(
+  "delivers signed encrypted %s embeddings to the verified artifact importer",
+  async (key) => {
+    const devices = inboundDevices();
+    const { groupId, source } = devices;
+    const model = resolveSupportedEmbeddingModelConfig(key);
+    const contract = {
+      artifactClass: "memory_embedding/v1" as const,
+      modelKey: model.key,
+      embeddingVersion: model.key,
+      modelArtifactHash: model.defaultArtifactSha256,
+      dimensions: String(model.dimensions),
+      tokenizer: model.tokenizer,
+      inputTransform: model.inputTransform,
+      pooling: model.pooling,
+      normalization: model.normalization
+    };
+    const digest = (text: string) =>
+      createHash("sha256").update(text).digest("base64url");
+    const sourceText = "Peer memory";
+    const vector = Array.from({ length: model.dimensions }, (_, i) =>
+      i === 0 ? "1" : "0"
+    );
+    const identity = {
+      logicalSourceType: "memory_event" as const,
+      logicalSourceId: digest("event"),
+      sourceContentHash: digest("content")
+    };
+    const binding = {
+      ...identity,
+      canonicalSourceTextHash: digest(sourceText)
+    };
+    const compatibilityContractHash = pdsArtifactCompatibilityHash(contract);
+    const chunk = {
+      ...binding,
+      sourceChunkIndex: "0",
+      sourceChunkCount: "1",
+      vectorHash: pdsPortableEmbeddingVectorHash(vector)
+    };
+    const artifact = createPdsArtifactRecord({
+      groupId,
+      workIdentity: pdsPortableMemoryEmbeddingWorkIdentity({
+        ...identity,
+        compatibilityContractHash
+      }),
+      sourcePackageId: digest("package"),
+      sourceManifestHash: digest("manifest"),
+      sourceFingerprint: digest("source"),
+      sourceClosureHash: digest("closure"),
+      producerDeviceId: source.deviceId,
+      producerSigningKeyId: source.signingKeyId,
+      claimGeneration: "1",
+      compatibilityContract: contract,
+      payload: {
+        artifactClass: "memory_embedding/v1",
+        items: [
+          {
+            ...chunk,
+            logicalEmbeddingId: pdsPortableMemoryEmbeddingId({
+              ...chunk,
+              compatibilityContractHash
+            }),
+            sourceHash: pdsPortableEmbeddingSourceHash(binding),
+            sourceText,
+            sourceTextHash: digest(sourceText),
+            vector
+          }
+        ]
+      },
+      createdAt: new Date().toISOString(),
+      producerSigningPrivateKey: source.signing.privateKey
+    });
+    try {
+      const id = artifact.manifest.artifactId;
+      const { runtime, work, importPdsPortableArtifact } = inboundPayload(
+        devices,
+        artifact,
+        id
+      );
+      await runtime.heartbeatGroups?.();
+      expect(await runtime.materialize(work)).toMatchObject({
+        kind: "artifact",
+        artifactState: "ready",
+        originDeviceId: source.deviceId
+      });
+      expect(importPdsPortableArtifact).toHaveBeenCalledWith(
+        expect.objectContaining({
+          record: artifact,
+          transportManifestHash: work.sourceManifestHash,
+          userId: "owner"
+        })
+      );
+      await expect(
+        runtime.materialize({ ...work, sourceManifestHash: digest("wrong") })
+      ).rejects.toThrow("PdsCryptoIdentityError");
+      expect(importPdsPortableArtifact).toHaveBeenCalledTimes(1);
+      const tampered = structuredClone(artifact);
+      tampered.manifest.producerSignature = Buffer.alloc(64, 0).toString(
+        "base64url"
+      );
+      const forged = inboundPayload(devices, tampered, id);
+      await forged.runtime.heartbeatGroups?.();
+      await expect(forged.runtime.materialize(forged.work)).rejects.toThrow(
+        "signature"
+      );
+      expect(forged.importPdsPortableArtifact).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+);
 
 describe("PDS direct package delivery", () => {
   const pkg = {
@@ -686,6 +835,26 @@ describe("PDS semantic capability", () => {
   const model = resolveSupportedEmbeddingModelConfig("qwen3-0.6b");
   const modelArtifactHash = model.defaultArtifactSha256;
 
+  it("distinguishes GGUF and MLX capabilities on same-width peers", () => {
+    const mlx = resolveSupportedEmbeddingModelConfig("qwen3-0.6b-mlx-8bit");
+    const check = (configured: typeof model, actual: typeof model) =>
+      resolvePdsEmbeddingCapability({
+        model: configured,
+        modelArtifactHash: configured.defaultArtifactSha256,
+        status: {
+          enabled: true,
+          healthy: true,
+          model: actual.key,
+          dimensions: actual.dimensions
+        }
+      });
+    expect(check(model, mlx).readiness).toBe("unavailable");
+    expect(check(mlx, model).readiness).toBe("unavailable");
+    expect(check(mlx, mlx).readiness).toBe("ready");
+    expect(check(mlx, mlx).compatibilityContractHash).not.toBe(
+      check(model, model).compatibilityContractHash
+    );
+  });
   it("advertises readiness only for the exact healthy embedding runtime", () => {
     const capability = resolvePdsEmbeddingCapability({
       model,

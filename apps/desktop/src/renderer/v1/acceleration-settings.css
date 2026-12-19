@@ -128,3 +128,20 @@
 .v1-settings-popup .acceleration-settings .acceleration-download {
   border-bottom: 0;
 }
+
+.acceleration-switch {
+  display: grid;
+  gap: 6px;
+  padding: 12px 15px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.acceleration-switch > span {
+  color: var(--v1-muted);
+  overflow-wrap: anywhere;
+}
+.acceleration-switch > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

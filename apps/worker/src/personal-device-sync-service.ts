@@ -393,9 +393,17 @@ export const createPdsLocalSyncService = (input: {
       needsDrain ||= selections >= 10;
       if (generation !== stopGeneration)
         return { failed: false, needsDrain: false };
-      const stagedArtifacts =
-        (await input.secureRuntime.reconcileArtifacts?.()) ?? 0;
-      needsDrain ||= stagedArtifacts >= 50;
+      try {
+        const stagedArtifacts =
+          (await input.secureRuntime.reconcileArtifacts?.()) ?? 0;
+        needsDrain ||= stagedArtifacts >= 50;
+      } catch {
+        // A rejected derivative cannot prevent replication of its source.
+        input.logger.warn(
+          { event: { name: "worker.pds.artifact.pending", category: "pds" } },
+          "Personal artifact reconciliation is pending"
+        );
+      }
       if (generation !== stopGeneration)
         return { failed: false, needsDrain: false };
       const incomingPackages = await input.secureRuntime.poll();
