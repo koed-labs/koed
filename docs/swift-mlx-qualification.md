@@ -126,6 +126,20 @@ exits during idle. Child RSS omits some unified memory costs. These are
 development thresholds. A single two-minute comparison cannot establish
 sustained performance or qualify a release.
 
+Check long inputs that cross a token limit inside a UTF-8 character. The
+Embedding Service checks each decoded segment against the original text
+before trimming it. When a partial character decodes to U+FFFD, the service
+can move up to three tokens into the next segment to finish on a character
+boundary. A literal U+FFFD in the input is valid. If the segments cannot
+reconstruct the input, the request fails before inference. This preserves
+the boundaries of previously lossless inputs and enforces the existing
+complete-source requirement for both engines.
+
+Include a multi-chunk LCM Placeholder in switch tests. Check its stored
+excerpts as well as the original Memory Events. An earlier write with a
+damaged excerpt still fails the stopped-index review. Updating the service
+does not repair stored vectors or grant permission to reuse that source.
+
 With Koed stopped, `koed runtime validate --json` on macOS checks the
 admitted release selection and installed model. Swift MLX runs a two-input
 Metal probe. For GGUF, the probe uses a private socket, checks three
@@ -149,7 +163,7 @@ The rule binds the tested GGUF processing epoch and MLX checkpoint. Changing
 either requires fresh qualification. Never backfill the epoch from a model
 name, dimensions or a sample of matching results.
 
-Use the [stopped installation procedure](running-koed.md#switch-an-existing-local-gguf-index-to-mlx)
+Use the [stopped installation procedure](running-koed.md#earlier-one-way-gguf-to-mlx-switch)
 with a disposable database containing verified local GGUF writes. Exercise
 the same checks with the model cached and with the model absent.
 
@@ -163,6 +177,304 @@ the same checks with the model cached and with the model absent.
 - Verify access boundaries, deduplication, pending work and offline restart.
   Confirm that sync and import still reject incompatible artifacts and that
   switching back after MLX writes cannot silently hide memories.
+
+## Bidirectional switching
+
+[ADR 0071](adr/0071-embedding-space-compatibility.md) requires independent
+approval for Recall, reuse of completed work and import. For a populated
+installation the CLI and Desktop share a [stopped-index review](running-koed.md#review-a-switch-between-gguf-and-mlx).
+Each entry in `macos.mlx.switches` binds the CPU, Darwin release, source
+and destination recipes, target backend and compiled rule revision. Keep
+the public matrix empty until the corresponding release checks pass.
+An approval for fresh installs or the earlier one-way migration grants
+no additional direction.
+
+### Checking Desktop and CLI approvals
+
+For schema 2 releases, Desktop checks its packaged Server against the
+release checkout’s native catalog before macOS signing and during Linux
+AppImage evidence capture. During promotion the verifier reads the final
+Mac ZIP and compares the catalog in `app.asar` with the CLI catalog already
+checked against `native-runtime-catalog.json` and the frozen native assets.
+It also checks that the generated Desktop selector uses the imported catalog
+for the running platform and architecture. Inspection never executes code
+from the downloaded ZIP. Linux promotion uses the reviewed build evidence.
+
+A local paired-package fixture passed with matching catalogs. Recomputing
+the ZIP digest did not admit a missing catalog, an extra fresh-install host,
+an extra MLX-to-GGUF CPU switch, a modified host list or a selector that
+bypassed the catalog. An ASAR containing the rebuilt Server also passed with
+test approvals for MLX Metal, GGUF Metal and GGUF CPU. Removing only the
+return to GGUF Metal caused rejection. These checks detect package drift.
+They cannot establish the quality of an approved pairing or replace signed
+launch tests.
+
+### Withdrawing a switch rule
+
+A new switch plan binds the full release policy revision. Removing a
+destination or changing an unrelated permission invalidates pending consent.
+New version 2 receipts bind the direction and exact MLX, GGUF CPU and
+GGUF Metal contracts. Startup still requires current Recall and work
+permissions for both GGUF backends. An earlier receipt that names an entire
+policy remains restricted to that revision. The original version 1
+exception retains its existing limits.
+
+On the staged M2, the [withdrawal test](../benchmarks/embedding-service/mlx/README.md#local-switch-smoke-test)
+changed a CUDA permission after switching from GGUF to MLX. The MLX
+restart retained the local write and a two-chunk signed replica. After a
+new MLX write, the test removed a required MLX query permission. Ordinary
+admission, automatic repair and stale consent failed. The selection stayed
+unchanged. A [new CLI review](running-koed.md#recover-after-a-compatibility-rule-changes)
+verified all three sources under the independent GGUF grants before
+switching back. A final GGUF write and offline restart retained both
+earlier local writes and the replica without replacing prior vectors.
+
+Installer fixtures separately withdrew a destination, Recall and work.
+They rejected a different database and incomplete coverage. Recovery
+requires a fully verified destination. Where none qualifies, leave the
+installation stopped. Repeat these checks on signed packages before release.
+
+All six exchange cases with the current modules and six with the prior
+peer modules exercised loss of the last peer permission. The receiver
+reported incomplete semantic coverage and returned no withheld hits.
+A separate User continued to see complete coverage with no hits. Restoring
+the permission restored the same results. The receipt lookup adds one
+indexed read to Personal semantic searches when mixed coverage checks
+are otherwise inactive. PostgreSQL used an index-only scan in the local
+fixture. Measure the cost on a representative installation before release.
+
+### Historical GGUF evidence
+
+The [upgrade fixture](../benchmarks/embedding-service/mlx/README.md#historical-gguf-upgrade-fixture)
+passed on these local release tags. Each run starts with the tagged schema
+and applies the remaining migrations through 0008.
+
+| Last original migration | Tested tags                            |
+| ----------------------- | -------------------------------------- |
+| 0001                    | v1.0.0                                 |
+| 0004                    | v1.2.0, v1.3.0, v1.4.0, v1.5.0, v1.5.1 |
+| 0006                    | v1.6.0, v1.7.0, v1.9.0                 |
+| 0007                    | v1.10.0                                |
+
+The archived Worker and repository wrote synthetic vectors for a Personal
+Memory Event, an LCM Placeholder, an LCM Summary with lexical anchors and
+a curated assertion with supporting evidence. The audit checks current
+source text, input hashes, producer settings, unit vectors and complete
+chunk sets. It accepts pending placeholders and checks published summary
+revisions and anchors. It shares Recall’s approval activity exclusions and
+curated evidence checks. Removed evidence, suppressed assertions and
+unpublished events fail verification.
+
+A custom model digest remains detectable. A service override can leave
+exactly the same metadata and vector bytes as a default write. The tagged
+writers did not record independent proof of the service. An unstamped
+source without reliable history still blocks switching. No production
+authority is configured.
+
+In the fixture, a trusted observer signs a rule ID, the database identity
+and a list of source digests. Each digest covers the ordered set of row
+identities, creation times, owner, current revision, inputs, producer
+metadata and vector bytes. Koed checks complete text coverage, ignoring
+only whitespace trimmed at chunk boundaries. A mapped peer vector with
+missing provenance cannot use this local rule. A new source requires its
+own evidence. A changed source loses coverage independently.
+
+The verifier reads `runtime/gguf-history.json` only when a trusted
+key is compiled into the release. The selection binds the observation,
+authority, processing contracts and work approval. Changing an unrelated
+permission leaves that evidence valid. A changed or missing proof
+requires review. Local Recall and work reuse have separate permissions.
+The evidence cannot sign or authorise device transfers. Before enabling a
+rule, qualify the actual historical writer and measure the cost of checking
+source digests on a representative index. The small fixture exercises the
+full source scan without establishing production latency.
+
+A blocked review left the GGUF result IDs unchanged for custom, unobserved
+and incomplete rows. A separate run on the stopped upgraded database used
+the installer’s PostgreSQL single-user path. With two stamped sources and
+one observed historical source, Recall-only evidence left the switch
+blocked. With work permission the mixed audit verified all three sources.
+The selection still requires separate runtime and host approvals.
+
+### Local switch evidence
+
+The [source smoke test](../benchmarks/embedding-service/mlx/README.md#local-switch-smoke-test)
+uses a private home, real PostgreSQL and a temporary policy for the local
+pair. The test runs the source CLI and Desktop management bridge with
+staged archives and pinned model files. The integrated React test uses a
+headless DOM with stopped services. The separate Electron test uses
+simulated device responses. Signed package qualification remains open.
+
+On 18 December 2026 the Apple M2 running Darwin 25.6.0 passed the
+GGUF Metal → Swift MLX → GGUF Metal sequence. One synthetic Personal
+Memory was written at each step. Each engine found every existing event
+once in combined Recall, and individual queries ranked their own event
+first. Stored vector fingerprints and row versions stayed unchanged.
+The return switch needed no additional download. The same three events
+remained searchable on an offline restart.
+
+A separate run used the archived v1.10.0 Worker handler and repository
+for the first GGUF Metal write on the current schema. The parent signed
+the original source digest with a temporary key. The stopped installer
+refused the switch while that evidence was absent. With the observation
+in place, Desktop and the CLI agreed on both plans. New MLX and GGUF
+writes and an offline restart preserved the original unstamped row, its
+vector and all completed jobs. The managed native store still rejects
+unknown files. The observation sits alongside it under `runtime/`.
+
+The MLX-first sequence also passed on that Mac. It switched to GGUF on
+CPU, wrote a second event, returned to MLX and wrote a third. All prior
+rows retained their processing records, vector fingerprints, job IDs and
+attempt counts. The test deliberately damaged the disposable MLX tokenizer.
+Validation rejected it. Model repair retained the runtime selection and
+offline Recall found all three events again. Both runs used a test policy
+that grants local Recall and work reuse only.
+
+The CLI also confirmed both legs with the observed v1.10.0 write. After
+each confirmation the same destination was unavailable. Both subsequent
+writes and the offline restart preserved all earlier events.
+
+Two further runs used a separate import rule and a signed, two-chunk
+synthetic event from the opposite engine. In both sequences the React
+[onboarding and Settings controls](../benchmarks/embedding-service/mlx/switch-renderer.mjs)
+cancelled and reviewed again. Onboarding activated the first switch and
+Settings activated the return. The CLI and Desktop agreed on two verified
+sources outbound and three on return. A different API Token for each User
+verified that the local writer and peer receiver could each recall only
+their own events. Both imported chunks survived without a new job. Changing
+the peer signing key blocked activation. Restoring the key required a new
+review.
+
+On the cached return leg the [race fixture](../benchmarks/embedding-service/mlx/switch-race.mjs)
+inserts a synthetic device claim into the stopped PostgreSQL database
+between backend validation and the final index check. An active claim
+blocks activation. Expiring it restores the previous counts but invalidates
+the original plan. Recording a disabled replication policy invalidates the
+next plan even though the counts stay constant. In both cases the pointer
+stays on the prior runtime. A fresh review enables the return switch. This
+test exercises the installer with a local claim row. The authenticated
+peer tests below exercise actual claim acquisition and completion.
+
+The Worker test also checks the content-free backlog after each restart.
+It counts active events and summaries against their current revision and
+uses the queue’s input check for a different producer. Damage to an input
+hash and a superseded revision each leave one event pending. In the device
+fixture, corrupting a second chunk moves one accepted source to pending
+and increases the number waiting for a device claim by one. Restoring the
+chunk restores the original counts without changing work ownership.
+
+| Staged runtime               | Archive SHA-256                                                    |
+| ---------------------------- | ------------------------------------------------------------------ |
+| GGUF 1.7.0, llama.cpp b10514 | `4b3db5fdabc6cbd9225d0b903d8b16e60da7f75d4a0dcd6bb63590e7fe975159` |
+| Swift MLX 1.9.0              | `7fb755e0822008a82967f8af15e46992bee3ccfed736a04c4774291447db6360` |
+
+The Swift archive above predates the required MLX notice. Use it only to
+identify the local test result. The current inventory verifier rejects it.
+The [revised archive](#local-staged-ranking-check) includes the notice.
+Its Swift executable and Metal shader have the same SHA-256 digests.
+
+A separate PostgreSQL test changes a stored vector after review. In both
+directions, a zero vector or one twice the expected length is excluded
+from cross-runtime Recall and work reuse. An incomplete set of chunks
+can still return a matching chunk, but Recall reports partial coverage
+until one producer provides a complete set for that source generation.
+
+All writes in the M2 smoke tests came from the current supervisor. This small check covers
+continuity of verified local Memory only. Older unverified GGUF rows,
+received artifacts, Team Memory, hosted results and ranking quality
+still require separate evidence.
+
+### Local Personal Device Sync evidence
+
+The [exchange test](../apps/api/src/personal-device-sync/embedding-exchange.test.ts)
+uses three disposable PostgreSQL databases for two enrolled devices and
+the relay. Set `PDS_EXCHANGE_TEST_DATABASE_URL` to an isolated pgvector
+server with permission to create test databases and run
+`pnpm --filter @koed-labs/api exec vitest run src/personal-device-sync/embedding-exchange.test.ts`.
+The suite skips when the variable is absent.
+
+For the broader regression check, set both `DATABASE_URL` and
+`PDS_EXCHANGE_TEST_DATABASE_URL` to a newly created disposable test
+database on that server. After building the workspace, run these commands
+from the repository root.
+
+```bash
+node packages/db/dist/migrate-cli.js
+pnpm --filter @koed-labs/api test --no-file-parallelism src/server.test.ts src/personal-device-sync/
+```
+
+All 227 tests across ten files passed without skips on the private
+PostgreSQL 17 socket. That run included the encrypted Memory Event,
+historical Projection and restrictive Project policy tests that required
+a database, along with the peer capability and exchange cases below.
+
+Six cases passed with a test-only reciprocal rule and synthetic vectors.
+The origin starts with a fixture Projection. The receiver imports
+a signed session and its separate projected event through the Worker
+and in-process relay. A stale completion leaves that source available.
+Display Projection creates the Message without duplicating the accepted
+event or scheduling another embedding. In the delayed delivery cases, a
+changed policy revision or embedding input still produces a distinct event.
+Its chunk positions and item offsets pass the v1 decimal string checks.
+
+Each direction covers a single chunk, two chunks and a two-chunk delivery
+after a runtime change. A one-row limit still returns the complete source.
+Forcing the second insert to fail leaves no partial artifact, mapping or
+vector. A new Worker lease after a lost acknowledgement reuses the same
+bytes. A damaged vector removes the affected excerpt from offline Recall
+and blocks work reuse and switching until repaired. Tests also cover
+competing claims, a changed tokenizer before publication, substituted keys,
+a mismatched delivery digest, changed source closure and producer revocation.
+Expiring the inbox lease while inserting the second chunk rolls back the
+entire result. A subsequent delivery succeeds under a live lease.
+
+In the single-chunk cases, the receiver also seeds and validates the
+[encrypted Team fixture](team-saas-synthetic-fixture.md) before import.
+A separate Share Grant uses Bob’s imported Captured Session and Memory
+Event in Electron Team App. Team work stays pending until the permitted
+representation gets its own synthetic vector. The Team score against
+the Personal query vector is zero, as expected for the two orthogonal
+vectors. Carol can retrieve the representation and cannot search Bob’s
+Personal result. Dana receives no Team hit. Revocation removes the Team
+result while Bob retains the original Personal vector and Recall access.
+The [replica test](../packages/db/tests/fixtures/replica-share.ts) also
+requests both representations under Bob’s own permissions. It checks the
+grant-scoped pseudonym, the signed event mapping and the content hash before
+combining the two raw cosine scores. The same event occupies one slot. With
+the Personal page unavailable, only the Team text and citation survive and
+coverage is incomplete. Both directions use synthetic vectors. Real Team
+inference and any deployment-to-deployment transfer require separate proof.
+
+The PostgreSQL Team regression forces an HNSW lookup with a search list of
+one and verifies the index name in the executed plan. The closest unfiltered
+neighbour has the wrong generation. In both directions the scoped exact
+query returns the eligible item at a limit of one. A different session or
+a narrower grant set excludes the incompatible item from coverage too.
+This small adversarial check does not measure approximate retrieval quality
+or latency on a production corpus.
+
+The fixture supplies the query embedding and signs a deletion on behalf of
+the origin and test Authority. The Workers fetch refreshed certificates
+and lifecycle controls through the authenticated relay. The receiver
+removes the source from Recall. Both devices acknowledge the deletion
+before the Authority records completion.
+
+To repeat the mixed-version check, also set `KOED_TEST_PDS_PEER_ROOT`
+to a trusted local Koed 1.7.0 `koed-runtime` directory. This loads code
+from that release. All six cases passed with this setting. For the GGUF
+sender the test uses the released session and artifact codecs and relay
+client for the source and Projection. For the GGUF receiver it runs the
+released Worker and repository. Both directions compare the decrypted
+retained package with the original signed bytes.
+
+The 1.7.0 Worker accepts the session but checks for the artifact protocol
+at the root of the record. The protocol lives in the signed manifest.
+That Worker rejects even the projected event with `PdsCryptoPackageError`
+before checking the model. Its direct codec tests below bypass that step.
+The updated Worker processed the same delivery with the original bytes.
+Only current Workers produced or reused the verified cross-runtime
+embeddings. Both versions ran against the candidate schema. Two installed,
+signed applications and upgrades of their live queues still need testing.
 
 ## Apple M2 development evidence
 
@@ -357,6 +669,69 @@ GGUF queries over MLX shared 59 of 60 top-five entries. The minimum paired
 query cosine was 0.99911. These are fixture results, with distinct semantic
 identities still required in production.
 
+### Local staged ranking check
+
+The [untimed results](../benchmarks/embedding-service/mlx/m2-staged-results.json)
+use the revised MLX archive beginning `956053a0` and the GGUF archive
+beginning `4b3db5fd`. The test compares both query producers with four
+indexes. The two mixed indexes use opposite producer assignments for each
+of 36 distinct texts. No additional inference is needed to swap assignments.
+All eight comparisons matched the GGUF baseline on the first result for
+12 of 12 questions, all 11 labelled hits at five and mean reciprocal rank
+of 0.8864. Across both mixed indexes GGUF queries retained 120 of 120
+top-five entries and MLX queries retained 118 of 120.
+
+For each question and text, subtract the cosine against the other producer's
+document from the cosine against the query producer's document. The table
+summarises 432 paired differences per query producer. It also counts the
+top-five slots occupied by that producer across both assignments.
+
+| Query producer | Own slots | Mean difference | 5th percentile | Median    | 95th percentile |
+| -------------- | --------- | --------------- | -------------- | --------- | --------------- |
+| GGUF           | 60/120    | −0.000952       | −0.004064      | −0.001065 | 0.002325        |
+| MLX            | 60/120    | 0.001462        | −0.001823      | 0.001582  | 0.004604        |
+
+Both passed the local 45–55% share check. The signs of the means indicate
+a small score advantage for MLX documents with both query producers.
+This sample cannot rule out systematic effects on a larger index.
+The [pgvector screen](../benchmarks/embedding-service/mlx/pg-ranking.mjs)
+repeated all eight comparisons with sequential exact scans and HNSW scans,
+each with and without a scope filter. The filtered table contained 24 extra
+rows identical to query vectors. Every scan returned all 36 eligible IDs
+exactly once and excluded every out-of-scope row. The test inspected the
+query plans to confirm index use. All 32 comparisons on each installation
+matched the corresponding in-memory relevance, overlap and producer counts.
+
+| PostgreSQL     | pgvector | First results | Lowest top-five overlap | Labelled hits at five |
+| -------------- | -------- | ------------- | ----------------------- | --------------------- |
+| Bundled 17.6   | 0.8.3    | 12/12         | 59/60                   | 11/11                 |
+| Homebrew 17.10 | 0.8.4    | 12/12         | 59/60                   | 11/11                 |
+
+The first 32 comparisons used a search breadth of 64 for at most 60 vectors.
+Another 24 comparisons per database used a breadth of 16. Each of the three
+modes below covered 12 questions across eight query and index pairings.
+The reference for each pairing was its own exact scan. Both database builds
+returned the same aggregate results. No excluded row appeared in any result.
+
+| HNSW at breadth 16                                 | Searches with fewer than five hits | Top-five entries shared with exact search |
+| -------------------------------------------------- | ---------------------------------: | ----------------------------------------: |
+| No filter, fixed scan                              |                               0/96 |                                   480/480 |
+| Filter, fixed scan                                 |                               8/96 |                                   472/480 |
+| Filter, strict iterative scan with a limit of five |                               0/96 |                                   480/480 |
+
+**The fixed filtered scan failed to fill the top five.** Each pairing lost
+one slot, including GGUF alone. Between four and twelve permitted rows
+survived filtering. All first results and labelled hits still matched.
+Both producers accounted for half of their returned mixed slots (59/118).
+With `hnsw.iterative_scan = strict_order`, the index kept looking for
+permitted rows. Each producer accounted for 60/120 slots and the lowest
+top-five overlap against the original GGUF baseline was 59/60.
+
+These settings were local to the benchmark transaction. Repeat the test
+on signed packages at deployment scale before approving an approximate
+search configuration. The separate local switch, Team and device tests
+cover authorisation and the full request paths.
+
 The staged service and model contract came from the verified Base tree.
 With a one-second idle timeout, the Swift child exited. Concurrent embedding
 and tokenization woke one replacement in 1.19 seconds. Child RSS was
@@ -364,13 +739,43 @@ and tokenization woke one replacement in 1.19 seconds. Child RSS was
 surfaced an error. The next query recovered on Metal and matched the
 original above 0.9999 cosine. These are single observations on this Mac.
 
+### Stability across mixed indexes
+
+On 19 December 2026 the same staged M2 runtimes repeated the original
+12 questions and ran a [second synthetic fixture](../benchmarks/embedding-service/mlx/near-ties.mjs)
+with 12 more. Each fixture used 36 distinct documents. For each question,
+the [exact cosine check](../benchmarks/embedding-service/mlx/README.md#mixed-indexes-and-similar-documents)
+bounds the result across every assignment of those document vectors to
+GGUF or MLX. It compares each query engine with the original GGUF-only
+ranking. The [saved results](../benchmarks/embedding-service/mlx/m2-staged-results.json)
+include the dataset hashes and runtime pins.
+
+| Fixture           | Query engine | Unchanged first results | Minimum shared top-five slots | Labelled hits at five |
+| ----------------- | ------------ | ----------------------: | ----------------------------: | --------------------: |
+| Retrieval Arena   | GGUF         |                   12/12 |                         59/60 |                 11/11 |
+| Retrieval Arena   | MLX          |                   12/12 |                         59/60 |                 11/11 |
+| Similar documents | GGUF         |                   12/12 |                         59/60 |                 12/12 |
+| Similar documents | MLX          |                   12/12 |                         60/60 |                 12/12 |
+
+All 54 token sequences and round trips in the second fixture matched.
+Minimum cosine was 0.99914 for corresponding documents and 0.99927 for
+queries. The first result was stable even on the question where the
+labelled answer ranked second. The two fixed mixed assignments returned
+59/120 GGUF documents for GGUF queries and 60/120 MLX documents for MLX
+queries. No private records were used.
+
+These bounds apply to the measured vectors and exact cosine ordering with
+a fixed tie-break. Signed binaries, different hardware, approximate search,
+other input distributions and CUDA still require independent qualification.
+
 ## Staged Metal comparison
 
 On 18 December 2026 the Apple M2 passed all three local performance checks.
 Competing embedding work was paused for the two-minute window. The timed
 and retrieval runs matched on all artifact hashes, service settings, host
 and fixture identity. The [aggregate results](../benchmarks/embedding-service/mlx/m2-staged-results.json)
-include the exact pins, both launch pairs and all six retrieval comparisons.
+include the exact pins, both launch pairs and eight retrieval comparisons.
+The two reversed assignments came from the later untimed check.
 
 | Measurement                          | llama-server Metal Q8_0 | Swift MLX Metal 8-bit |
 | ------------------------------------ | ----------------------: | --------------------: |

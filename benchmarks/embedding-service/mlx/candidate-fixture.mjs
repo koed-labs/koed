@@ -26,6 +26,10 @@ if (!process.env.MLX_PACKAGE_VERSION) {
       "packages/koed-server/dist/native-runtime-catalog-data.mjs"
     )
   ).href;
+  if (process.env.MLX_SWITCH_TEST) {
+    const { configureSwitchFixture } = await import("./switch-fixture.mjs");
+    await configureSwitchFixture(catalog);
+  }
   registerHooks({
     load(url, context, next) {
       if (url !== target) return next(url, context);
@@ -49,13 +53,21 @@ globalThis.fetch = async (input, init) => {
   if (version && [base, base + ".manifest.json"].includes(url.href)) {
     file = resolve(process.env.MLX_COMPONENT_DIR, basename(url.pathname));
   } else if (url.href === gguf?.url) {
-    assert(process.env.MLX_CPU_TEST || process.env.MLX_UPGRADE_TEST);
+    assert(
+      process.env.MLX_CPU_TEST ||
+        process.env.MLX_UPGRADE_TEST ||
+        process.env.MLX_SWITCH_TEST
+    );
     file = ggufArchive;
   } else if (
     url.href ===
     "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf"
   ) {
-    assert(process.env.MLX_CPU_TEST || process.env.MLX_UPGRADE_TEST);
+    assert(
+      process.env.MLX_CPU_TEST ||
+        process.env.MLX_UPGRADE_TEST ||
+        process.env.MLX_SWITCH_TEST
+    );
     file = process.env.GGUF_FIXTURE_PATH;
   } else if (url.href === core.url) {
     assert(

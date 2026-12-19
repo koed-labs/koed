@@ -115,6 +115,115 @@
         "labelled": 11,
         "hitsAt5": 11,
         "mrr": 0.8863636363636364
+      },
+      "mlxVsReversedMixed": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 0.9833333333333334,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "ggufVsReversedMixed": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 1,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      }
+    },
+    "preference": {
+      "gguf": {
+        "slots": 120,
+        "ownHits": 60,
+        "ownMinusOtherCosine": {
+          "pairs": 432,
+          "mean": -0.0009521102408465079,
+          "p05": -0.0040639560211155334,
+          "median": -0.0010649506348790472,
+          "p95": 0.0023254217899478236
+        }
+      },
+      "mlx": {
+        "slots": 120,
+        "ownHits": 60,
+        "ownMinusOtherCosine": {
+          "pairs": 432,
+          "mean": 0.0014620865630684359,
+          "p05": -0.0018228015458213453,
+          "median": 0.0015821858408109901,
+          "p95": 0.004604329019138542
+        }
+      }
+    },
+    "mixedBounds": {
+      "gguf": {
+        "queries": 12,
+        "stableTop1": 12,
+        "sharedTop5Slots": 59,
+        "labelled": 11,
+        "lostRelevantFirst": 0,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "mlx": {
+        "queries": 12,
+        "stableTop1": 12,
+        "sharedTop5Slots": 59,
+        "labelled": 11,
+        "lostRelevantFirst": 0,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      }
+    }
+  },
+  "databaseChecks": {
+    "servers": [
+      {
+        "postgres": "17.6",
+        "pgvector": "0.8.3"
+      },
+      {
+        "postgres": "17.10 (Homebrew)",
+        "pgvector": "0.8.4"
+      }
+    ],
+    "efSearch": 64,
+    "excludedQueryCopies": 24,
+    "modes": ["allExact", "allHnsw", "filteredExact", "filteredHnsw"],
+    "comparisonsPerServer": 32,
+    "allScoresMatchRetrievalQueryVsIndex": true,
+    "allOwnHitsMatchRetrievalPreference": true,
+    "excludedHits": 0,
+    "boundedSearch": {
+      "efSearch": 16,
+      "comparisonsPerServer": 24,
+      "searchesPerModePerServer": 96,
+      "sameResultsOnBothServers": true,
+      "excludedHits": 0,
+      "allLimitedHnsw": {
+        "returnedRange": [16, 16],
+        "underfilled": 0,
+        "topFiveMatchesVsExact": 480
+      },
+      "filteredLimitedHnsw": {
+        "returnedRange": [4, 12],
+        "underfilled": 8,
+        "missingSlots": 8,
+        "topFiveMatchesVsExact": 472,
+        "minimumTopFiveMatchesVsGgufOutOf60": 58,
+        "ownHitsPerProducer": 59,
+        "returnedMixedSlotsPerProducer": 118
+      },
+      "filteredIterativeHnsw": {
+        "iterativeScan": "strict_order",
+        "limit": 5,
+        "underfilled": 0,
+        "topFiveMatchesVsExact": 480,
+        "minimumTopFiveMatchesVsGgufOutOf60": 59,
+        "ownHitsPerProducer": 60,
+        "returnedMixedSlotsPerProducer": 120
       }
     }
   },
@@ -251,6 +360,161 @@
       "batchFasterInBothOrders": true,
       "queryP95BelowDouble": true,
       "childRssLowerInBothOrders": true
+    }
+  },
+  "extendedCheck": {
+    "date": "2026-12-19",
+    "fixture": "near-ties",
+    "dataset": "7c1e6f88cde840f318d5831649d578f088c66d96d8bb0d6117abb6db94fae203",
+    "retrieval": {
+      "tokenization": {
+        "total": 54,
+        "matches": 54,
+        "roundTrips": [54, 54],
+        "chunks": 2,
+        "sameChunks": true
+      },
+      "documents": {
+        "count": 36,
+        "min": 0.9991370511707695,
+        "median": 0.9994641624626659,
+        "mean": 0.9994627256630323,
+        "below099": 0
+      },
+      "queries": {
+        "count": 12,
+        "min": 0.9992717393391067,
+        "median": 0.9994593146077707,
+        "mean": 0.9994512523975523,
+        "below099": 0
+      },
+      "batchVsSingle": {
+        "gguf": {
+          "count": 4,
+          "min": 0.9999996428265591,
+          "median": 1,
+          "mean": 0.9999999107066397,
+          "below099": 0
+        },
+        "mlx": {
+          "count": 4,
+          "min": 0.999996621034797,
+          "median": 0.9999974508237948,
+          "mean": 0.9999973948755556,
+          "below099": 0
+        }
+      },
+      "uniqueDocuments": 36,
+      "queryVsIndex": {
+        "ggufVsGguf": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsGguf": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "ggufVsMlx": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsMlx": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "ggufVsMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsReversedMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "ggufVsReversedMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 0.9833333333333334,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        }
+      },
+      "preference": {
+        "gguf": {
+          "slots": 120,
+          "ownHits": 59,
+          "ownMinusOtherCosine": {
+            "pairs": 432,
+            "mean": -0.00038535523811438773,
+            "p05": -0.0033446388333882027,
+            "median": -0.0004809548204156022,
+            "p95": 0.0029483585519292366
+          }
+        },
+        "mlx": {
+          "slots": 120,
+          "ownHits": 60,
+          "ownMinusOtherCosine": {
+            "pairs": 432,
+            "mean": 0.0008969121595655222,
+            "p05": -0.0024250145825941427,
+            "median": 0.0010011467539401409,
+            "p95": 0.0038665723673595997
+          }
+        }
+      },
+      "mixedBounds": {
+        "gguf": {
+          "queries": 12,
+          "stableTop1": 12,
+          "sharedTop5Slots": 59,
+          "labelled": 12,
+          "lostRelevantFirst": 0,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlx": {
+          "queries": 12,
+          "stableTop1": 12,
+          "sharedTop5Slots": 60,
+          "labelled": 12,
+          "lostRelevantFirst": 0,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        }
+      }
     }
   }
 }

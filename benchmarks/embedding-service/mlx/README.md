@@ -77,6 +77,30 @@ node "$bench/run.mjs" --swift --staged > "$work/staged-parity.json"
 node "$bench/run.mjs" --swift --staged --timed > "$work/staged-timing.json"
 ```
 
+## Mixed indexes and similar documents
+
+The untimed comparison reports `mixedBounds` for exact cosine search. For
+each query, assign the lower of the two document scores to the original
+GGUF winner and the higher score to each competitor. If the winner survives,
+it wins under every GGUF/MLX assignment of these documents. Repeat with
+the original top five as a group to bound shared slots, and with all
+positively labelled documents to bound the best relevant rank. Ties use
+the original document order. Different queries can have different worst
+assignments. The aggregate lower bounds need not occur in one index.
+
+Require unchanged first results, at least 95% shared top-five slots and
+no loss in labelled hits at five or mean reciprocal rank. The two fixed
+mixed assignments still measure preference for a particular producer.
+
+Run a second small synthetic fixture with
+`node "$bench/run.mjs" --swift --staged --near-ties` after setting up
+the staged comparison. Its 12 questions each have one labelled document
+and two similar alternatives. It exercises names, flags, numeric values,
+negation and multiple languages. The longer chunking control stays the
+same. Use this flag separately from timing, private vectors and pgvector.
+The [aggregate results](m2-staged-results.json) record both datasets
+and the shared runtime pins.
+
 ## What is measured
 
 - The adapter implements the four requests Koed uses. It preserves decomposed
@@ -93,10 +117,38 @@ node "$bench/run.mjs" --swift --staged --timed > "$work/staged-timing.json"
   uses the first occurrence of each text and maps equivalent labels together.
 - Exact cosine rankings compare each query and index combination with GGUF
   queries against GGUF documents. The mixed index alternates by original row.
+  A second pass swaps every document's producer without repeating inference.
+  Each query sees each text once from each producer across the two indexes.
+  Check both assignments against the same relevance and overlap limits.
+  With unchanged rankings, exactly half the top-five slots come from the
+  query's own producer. Flag a deviation over five percentage points in
+  either direction, consistent with the 95% overlap screen. Also report
+  the distribution of paired cosine differences across every query and
+  unique text. These small-sample diagnostics cannot certify neutrality.
   Top-five overlap measures shared membership. Hit count and mean reciprocal
   rank use the first positive, non-forbidden match for each question with
-  positive labels. This pooled fixture test omits scope filters, authorization,
-  approximate search and the rest of Recall.
+  positive labels.
+- The optional `--pgvector` screen runs the same public vectors through a
+  temporary PostgreSQL table. Set `KOED_TEST_PG_SOCKET` to an isolated Unix
+  socket directory, `KOED_TEST_PG_PORT` to its port and `KOED_TEST_PG_DATABASE`
+  to a test database with pgvector installed and the local `koed` role.
+  Run `node "$bench/run.mjs" --swift --staged --pgvector`. This mode rejects
+  `--stored` and `--timed`. No additional inference is needed within the run.
+  Compare sequential exact scans and HNSW scans with a breadth of 64 before
+  and after introducing 24 excluded vectors identical to the queries. Require
+  all 36 distinct eligible IDs. Repeat at `hnsw.ef_search = 16` with iterative
+  scans disabled. Keep the SQL limit at 36 to observe the actual number of
+  eligible results. Report missing top-five slots for the fixed filtered
+  scan. Then require five results with `hnsw.iterative_scan = strict_order`
+  and `LIMIT 5` under the same filter. Verify the query plan in each case.
+  All modes must exclude forbidden rows, match first results, share at least
+  95% of the top five with GGUF and preserve labelled hits and reciprocal
+  rank. Check first results and overlap against each pairing’s exact scan
+  too for the smaller breadth. Missing labels contribute zero to reciprocal
+  rank. Require 45–55% own-producer share across both mixed assignments,
+  counting only returned slots. An incomplete fixed scan remains unsuitable
+  for use even if its ranking metrics pass. Application authorisation and
+  larger approximate search workloads require separate checks.
 - Optional `--stored` reads 5 to 256 existing normalized 1024-dimensional
   GGUF vectors from standard input, one JSON array per line. Pipe from an
   authorized read-only source without saving vectors. The runner never opens
@@ -199,3 +251,120 @@ first five for all 11 labelled queries. Mean reciprocal rank was 0.886.
 This is an exploratory check using a small pooled corpus. The result supports
 further testing of vector reuse. The [portable artifact compatibility rules](../../../docs/adr/0020-portable-personal-derived-artifact-replication.md)
 still require matching identities for cross-device import.
+
+## Historical GGUF upgrade fixture
+
+Use a disposable PostgreSQL 17 cluster with pgvector, a private Unix socket,
+a test role named `koed` with database creation rights and no real Memory.
+The script creates and drops one randomly named database. Supply its socket
+directory in `KOED_TEST_PG_SOCKET` and port in `KOED_TEST_PG_PORT`. From the
+repository root, with workspace dependencies installed, run the following.
+
+```sh
+pnpm source-runtime:prepare
+writer="$(node benchmarks/embedding-service/mlx/legacy-build.mjs v1.10.0)"
+KOED_LEGACY_RELEASE="$writer" node benchmarks/embedding-service/mlx/legacy-upgrade.mjs
+```
+
+The [builder](legacy-build.mjs) resolves a local v1 tag to a commit,
+archives the database, shared, core and Worker sources under `scratch/`
+and builds the historical writer with installed third-party dependencies.
+It links internal packages to that archive. The upgrade script runs the old
+migrations and Worker against a synthetic service before applying current
+migrations. See [tested tags and schemas](../../../docs/swift-mlx-qualification.md#historical-gguf-evidence).
+The test records the commit and checks preservation and admission only.
+
+The Worker saved configured Qwen3 model metadata, including a possible
+`KOED_EMBEDDING_MODEL_SHA256` override. Its response parser checked the model
+and dimensions. The test returns the same synthetic vector from both the
+default endpoint and an override of `EMBEDDING_SERVICE_URL`. Their stored
+processing metadata and vector bytes match. Neither the local processing
+epoch nor a signed original observation existed in the release.
+
+The [test observer](legacy-observer-fixture.mjs) uses a temporary Ed25519
+key and test policy in the benchmark process. Before upgrade, it signs the
+database identity and the digest of one complete synthetic source. A second
+write with indistinguishable settings stays unverified. The fixture tests
+local Recall with a synthetic query vector under both rules. Only the rule
+with explicit work permission suppresses another job. Both rules leave the
+unstamped row ineligible for verified cross-runtime publication.
+
+The test compares GGUF result IDs before and after a blocked review,
+including a custom digest and a partially written source.
+Negative controls include shortened excerpts with valid hashes, damaged
+vector bytes with an unchanged norm, a peer mapping, stale policy, missing
+evidence and a modified signature payload. No inference service or network
+connection is required. The fixture cannot certify any real installation.
+
+## Local switch smoke test
+
+Use a supported Apple silicon Mac with the two staged cores, the pinned MLX
+checkpoint and a local copy of the pinned GGUF file. Set `MLX_BENCH_DIR`,
+`MLX_STAGE_DIR`, `GGUF_STAGE_DIR` and `GGUF_FIXTURE_PATH` as for the staged
+installer checks. Leave other smoke modes unset. Run from the repo root.
+
+```sh
+pnpm source-runtime:prepare
+MLX_SWITCH_TEST=gguf-metal node benchmarks/embedding-service/mlx/installer-smoke.mjs
+MLX_SWITCH_TEST=mlx-metal node benchmarks/embedding-service/mlx/installer-smoke.mjs
+```
+
+Each run creates a disposable home and tests three synthetic memories.
+The GGUF-first run returns from Swift MLX to GGUF on Metal. The MLX-first
+run switches to GGUF on CPU and back. In Desktop mode the CLI and Desktop management
+bridge must agree on the plan after each write. Check the active backend,
+original producer, vector fingerprints, row versions and distinct Recall
+hits after the switch and once more after repair and restart.
+
+The source fixture loads temporary Recall and work permissions and
+host-specific switch approvals only in its test processes. It serves
+the staged archives and models from disk with the normal digest checks.
+A cached return switch must require zero download bytes. In Desktop mode the
+[claim test](switch-race.mjs) uses the selected PostgreSQL binary in
+single-user mode to inject an active device claim just before activation.
+The installer must preserve the current selection. Expiring the claim and
+changing the replication policy must each invalidate prior consent even
+when coverage totals agree. Only a freshly reviewed plan can activate.
+By default the fixture grants no artifact import rights. These runs are untimed.
+
+Set `MLX_SWITCH_PEER=1` to exercise the separately approved import rule.
+Before starting the services, the test starts the installed PostgreSQL
+binary in the empty test home and runs the authenticated exchange fixture.
+An in-process relay delivers a signed event and two synthetic chunks from
+the opposite engine. The test keeps the receiving database for switching.
+It checks Recall with separate API Tokens for the receiver and local writer,
+monitors both chunks for rewrites or jobs, and changes the producer key
+during a cached switch. Restoring that key requires a new review.
+
+Set `MLX_SWITCH_CLI=1` to confirm both plans through the CLI. This also
+checks that the active destination stops being offered after each switch.
+The Desktop modes cover interrupted reviews and work claims separately.
+
+To simulate permission withdrawal in the disposable CLI home, use
+`MLX_SWITCH_TEST=gguf-metal MLX_SWITCH_PEER=1 MLX_SWITCH_CLI=1 MLX_SWITCH_WITHDRAWAL=1`.
+After the first confirmation, the fixture changes a CUDA permission before
+launching MLX. After the MLX write, it withdraws one of the required local
+Recall permissions. Status, automatic repair and replay of the old plan must
+fail without moving the selection. A newly reviewed GGUF plan must still pass
+under the reverse grants. The final offline start checks all prior results.
+These changes are confined to the preload fixture.
+
+Set `MLX_SWITCH_UI=1` to exercise the Desktop React components and main
+controller with the actual installation manager in a headless DOM. The
+outbound leg uses onboarding and the return leg uses Settings. Both cancel
+and reopen the review before confirming. This check uses stopped services.
+Electron IPC and signed builds require separate tests.
+
+For a historical first write, build the tagged writer above and run this
+additional case in the same shell.
+
+```sh
+KOED_LEGACY_RELEASE="$writer" MLX_SWITCH_TEST=gguf-metal node benchmarks/embedding-service/mlx/installer-smoke.mjs
+```
+
+Only the first write uses the archived Worker handler and repository on
+the current schema. The real staged GGUF service supplies the vector.
+The parent process records its digest and signs it with a disposable key.
+The first review must block. Supplying the original observation permits
+a new review under the test policy. The other runs use current writers
+throughout. The separate upgrade fixture covers original database schemas.

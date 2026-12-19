@@ -38,6 +38,7 @@ import {
 
 const cpu = process.env.MLX_CPU_TEST;
 assert([undefined, "fresh", "switch"].includes(cpu));
+const switching = process.env.MLX_SWITCH_TEST;
 const upgrade = process.env.MLX_UPGRADE_TEST === "1";
 assert(!(upgrade && cpu));
 const gguf = upgrade || !!cpu;
@@ -132,6 +133,13 @@ if (packaged) {
   assert(process.env.MLX_COMPONENT_DIR && process.env.GGUF_STAGE_DIR);
   assert(!upgrade && !cpu && process.env.MLX_DESKTOP_TEST !== "1");
 }
+if (switching) {
+  assert(["gguf-metal", "mlx-metal"].includes(switching));
+  assert(
+    !upgrade && !cpu && !recovery && !packaged && !process.env.MLX_DESKTOP_TEST
+  );
+  assert(process.env.GGUF_STAGE_DIR && process.env.GGUF_FIXTURE_PATH);
+}
 const preload = [
   "--import",
   resolve(import.meta.dirname, "candidate-fixture.mjs")
@@ -145,6 +153,7 @@ const baseEnv = {
   GGUF_STAGE_DIR: process.env.GGUF_STAGE_DIR,
   GGUF_FIXTURE_PATH: process.env.GGUF_FIXTURE_PATH,
   MLX_CPU_TEST: cpu,
+  ...(switching ? { MLX_SWITCH_TEST: switching } : {}),
   ...(upgrade ? { MLX_UPGRADE_TEST: "legacy" } : {}),
   ...(cpu === "fresh" ? { KOED_EMBEDDING_ACCELERATION: "cpu" } : {}),
   KOED_EMBEDDING_GPU_IDLE_UNLOAD_SECONDS: String(idleSeconds),
@@ -159,6 +168,11 @@ const context = await buildBundledLocalSmokeEnvironment({
   baseEnv
 });
 const env = context.env;
+if (switching) {
+  // The switch path requires the standard data directory, not an override.
+  delete env.KOED_POSTGRES_HOST;
+  delete env.KOED_POSTGRES_DATA_DIR;
+}
 if (packaged) {
   delete env.KOED_REPO_ROOT;
   env.MLX_PACKAGE_VERSION = version;
@@ -187,6 +201,10 @@ const invoke = (...args) => {
     result.status !== 0 &&
     !(
       (args[0] === "doctor" ||
+        (switching &&
+          args[0] === "runtime" &&
+          args[1] === "status" &&
+          args.includes("--check-embedding-switch")) ||
         (args[0] === "models" && args[1] === "status")) &&
       result.status === 1 &&
       result.stdout
@@ -219,7 +237,7 @@ deps.spawnSync = (command, args, options) =>
   );
 let child;
 const steps = [];
-try {
+async function runInstallerSmoke() {
   if (packaged) {
     const asset = `https://github.com/koed-labs/koed/releases/download/v${version}/koed-base-${version}-macos-arm64.tar.gz`;
     const base = invoke(
@@ -558,6 +576,12 @@ try {
       assert.equal(status.cpuTransition.allowed, false);
     }
   }
+}
+try {
+  if (switching) {
+    const { runSwitchSmoke } = await import("./switch-smoke.mjs");
+    await runSwitchSmoke({ deps, context, cli, preload, invoke, withDatabase });
+  } else await runInstallerSmoke();
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) {
     const exited = once(child, "exit", {

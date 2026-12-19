@@ -1,3 +1,4 @@
+import { nearTies } from "./near-ties.mjs";
 import { loadServiceModules } from "./service-modules.mjs";
 import process from "node:process";
 import console from "node:console";
@@ -21,6 +22,8 @@ import {
 } from "../../../packages/evals/dist/retrieval-arena/cases.js";
 
 import {
+  compareMixedProducers,
+  mixedRankingBounds,
   screenTiming,
   summarize,
   assertParity,
@@ -34,11 +37,24 @@ const { values: flags } = parseArgs({
   options: {
     timed: { type: "boolean" },
     staged: { type: "boolean" },
+    "near-ties": { type: "boolean" },
+    pgvector: { type: "boolean" },
     stored: { type: "boolean" },
     swift: { type: "boolean" }
   }
 });
 assert(!(flags.timed && flags.stored));
+assert(
+  !flags.pgvector || (flags.swift && !flags.timed && !flags.stored),
+  "Use --pgvector only for the untimed Swift fixture"
+);
+const stress = flags["near-ties"];
+assert(
+  !stress || (flags.swift && !flags.stored && !flags.timed && !flags.pgvector),
+  "Use --near-ties only for standalone untimed Swift compatibility checks"
+);
+const pg = flags.pgvector ? await import("./pg-ranking.mjs") : null;
+pg?.testDatabase();
 assert(!flags.staged || flags.swift, "Staged comparison requires --swift");
 const { staged, serviceModule, shared } = await loadServiceModules(
   flags.staged
@@ -80,15 +96,19 @@ const config = resolveEnv({
   KOED_EMBEDDING_MODEL_PATH: gguf
 });
 const logger = createEmbeddingLogger("error", console.error);
-const docs = retrievalArenaCorpus.map((x) => x.text);
-const queries = retrievalArenaCases.map((x) =>
+const docs = stress
+  ? nearTies.flatMap((x) => x.docs)
+  : retrievalArenaCorpus.map((x) => x.text);
+const queries = (stress ? nearTies : retrievalArenaCases).map((x) =>
   formatEmbeddingRetrievalQuery(x.question)
 );
-const labels = retrievalArenaCases.map((c) =>
-  c.qrels
-    .filter((q) => q.grade > 0 && !q.forbidden)
-    .map((q) => retrievalArenaCorpus.findIndex((d) => d.id === q.itemId))
-);
+const labels = stress
+  ? nearTies.map((x) => [docs.indexOf(x.docs[x.correct])])
+  : retrievalArenaCases.map((c) =>
+      c.qrels
+        .filter((q) => q.grade > 0 && !q.forbidden)
+        .map((q) => retrievalArenaCorpus.findIndex((d) => d.id === q.itemId))
+    );
 const special = [
   "漢字と日本語 🧑🏽‍💻 café e\u0301",
   "const π = 3.14;\n\tconsole.log(π)",
@@ -96,7 +116,11 @@ const special = [
   "a".repeat(4097),
   "longIdentifier".repeat(350)
 ];
-const longText = Array.from({ length: 20 }, (_, i) => docs[i % docs.length])
+// Keep the chunk-boundary control identical across retrieval fixtures.
+const longText = Array.from(
+  { length: 20 },
+  (_, i) => retrievalArenaCorpus[i % retrievalArenaCorpus.length].text
+)
   .join("\n")
   .repeat(3);
 
@@ -294,7 +318,25 @@ async function compatibility(stored) {
       unique.map((i) => d[i])
     );
   const original = rankings(a.questions, a.documents);
-  const mixed = a.documents.map((v, i) => (i % 2 ? v : b.documents[i]));
+  const paired = (own, other, parity) =>
+    compareMixedProducers(
+      own.questions,
+      unique.map((i) => own.documents[i]),
+      unique.map((i) => other.documents[i]),
+      unique.map((i) => i % 2 === parity),
+      original,
+      byText
+    );
+  const bounds = (questions) =>
+    mixedRankingBounds(
+      questions,
+      unique.map((i) => a.documents[i]),
+      unique.map((i) => b.documents[i]),
+      original,
+      byText
+    );
+  const gguf = paired(a, b, 1);
+  const mlx = paired(b, a, 0);
   const scores = (q, d) => compare(original, rankings(q, d), byText);
   const result = {
     tokenization: {
@@ -314,10 +356,15 @@ async function compatibility(stored) {
       mlxVsGguf: scores(b.questions, a.documents),
       ggufVsMlx: scores(a.questions, b.documents),
       mlxVsMlx: scores(b.questions, b.documents),
-      mlxVsMixed: scores(b.questions, mixed),
-      ggufVsMixed: scores(a.questions, mixed)
-    }
+      mlxVsMixed: mlx.mixed,
+      ggufVsMixed: gguf.mixed,
+      mlxVsReversedMixed: mlx.reversed,
+      ggufVsReversedMixed: gguf.reversed
+    },
+    preference: { gguf: gguf.preference, mlx: mlx.preference },
+    mixedBounds: { gguf: bounds(a.questions), mlx: bounds(b.questions) }
   };
+  if (pg) result.pgvector = await pg.pgRanking(a, b, unique, byText, original);
   if (stored)
     result.stored = {
       count: stored.length,
@@ -374,7 +421,10 @@ const report = {
   llama: spawnSync(llama, ["--version"], { encoding: "utf8" })
     .output.join("")
     .trim(),
-  dataset: retrievalArenaDatasetHash,
+  dataset: stress
+    ? createHash("sha256").update(JSON.stringify(nearTies)).digest("hex")
+    : retrievalArenaDatasetHash,
+  ...(stress ? { fixture: "near-ties" } : {}),
   threads: config.llamaNThreads,
   ubatch: config.llamaNUbatch,
   results: flags.timed ? await benchmark() : await compatibility(stored)
