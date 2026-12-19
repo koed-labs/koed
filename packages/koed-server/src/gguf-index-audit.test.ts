@@ -50,6 +50,19 @@ describe("stopped GGUF source coverage", () => {
       })
     ).toBe(false);
   });
+  it.each(["LLAMA_N_UBATCH", "EMBEDDING_LLAMA_N_UBATCH"])(
+    "requires the qualified microbatch for %s even with a default alias",
+    (key) => {
+      const defaults = {
+        LLAMA_N_UBATCH: "512",
+        EMBEDDING_LLAMA_N_UBATCH: "512"
+      };
+      expect(canonicalProcessing({ [key]: " 512 " })).toBe(true);
+      expect(canonicalProcessing({ [key]: " " })).toBe(true);
+      expect(canonicalProcessing({ [key]: "256" })).toBe(false);
+      expect(canonicalProcessing({ ...defaults, [key]: "8192" })).toBe(false);
+    }
+  );
   it("rejects unqualified text splitting settings", () => {
     expect(canonicalProcessing({})).toBe(true);
     expect(canonicalProcessing({ EMBEDDING_MAX_TEXT_CHARS: "300" })).toBe(

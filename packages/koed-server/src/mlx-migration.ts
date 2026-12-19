@@ -63,9 +63,11 @@ export function canonicalProcessing(env: NodeJS.ProcessEnv) {
     MEMORY_EVENT_MAX_TOKENS: "2048",
     LLAMA_N_CTX: "8192",
     LLAMA_N_BATCH: "8192",
+    LLAMA_N_UBATCH: "512",
     LLAMA_BATCH_TOKEN_HEADROOM: "8",
     EMBEDDING_LLAMA_N_CTX: "8192",
     EMBEDDING_LLAMA_N_BATCH: "8192",
+    EMBEDDING_LLAMA_N_UBATCH: "512",
     EMBEDDING_LLAMA_BATCH_TOKEN_HEADROOM: "8"
   };
   return (
