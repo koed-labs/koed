@@ -296,7 +296,7 @@ export const createPersonalDeviceSyncLifecycleRepository = (pool: pg.Pool) => ({
         `select t.id,t.active_device_snapshot from pds_tombstone_ledger t join personal_device_groups g on g.id=t.group_id
          left join local_personal_identities i on i.id=g.local_personal_identity_id
          where g.group_id=$1 and t.tombstone_hash=$2 and ($3::uuid is null or i.owner_user_id=$3)
-           and ($4::uuid is null or g.id=$4) for update`,
+           and ($4::uuid is null or g.id=$4) for update of t,g`,
         [
           input.groupId,
           input.tombstoneHash,
@@ -332,8 +332,8 @@ export const createPersonalDeviceSyncLifecycleRepository = (pool: pg.Pool) => ({
         return prior.rows[0]?.ack_hash === ackHash ? "idempotent" : "missing";
       }
       const pending = await client.query<{ count: string }>(
-        `select count(*)::text as count from unnest($2::text[]) device_id
-         left join pds_tombstone_acks a on a.tombstone_id=$1 and a.device_id=device_id
+        `select count(*)::text as count from unnest($2::text[]) as snapshot(device_id)
+         left join pds_tombstone_acks a on a.tombstone_id=$1 and a.device_id=snapshot.device_id
          where a.acked_at is null and a.waived_at is null`,
         [found.rows[0]!.id, found.rows[0]!.active_device_snapshot]
       );
