@@ -91,6 +91,8 @@ import {
   type AccelerationSnapshot,
   type AccelerationInstallProgress,
   type AccelerationInstallResult,
+  type SwitchConsent,
+  type SwitchPreview,
   type DesktopAccelerationApi,
   type RuntimeLifecycleObservation
 } from "@koed-labs/server";
@@ -6653,15 +6655,17 @@ export const createKoedServerManager = ({
     );
   };
   const installAccelerationRuntime = async (
-    mode: "core" | "cuda" | "switch-cpu" | "switch-mlx",
+    mode: "core" | "cuda" | "switch-cpu" | "switch-mlx" | "switch-embedding",
     expectedRevision: string,
     signal: AbortSignal,
     onProgress: (progress: AccelerationInstallProgress) => void,
-    confirmMlxSwitch?: string
+    confirmMlxSwitch?: string,
+    confirmEmbeddingSwitch?: SwitchConsent
   ): Promise<AccelerationInstallResult> => {
     const request = {
       mode,
       expectedRevision,
+      ...(confirmEmbeddingSwitch ? { confirmEmbeddingSwitch } : {}),
       ...(confirmMlxSwitch ? { confirmMlxSwitch } : {})
     };
     if (sourceAcceleration)
@@ -6732,6 +6736,25 @@ export const createKoedServerManager = ({
     ),
     inspect: (refresh) => accelerationRpc("inspect", { refresh }),
     save: (choice) => accelerationRpc("save", choice),
+    previewSwitch: async (target) =>
+      sourceAcceleration
+        ? sourceAcceleration.previewSwitch(target)
+        : requestSupervisor<SwitchPreview>(
+            await accelerationRpcSession(),
+            "acceleration",
+            "preview-switch",
+            { target },
+            120_000
+          ),
+    switchEmbedding: (consent, revision, signal, progress) =>
+      installAccelerationRuntime(
+        "switch-embedding",
+        revision,
+        signal,
+        progress,
+        undefined,
+        consent
+      ),
     switchMlx: (plan, revision, signal, progress) =>
       installAccelerationRuntime(
         "switch-mlx",

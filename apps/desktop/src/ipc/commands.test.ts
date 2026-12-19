@@ -181,6 +181,7 @@ describe("desktop IPC command registry", () => {
       apply: vi.fn(async () => ({ snapshot: null, operation: null }))
     };
     const acceleration = {
+      previewSwitch: vi.fn(),
       inspect: vi.fn(async () => ({ snapshot: null, operation: null })),
       apply: vi.fn(async () => ({ snapshot: null, operation: null })),
       cancel: vi.fn(async () => ({ snapshot: null, operation: null }))
@@ -876,6 +877,26 @@ describe("desktop IPC command registry", () => {
     expect(acceleration.apply).not.toHaveBeenCalled();
     await invoke(renderer(), { operation: "apply", choice });
     expect(acceleration.apply).toHaveBeenCalledWith(choice);
+    const review = {
+      operation: "preview-switch",
+      target: "gguf-metal",
+      expectedRevision: choice.expectedRevision,
+      runtimeEpoch: "stopped"
+    };
+    await expect(invoke(subframe, review)).rejects.toThrow("Untrusted");
+    await expect(
+      invoke(renderer(), { ...review, target: "unknown" })
+    ).rejects.toThrow();
+    await expect(
+      invoke(renderer(), { ...review, planId: "a".repeat(64) })
+    ).rejects.toThrow();
+    expect(acceleration.previewSwitch).not.toHaveBeenCalled();
+    await invoke(renderer(), review);
+    expect(acceleration.previewSwitch).toHaveBeenCalledWith(
+      "gguf-metal",
+      choice.expectedRevision,
+      "stopped"
+    );
   });
 
   it("gets and sets hardware acceleration only for trusted renderers", async () => {

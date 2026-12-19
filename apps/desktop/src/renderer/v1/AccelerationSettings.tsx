@@ -13,6 +13,7 @@ import type {
   DesktopAccelerationApi
 } from "@koed-labs/server";
 import { Group, Row } from "./settings-controls.js";
+import { useSwitchReview, targetName } from "./use-switch-review.js";
 import { useAcceleration } from "./use-acceleration.js";
 import {
   accelerationDiskRequirement,
@@ -41,6 +42,9 @@ export function AccelerationSettings({
   const portal = useRef<HTMLDivElement>(null);
   const acceleration = useAcceleration(api);
   const { snapshot, operation, busy } = acceleration;
+  const switching = useSwitchReview(acceleration);
+  const { review, targets } = switching;
+  const hasTargets = targets.length > 0;
   const [choice, setChoice] = useState<AccelerationPreference>("cpu");
   useEffect(() => {
     if (snapshot) setChoice(snapshot.preference);
@@ -56,14 +60,19 @@ export function AccelerationSettings({
   const installCuda = choice === "auto" && needsCuda;
   const changed = !!snapshot && choice !== snapshot.preference;
   const readOnly =
-    installingUpdate || !snapshot || !!snapshot.readOnlyReason || busy;
+    installingUpdate ||
+    !snapshot ||
+    !!snapshot.readOnlyReason ||
+    busy ||
+    !!review;
   const fallback =
     !busy &&
     snapshot?.embedding.state === "ready" &&
     snapshot.embedding.backend === "cpu" &&
     !!snapshot.embedding.fallbackReason;
   const mlx = snapshot?.model.runtimeKind === "swift-mlx";
-  const switchCpu = mlx && choice === "cpu" && snapshot?.cpuTransition?.allowed;
+  const switchCpu =
+    !hasTargets && mlx && choice === "cpu" && snapshot?.cpuTransition?.allowed;
   const canApply =
     !readOnly &&
     (changed || installCuda) &&
@@ -110,17 +119,19 @@ export function AccelerationSettings({
               : "";
   const processingDescription = snapshot?.readOnlyReason
     ? snapshot.readOnlyReason
-    : mlx
-      ? (snapshot?.cpuTransition?.reason ??
-        "Swift MLX uses Metal. CPU requires llama-server, GGUF and a compatible index.")
-      : !fallback && snapshot?.hardware.state !== "available"
-        ? snapshot?.hardware.reason
-        : "Use your GPU when available, with CPU fallback.";
+    : mlx && hasTargets
+      ? "MLX requires Metal. Review a switch to GGUF below to change engines."
+      : mlx
+        ? (snapshot?.cpuTransition?.reason ??
+          "Swift MLX uses Metal. CPU requires llama-server, GGUF and a compatible index.")
+        : !fallback && snapshot?.hardware.state !== "available"
+          ? snapshot?.hardware.reason
+          : "Use your GPU when available, with CPU fallback.";
   const processingOptions = [
     {
       value: "cpu" as const,
       label: "CPU",
-      disabled: mlx && !snapshot?.cpuTransition?.allowed
+      disabled: mlx && (hasTargets || !snapshot?.cpuTransition?.allowed)
     },
     ...(gpu || snapshot?.preference === "auto"
       ? [
@@ -207,7 +218,70 @@ export function AccelerationSettings({
                 {active}
               </span>
             </div>
-            {mlx && snapshot.cpuTransition && (
+            {(hasTargets || review) && (
+              <div className="acceleration-switch">
+                {review ? (
+                  <>
+                    <strong>Switch to {targetName[review.target]}?</strong>
+                    <span role={review.error ? "alert" : "status"}>
+                      {review.detail}
+                    </span>
+                    {review.costs && <span>{review.costs}</span>}
+                    {review.counts && <span>{review.counts}</span>}
+                    {!review.checking && (
+                      <div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={switching.cancel}
+                        >
+                          {review.error ? "Go back" : "Cancel"}
+                        </Button>
+                        {review.choice && (
+                          <Button
+                            size="sm"
+                            disabled={busy || installingUpdate}
+                            onClick={() => {
+                              if (!review.choice) return;
+                              switching.cancel();
+                              void acceleration.apply(review.choice);
+                            }}
+                          >
+                            Switch to{" "}
+                            {review.target === "mlx-metal" ? "MLX" : "GGUF"}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <strong>
+                      Embedding engine · {mlx ? "Swift MLX" : "GGUF"}
+                    </strong>
+                    <span>
+                      {changed
+                        ? "Apply or undo your processing change before switching engines."
+                        : switching.notice}
+                    </span>
+                    <div>
+                      {targets.map((target) => (
+                        <Button
+                          key={target}
+                          size="sm"
+                          variant="ghost"
+                          disabled={readOnly || changed || !!acceleration.error}
+                          onClick={() => void switching.check(target)}
+                        >
+                          Review {targetName[target]}
+                        </Button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            {mlx && !hasTargets && snapshot.cpuTransition && (
               <div className="acceleration-download">
                 <p>
                   <Download size={14} aria-hidden="true" />
@@ -297,7 +371,7 @@ export function AccelerationSettings({
               >
                 Cancel
               </Button>
-            ) : snapshot ? (
+            ) : snapshot && !review ? (
               <Button
                 size="sm"
                 disabled={!canApply}

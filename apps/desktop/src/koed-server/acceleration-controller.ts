@@ -3,6 +3,9 @@ import type { createOperationReceipt } from "./operation-receipt.js";
 import { DesktopSupervisorRequestInterruptedError } from "./private-supervisor.js";
 import type {
   AccelerationChoice,
+  SwitchConsent,
+  SwitchTarget,
+  SwitchPreview,
   AccelerationOperation,
   AccelerationSnapshot,
   AccelerationInstallProgress,
@@ -21,6 +24,11 @@ export interface AccelerationControllerDependencies {
   save: (
     choice: Pick<AccelerationChoice, "preference" | "expectedRevision">
   ) => Promise<AccelerationSnapshot>;
+  previewSwitch?: (target: SwitchTarget) => Promise<SwitchPreview>;
+  switchEmbedding?: (
+    consent: SwitchConsent,
+    ...args: Parameters<AccelerationControllerDependencies["install"]>
+  ) => Promise<AccelerationInstallResult>;
   switchMlx?: (
     plan: string,
     ...args: Parameters<AccelerationControllerDependencies["install"]>
@@ -73,6 +81,7 @@ export function createAccelerationController(
         }
       : null;
   let controller: AbortController | null = null;
+  let reviewing = false;
   let active: Promise<void> | null = null;
   let choiceInFlight: string | null = null;
   const listeners = new Set<(state: DesktopAccelerationState) => void>();
@@ -107,6 +116,55 @@ export function createAccelerationController(
     snapshot = await deps.inspect(force);
     return snapshot;
   };
+
+  // Only a deliberate review may briefly stop a live installation. Never keep it
+  // stopped while waiting for a decision in the renderer.
+  async function previewSwitch(
+    target: SwitchTarget,
+    revision: string,
+    epoch: string
+  ): Promise<SwitchPreview> {
+    if (active || reviewing || !deps.previewSwitch)
+      throw new Error("Wait for the current operation to finish.");
+    const preview = deps.previewSwitch;
+    const generation = deps.explicitStopGeneration();
+    const current = () => generation === deps.explicitStopGeneration();
+    reviewing = true;
+    try {
+      return await deps.exclusive(async () => {
+        deps.assertAvailable("settings");
+        const before = await refresh(true);
+        const live = deps.observe();
+        if (
+          !current() ||
+          before.readOnlyReason ||
+          before.revision !== revision ||
+          !before.switchTargets?.includes(target) ||
+          live.epoch !== epoch ||
+          live.epoch !== before.runtimeEpoch ||
+          (live.state !== "stopped" && live.state !== "running")
+        )
+          throw new Error(
+            "Processing changed. Check your device and try again."
+          );
+        const restart = live.state === "running";
+        if (restart) await deps.stop();
+        try {
+          if (!current() || deps.observe().state !== "stopped")
+            throw new Error("Koed could not pause local services for review.");
+          const plan = await preview(target);
+          if (!current() || plan.destination !== target)
+            throw new Error("Review interrupted. Check your device again.");
+          return plan;
+        } finally {
+          if (restart && current() && deps.observe().state === "stopped")
+            await deps.start();
+        }
+      });
+    } finally {
+      reviewing = false;
+    }
+  }
 
   async function execute(
     choice: AccelerationChoice,
@@ -156,6 +214,18 @@ export function createAccelerationController(
           );
         runningBefore = live.state === "running";
         const plan = choice.confirmMlxSwitch;
+        const consent = choice.confirmEmbeddingSwitch;
+        if (
+          consent &&
+          (plan ||
+            choice.installCuda ||
+            choice.confirmCpuSwitch ||
+            !before.switchTargets?.includes(consent.target) ||
+            !deps.switchEmbedding ||
+            choice.preference !==
+              (consent.target === "gguf-cpu" ? "cpu" : "auto"))
+        )
+          throw new Error("Review the runtime change again before switching.");
         if (
           plan &&
           (origin !== "setup" ||
@@ -172,6 +242,7 @@ export function createAccelerationController(
           );
         if (
           !plan &&
+          !consent &&
           choice.preference === before.preference &&
           !choice.installCuda
         ) {
@@ -184,6 +255,7 @@ export function createAccelerationController(
           return;
         }
         const switchCpu =
+          !consent &&
           choice.preference === "cpu" &&
           before.model.runtimeKind === "swift-mlx";
         if (
@@ -219,12 +291,14 @@ export function createAccelerationController(
             "Koed did not stop. The processing preference was not changed."
           );
         let expectedRevision = choice.expectedRevision;
-        if (choice.installCuda || switchCpu || plan) {
-          const install = plan
-            ? deps.switchMlx!.bind(undefined, plan)
-            : switchCpu
-              ? deps.switchCpu!
-              : deps.install;
+        if (choice.installCuda || switchCpu || plan || consent) {
+          const install = consent
+            ? deps.switchEmbedding!.bind(undefined, consent)
+            : plan
+              ? deps.switchMlx!.bind(undefined, plan)
+              : switchCpu
+                ? deps.switchCpu!
+                : deps.install;
           const installed = await install(
             expectedRevision,
             abort.signal,
@@ -242,7 +316,18 @@ export function createAccelerationController(
             }
           );
           snapshot = installed.snapshot;
-          if (plan) {
+          if (consent) {
+            if (
+              installed.validation !== "inference" ||
+              snapshot.preference !== choice.preference ||
+              snapshot.model.runtimeKind !==
+                (consent.target === "mlx-metal" ? "swift-mlx" : "llama-server")
+            )
+              throw new Error(
+                "Could not verify the selected runtime. Check service status."
+              );
+            saved = true;
+          } else if (plan) {
             if (
               installed.validation !== "inference" ||
               snapshot.model.runtimeKind !== "swift-mlx" ||
@@ -284,7 +369,19 @@ export function createAccelerationController(
           });
           await deps.start();
         }
-        await refresh(true);
+        const after = await refresh(true);
+        if (
+          consent &&
+          runningBefore &&
+          stillAuthorized() &&
+          (after.embedding.state !== "ready" ||
+            after.embedding.runtimeKind !== after.model.runtimeKind ||
+            after.embedding.backend !==
+              (consent.target === "gguf-cpu" ? "cpu" : "metal"))
+        )
+          throw new Error(
+            "The runtime was saved, but its active backend could not be verified. Check service status."
+          );
         publish({
           state: "complete",
           phase: "ready",
@@ -348,6 +445,7 @@ export function createAccelerationController(
     choice: AccelerationChoice,
     origin: "settings" | "setup"
   ) => {
+    if (reviewing) throw new Error("Wait for the runtime review to finish.");
     if (active) {
       if (choiceInFlight === JSON.stringify(choice)) return state();
       throw new Error(
@@ -409,6 +507,7 @@ export function createAccelerationController(
       if (!active) await deps.exclusive(() => refresh(force));
       return state();
     },
+    previewSwitch,
     apply: (choice) => apply(choice, "settings"),
     applyForSetup: (choice) => apply(choice, "setup"),
     supersede: () => controller?.abort(),
@@ -427,7 +526,7 @@ export function createAccelerationController(
         controller?.abort();
       return state();
     },
-    isRunning: () => active !== null,
+    isRunning: () => reviewing || active !== null,
     async wait() {
       await active;
       return state();

@@ -45,7 +45,8 @@ export function V1Onboarding({
   statusStore
 }: V1OnboardingProps) {
   const setup = useSetup();
-  const [migrating, setMigrating] = useState(false);
+  const [migrationTarget, setMigrationTarget] = useState<"MLX" | "GGUF">();
+  const migrating = !!migrationTarget;
   const [setupStarted, setSetupStarted] = useState(false);
   const state = setupState(setup.error ? null : setup.snapshot);
   const { busyCommand } = useDesktopStatus(statusStore);
@@ -154,7 +155,7 @@ export function V1Onboarding({
   );
   const switching = migrating && running && setup.snapshot?.state !== "running";
   const message = switching
-    ? "Checking MLX on your Mac…"
+    ? `Checking ${migrationTarget} on your Mac…`
     : complete
       ? "You’re all set."
       : failed
@@ -291,9 +292,10 @@ export function V1Onboarding({
         </p>
         {switchError ? (
           <MlxReviewError
+            target={migrationTarget}
             message={switchError}
             onBack={() => {
-              setMigrating(false);
+              setMigrationTarget(undefined);
               setScreen("hardware");
               void setup.inspect();
             }}
@@ -312,7 +314,14 @@ export function V1Onboarding({
                   expectedRevision: choice.expectedRevision
                 }
               );
-              setMigrating(!!choice?.confirmMlxSwitch);
+              setMigrationTarget(
+                choice?.confirmMlxSwitch ||
+                  choice?.confirmEmbeddingSwitch?.target === "mlx-metal"
+                  ? "MLX"
+                  : choice?.confirmEmbeddingSwitch
+                    ? "GGUF"
+                    : undefined
+              );
               setSetupStarted(true);
               setScreen("setup");
               // Without a choice, Continue keeps Operator-managed processing.

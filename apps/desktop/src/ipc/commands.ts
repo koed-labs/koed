@@ -435,6 +435,15 @@ export const registerDesktopCommandHandlers = (
       throw new Error("Local AI acceleration is unavailable.");
     if (request.operation === "inspect")
       return options.acceleration.inspect(request.refresh);
+    if (request.operation === "preview-switch") {
+      if (!options.acceleration.previewSwitch)
+        throw new Error("Runtime review is unavailable.");
+      return options.acceleration.previewSwitch(
+        request.target,
+        request.expectedRevision,
+        request.runtimeEpoch
+      );
+    }
     if (request.operation === "cancel")
       return options.acceleration.cancel(request.operationId);
     return options.acceleration.apply(request.choice);

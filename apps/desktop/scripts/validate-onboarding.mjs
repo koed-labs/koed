@@ -112,11 +112,12 @@ const run = async () => {
     scene,
     theme = "light",
     outcome = "partial",
-    device = "cpu"
+    device = "cpu",
+    scenario = ""
   ) => {
     nativeTheme.themeSource = theme;
     await window.loadFile(page, {
-      query: { onboarding: "1", scene, theme, outcome, device }
+      query: { onboarding: "1", scene, theme, outcome, device, scenario }
     });
     await waitFor(
       "!!document.querySelector('.lp-workspace') && document.querySelector('.lp-kin-scene')?.dataset.kinState !== 'loading'"
@@ -179,6 +180,44 @@ const run = async () => {
       "Fallback Kin leaves the setup message and Next button unobstructed"
     );
     await capture("desktop-dark-webgl-fallback");
+
+    for (const [scenario, width, target] of [
+      ["from-gguf", 875, "mlx-metal"],
+      ["from-mlx", 559, "gguf-metal"],
+      ["from-mlx", 960, "gguf-cpu"]
+    ]) {
+      window.setContentSize(width, 751);
+      await load("hardware", "dark", "partial", "mlx", scenario);
+      await waitFor(
+        "!!document.querySelector('.lp-hardware-options input:checked')"
+      );
+      const current = scenario === "from-mlx" ? "mlx-metal" : "gguf-metal";
+      const selected =
+        "document.querySelector('.lp-hardware-options input:checked').value";
+      assert.equal(await evaluate(selected), current);
+      await capture("switch-" + target);
+      assert.equal(
+        await evaluate(`(()=>{const [a,b]=document.querySelector('.lp-hardware-summary').children;
+        return a.offsetTop===b.offsetTop && Math.abs(a.offsetWidth-b.offsetWidth)<2})()`),
+        true
+      );
+      const actionWidth =
+        "document.querySelector('.lp-client-actions .lp-primary-button').offsetWidth";
+      const before = await evaluate(actionWidth);
+      await evaluate(
+        `document.querySelector('input[value="${target}"]').click()`
+      );
+      await waitFor("document.body.innerText.includes('Review')");
+      assert.equal(await evaluate(actionWidth), before);
+      await click("Review");
+      await waitFor("document.body.innerText.includes('2 verified sources')");
+      await capture("review-" + target);
+      await click("Cancel");
+      await waitFor(
+        "!!document.querySelector('.lp-hardware-options input:checked')"
+      );
+      assert.equal(await evaluate(selected), current);
+    }
 
     for (const [size, width, height] of [
       ["desktop", 1280, 720],

@@ -13,6 +13,14 @@ export function createAccelerationValidation(
   const device = query.get("device") ?? "cpu";
   const snapshot = accelerationSnapshot();
   snapshot.hardware.name = "NVIDIA GeForce RTX 3070";
+  function selectEngine(mlx: boolean) {
+    snapshot.model.present = true;
+    snapshot.model.runtimeKind = mlx ? "swift-mlx" : "llama-server";
+    snapshot.model.label =
+      "Qwen3 Embedding · 0.6B" + (mlx ? " · MLX 8-bit" : "");
+    snapshot.model.key = mlx ? "qwen3-0.6b-mlx-8bit" : "qwen3-0.6b";
+    snapshot.switchTargets = mlx ? ["gguf-metal", "gguf-cpu"] : ["mlx-metal"];
+  }
   if (device === "metal" || device === "mlx") {
     snapshot.hardware = {
       state: "available",
@@ -26,7 +34,11 @@ export function createAccelerationValidation(
     snapshot.recommendedPreference = "auto";
     snapshot.cuda.state = "not-applicable";
     if (device === "mlx") {
-      if (["existing", "unverified"].includes(query.get("scenario") ?? "")) {
+      if (["from-gguf", "from-mlx"].includes(query.get("scenario") ?? "")) {
+        selectEngine(query.get("scenario") === "from-mlx");
+      } else if (
+        ["existing", "unverified"].includes(query.get("scenario") ?? "")
+      ) {
         snapshot.model.present = true;
         snapshot.mlxTransition =
           query.get("scenario") === "existing"
@@ -97,6 +109,39 @@ export function createAccelerationValidation(
   const pending: Array<() => void> = [];
   const clone = () => structuredClone(state);
   const api: DesktopAccelerationApi = {
+    previewSwitch: async (destination) => {
+      const coverage = {
+        verified: 2,
+        historical: 0,
+        unsupported: 0,
+        invalid: 0,
+        incomplete: 0,
+        team: 0,
+        claims: 0
+      };
+      if (query.get("check") === "history")
+        return {
+          allowed: false,
+          destination,
+          coverage: { ...coverage, historical: 1 },
+          reason:
+            "Koed couldn’t verify how 1 source was processed. Keep your current setup."
+        };
+      const cached = destination !== "mlx-metal";
+      return {
+        allowed: true,
+        destination,
+        current: snapshot.model.runtimeKind!,
+        currentPolicy: snapshot.preference,
+        availableFreeBytes: 8 * 1024 ** 3,
+        planId: (sequence + 1).toString(16).padStart(64, "0"),
+        coverage,
+        modelCached: cached,
+        runtimeCached: cached,
+        downloadBytes: cached ? 0 : 754771935,
+        requiredFreeBytes: cached ? 134217728 : 1245000000
+      };
+    },
     inspect: async (refresh) => {
       if (
         refresh &&
@@ -117,6 +162,8 @@ export function createAccelerationValidation(
     },
     apply: async (input) => {
       calls.push(input);
+      if (input.confirmEmbeddingSwitch)
+        selectEngine(input.confirmEmbeddingSwitch.target === "mlx-metal");
       snapshot.preference = input.preference;
       snapshot.effectivePolicy = input.preference;
       snapshot.source = "saved";
@@ -181,6 +228,10 @@ export function createAccelerationValidation(
         snapshot.preference = choice.preference;
         snapshot.effectivePolicy = choice.preference;
       }
+      if (choice?.confirmEmbeddingSwitch) {
+        selectEngine(choice.confirmEmbeddingSwitch.target === "mlx-metal");
+        snapshot.revision = (++sequence).toString(16).padStart(64, "0");
+      }
       if (choice?.installCuda) {
         snapshot.cuda.state = "installed";
         snapshot.cuda.validation = "inference";
@@ -196,6 +247,7 @@ export function createAccelerationValidation(
       }
       snapshot.model.present = true;
       snapshot.embedding = {
+        runtimeKind: snapshot.model.runtimeKind,
         state: "ready",
         backend:
           snapshot.preference === "cpu" || query.get("backend") === "cpu"

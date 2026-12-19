@@ -146,6 +146,17 @@ contextBridge.exposeInMainWorld("koedDesktop", {
         operation: "inspect",
         refresh
       }),
+    previewSwitch: (
+      target: import("@koed-labs/server").SwitchTarget,
+      expectedRevision: string,
+      runtimeEpoch: string
+    ) =>
+      ipcRenderer.invoke(accelerationChannel, {
+        operation: "preview-switch",
+        target,
+        expectedRevision,
+        runtimeEpoch
+      }),
     apply: (choice: AccelerationChoice) =>
       ipcRenderer.invoke(accelerationChannel, { operation: "apply", choice }),
     cancel: (operationId: string) =>

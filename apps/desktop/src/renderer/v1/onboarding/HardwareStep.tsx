@@ -10,9 +10,11 @@ import {
   Zap
 } from "lucide-react";
 import type {
+  SwitchTarget,
   AccelerationChoice,
   AccelerationSnapshot
 } from "@koed-labs/server";
+import { useSwitchReview, targetName } from "../use-switch-review.js";
 import { useAcceleration } from "../use-acceleration.js";
 import { accelerationDiskRequirement } from "../acceleration-copy.js";
 import { Arrow } from "./ClientSetup.js";
@@ -36,11 +38,13 @@ export function ProcessingReadiness({ onReview }: { onReview?: () => void }) {
     <p className="lp-live-detail" role="status">
       {snapshot && <>{snapshot.model.label} · </>}
       {detail}
-      {snapshot?.mlxTransition?.downloadBytes != null && onReview && (
-        <button type="button" className="lp-text-button" onClick={onReview}>
-          Review processing choice
-        </button>
-      )}
+      {(snapshot?.mlxTransition?.downloadBytes != null ||
+        !!snapshot?.switchTargets?.length) &&
+        onReview && (
+          <button type="button" className="lp-text-button" onClick={onReview}>
+            Review processing choice
+          </button>
+        )}
     </p>
   );
 }
@@ -155,6 +159,7 @@ export function HardwareStep({
   onBack: () => void;
 }) {
   const status = useAcceleration();
+  const switching = useSwitchReview(status);
   const { snapshot } = status;
   const hardware = snapshot?.hardware;
   const gpu = hardware?.backend;
@@ -330,6 +335,66 @@ export function HardwareStep({
       </div>
     );
   }
+  if (switching.review) {
+    const {
+      target,
+      checking,
+      error,
+      choice: confirmed,
+      detail,
+      costs,
+      counts
+    } = switching.review;
+    return (
+      <div className="lp-client-panel lp-hardware-panel lp-metal">
+        <h1 tabIndex={-1} ref={focusHeading}>
+          Switch to {targetName[target]}?
+        </h1>
+        <p className="lp-client-intro" role={error ? "alert" : "status"}>
+          {detail}
+        </p>
+        {costs && (
+          <HardwareModel label="Qwen3 Embedding · 0.6B" detail={costs} />
+        )}
+        {counts && <p className="lp-hardware-note">{counts}</p>}
+        {!checking && (
+          <div className="lp-client-actions">
+            <button
+              type="button"
+              className="lp-text-button"
+              onClick={switching.cancel}
+            >
+              {error ? "Go back" : "Cancel"}
+            </button>
+            {confirmed && (
+              <button
+                type="button"
+                className="lp-primary-button"
+                disabled={disabled}
+                onClick={() => onContinue(confirmed)}
+              >
+                Switch to {target === "mlx-metal" ? "MLX" : "GGUF"} <Arrow />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (snapshot && switching.targets.length)
+    return (
+      <ExistingMac
+        key={snapshot.revision}
+        snapshot={snapshot}
+        switching={switching}
+        busy={busy}
+        disabled={disabled}
+        error={status.error}
+        onBack={onBack}
+        onRecheck={recheck}
+        onContinue={onContinue}
+      />
+    );
   if (canReview && plan?.downloadBytes != null) {
     return (
       <GgufMigration
@@ -700,16 +765,18 @@ function focusHeading(node: HTMLHeadingElement | null) {
 }
 
 export function MlxReviewError({
+  target = "MLX",
   message,
   onBack
 }: {
+  target?: "MLX" | "GGUF";
   message: string;
   onBack: () => void;
 }) {
   return (
     <div className="lp-client-panel lp-hardware-panel lp-metal">
       <h1 tabIndex={-1} ref={focusHeading}>
-        Switch to MLX?
+        Switch to {target}?
       </h1>
       <p className="lp-client-intro" role="alert">
         {message}
@@ -815,6 +882,119 @@ function GgufMigration({
           {error}
         </p>
       )}
+    </div>
+  );
+}
+
+function ExistingMac({
+  snapshot,
+  switching,
+  busy,
+  disabled,
+  error,
+  onBack,
+  onRecheck,
+  onContinue
+}: {
+  snapshot: AccelerationSnapshot;
+  switching: ReturnType<typeof useSwitchReview>;
+  busy: boolean;
+  disabled: boolean;
+  error: string | null;
+  onBack: () => void;
+  onRecheck: () => void;
+  onContinue: (choice: AccelerationChoice) => void;
+}) {
+  const mlx = snapshot.model.runtimeKind === "swift-mlx";
+  const current: SwitchTarget = mlx
+    ? "mlx-metal"
+    : snapshot.preference === "cpu"
+      ? "gguf-cpu"
+      : "gguf-metal";
+  const [selected, setSelected] = useState<SwitchTarget>(current);
+  const options = [current, ...switching.targets];
+  if (!mlx && current === "gguf-metal") options.push("gguf-cpu");
+  else if (
+    !mlx &&
+    snapshot.hardware.state === "available" &&
+    snapshot.hardware.backend === "metal"
+  )
+    options.push("gguf-metal");
+  const target = options.includes(selected) ? selected : current;
+  const review = switching.targets.includes(target);
+  return (
+    <div className="lp-client-panel lp-hardware-panel lp-metal">
+      <HardwareHeader detail="Keep your current setup or review a change." />
+      <div className="lp-hardware-summary">
+        <HardwareDevice label="Device" hardware={snapshot.hardware} />
+        <HardwareModel
+          label="Qwen3 Embedding · 0.6B"
+          detail={target === "mlx-metal" ? "MLX 8-bit" : "GGUF Q8_0"}
+        />
+      </div>
+      <fieldset
+        className="lp-client-list lp-hardware-options"
+        disabled={disabled}
+      >
+        <legend className="lp-sr-only">Embedding processing</legend>
+        {options.map((value) => (
+          <HardwareOption
+            key={value}
+            icon={
+              value === "gguf-cpu" ? Cpu : value === "mlx-metal" ? Zap : Layers
+            }
+            value={value}
+            checked={value === target}
+            onChange={() => setSelected(value)}
+            title={targetName[value]}
+            description={
+              value === "mlx-metal"
+                ? "Make new memories searchable sooner."
+                : value === "gguf-cpu"
+                  ? "Keep your GPU free for other apps."
+                  : "Use the Apple GPU with CPU fallback."
+            }
+          >
+            <small>
+              {value === current
+                ? "Current setup"
+                : switching.targets.includes(value)
+                  ? "Review download and disk space"
+                  : "No extra download"}
+            </small>
+          </HardwareOption>
+        ))}
+      </fieldset>
+      <p className="lp-hardware-note" role="status">
+        {review
+          ? switching.notice
+          : snapshot.embedding.state === "ready" && snapshot.embedding.backend
+            ? "Currently using " +
+              snapshot.embedding.backend.toUpperCase() +
+              "."
+            : "You can change this in Settings."}
+      </p>
+      {error && (
+        <p className="lp-error" role="alert">
+          {error}
+        </p>
+      )}
+      <HardwareActions
+        busy={busy}
+        disabled={disabled}
+        onBack={onBack}
+        onRecheck={onRecheck}
+        action={review ? "Review" : "Continue"}
+        onContinue={() =>
+          review
+            ? void switching.check(target)
+            : onContinue({
+                preference: target === "gguf-cpu" ? "cpu" : "auto",
+                installCuda: false,
+                expectedRevision: snapshot.revision
+              })
+        }
+      />
     </div>
   );
 }
