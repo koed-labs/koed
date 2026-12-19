@@ -116,6 +116,65 @@ describe("EmbeddingRuntime", () => {
     expect(runtime.isModelLoaded()).toBe(false);
   });
 
+  it.each([
+    { sizes: [4096, 1000, 1000, 1000], groups: [3, 1] },
+    { sizes: [4095, 1000, 1000, 1000], groups: [4] },
+    { sizes: Array(12).fill(682), groups: [11, 1] },
+    { sizes: Array(16).fill(511), groups: [16] },
+    { sizes: Array(513).fill(1), groups: [512, 1] }
+  ])(
+    "accounts for MLX padding, end tokens and row limits for $groups",
+    async ({ sizes, groups }) => {
+      const texts = sizes.map((size, i) =>
+        Array(size).fill(String(i)).join(" ")
+      );
+      for (const mlx of [true, false]) {
+        const server = new FakeLlamaServer();
+        const runtime = new EmbeddingRuntime(
+          testConfig({
+            runtime: mlx
+              ? { kind: "swift-mlx", binary: "/test" }
+              : { kind: "llama-server" },
+            llamaNCtx: 8192,
+            llamaNBatch: 8192,
+            llamaNUbatch: 8192,
+            llamaBatchTokenHeadroom: 8,
+            embeddingMaxTokens: 4096
+          }),
+          testLogger()
+        );
+        runtime.embeddingServer = server;
+        const result = await runtime.embedText(texts, "background");
+        expect(server.embedInputs.map((group) => group.length)).toEqual(
+          mlx ? groups : [texts.length]
+        );
+        expect(server.embedInputs.flat()).toEqual(texts);
+        expect(result.chunks.map((chunk) => chunk.tokenCount)).toEqual(sizes);
+      }
+    }
+  );
+
+  it("leaves room for the MLX end token on a single long input", async () => {
+    const server = new FakeLlamaServer();
+    const runtime = new EmbeddingRuntime(
+      testConfig({
+        runtime: { kind: "swift-mlx", binary: "/test" },
+        llamaNCtx: 8192,
+        llamaNBatch: 8192,
+        llamaNUbatch: 8192,
+        embeddingMaxTokens: 8192
+      }),
+      testLogger()
+    );
+    runtime.embeddingServer = server;
+    const result = await runtime.embedText(
+      [Array(8192).fill("a").join(" ")],
+      "background"
+    );
+    expect(result.chunks.map((chunk) => chunk.tokenCount)).toEqual([8191, 1]);
+    expect(server.embedInputs).toHaveLength(2);
+  });
+
   it("preserves chunk order and metadata", async () => {
     const fakeServer = new FakeLlamaServer();
     const runtime = new EmbeddingRuntime(testConfig(), testLogger());

@@ -18,6 +18,10 @@ import {
   type ResolvedAcceleration
 } from "./acceleration.js";
 
+// Match Embedder.embed in Swift. Each input receives one end-of-sequence
+// token before the rows are padded to the width of the longest input.
+const mlxLimits = { rows: 512, tokens: 8192, paddedTokens: 16384 };
+
 export interface ChunkCandidate {
   inputIndex: number;
   chunkIndex: number;
@@ -153,7 +157,10 @@ export class EmbeddingRuntime {
       Math.min(
         this.config.embeddingMaxTokens,
         this.config.llamaNCtx,
-        this.embeddingBatchTokenLimit()
+        this.embeddingBatchTokenLimit(),
+        this.config.runtime.kind === "swift-mlx"
+          ? mlxLimits.tokens - 1
+          : Infinity
       )
     );
     const pieces = await server.tokenize(stripped);
@@ -234,27 +241,27 @@ export class EmbeddingRuntime {
     const groups: ChunkCandidate[][] = [];
     let current: ChunkCandidate[] = [];
     let currentTokens = 0;
+    let widest = 0;
     const batchTokenLimit = this.embeddingBatchTokenLimit();
+    const mlx = this.config.runtime.kind === "swift-mlx";
     for (const chunk of chunks) {
-      if (chunk.tokenCount > batchTokenLimit) {
-        if (current.length > 0) {
-          groups.push(current);
-          current = [];
-          currentTokens = 0;
-        }
-        groups.push([chunk]);
-        continue;
-      }
-      if (
-        current.length > 0 &&
-        currentTokens + chunk.tokenCount > batchTokenLimit
-      ) {
+      const rows = current.length + 1;
+      const tokens = currentTokens + chunk.tokenCount;
+      const exceedsMlxLimits =
+        mlx &&
+        (rows > mlxLimits.rows ||
+          tokens + rows > mlxLimits.tokens ||
+          (Math.max(widest, chunk.tokenCount) + 1) * rows >
+            mlxLimits.paddedTokens);
+      if (current.length && (tokens > batchTokenLimit || exceedsMlxLimits)) {
         groups.push(current);
         current = [];
         currentTokens = 0;
+        widest = 0;
       }
       current.push(chunk);
       currentTokens += chunk.tokenCount;
+      widest = Math.max(widest, chunk.tokenCount);
     }
     if (current.length > 0) {
       groups.push(current);
