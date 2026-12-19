@@ -32,6 +32,10 @@ export interface EmbeddingStateSnapshot {
     calibratedAt: string | null;
   } | null;
   backlog: {
+    /** Active events and nodes. Older servers omit both counts. */
+    completedSources?: number;
+    /** Subset of pending sources waiting for a Personal Device Sync claim. */
+    blockedOnDeviceClaim?: number;
     pendingMemoryEvents: number;
     pendingMemoryNodes: number;
     pendingEstimatedTokens: number;

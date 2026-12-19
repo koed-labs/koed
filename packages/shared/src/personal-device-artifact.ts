@@ -93,6 +93,13 @@ export interface PdsPortableMemoryEventV1 {
 }
 
 export interface PdsPortableMemoryEmbeddingV1 {
+  // Included in the signed payload, never substituted for the original
+  // portable contract, logical embedding ID or semantic work identity.
+  processing?: {
+    contract: string;
+    rule: string;
+    inputTokenCount: string;
+  };
   logicalEmbeddingId: string;
   logicalSourceType: "memory_event" | "lcm_node";
   logicalSourceId: string;
@@ -105,6 +112,51 @@ export interface PdsPortableMemoryEmbeddingV1 {
   sourceTextHash: string;
   vector: string[];
   vectorHash: string;
+}
+
+// Each qualified artifact represents one complete inference result. A
+// missing proof on any member cannot downgrade the rest to legacy handling.
+function validateEmbeddingSet(
+  items: PdsPortableMemoryEmbeddingV1[],
+  hashes: string[]
+) {
+  const first = items[0]!;
+  if (!items.some((item) => item.processing)) return;
+  if (
+    !first.processing ||
+    items.some(
+      (item, index) =>
+        !item.processing ||
+        item.processing.contract !== first.processing?.contract ||
+        item.processing.rule !== first.processing?.rule ||
+        item.logicalSourceType !== first.logicalSourceType ||
+        item.logicalSourceId !== first.logicalSourceId ||
+        item.sourceContentHash !== first.sourceContentHash ||
+        item.canonicalSourceTextHash !== first.canonicalSourceTextHash ||
+        item.sourceChunkCount !== String(items.length) ||
+        item.sourceChunkIndex !== String(index) ||
+        item.vectorHash !== hashes[index]
+    )
+  )
+    throw new TypeError("PDS embedding result is incomplete or inconsistent");
+}
+
+// Both the Worker and Embedding Service trim their pieces. Match the
+// receiver's entire canonical input in order, allowing only the whitespace
+// lost at those boundaries. Do not guess tokenizer offsets or normalise text.
+export function pdsEmbeddingCoversText(
+  text: string,
+  chunks: readonly string[]
+) {
+  if (!chunks.length) return false;
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (!chunk || chunk.trim() !== chunk) return false;
+    while (offset < text.length && /\s/u.test(text[offset]!)) offset++;
+    if (!text.startsWith(chunk, offset)) return false;
+    offset += chunk.length;
+  }
+  return text.slice(offset).trim() === "";
 }
 
 export interface PdsPortableLcmNodeV1 {
@@ -510,8 +562,13 @@ const validatePayload = (
   const items = parsed.items.map((item) =>
     validateArtifactItem(item, expectedClass)
   );
-  parsed.items = items;
-  return parsed as PdsArtifactPayload;
+  // A caller may reuse its input to sign a later revision. Keep each
+  // validated payload independent of that mutable input.
+  const payload: Record<string, unknown> = {
+    artifactClass: expectedClass,
+    items
+  };
+  return payload as PdsArtifactPayload;
 };
 
 const stringArray = (
@@ -607,6 +664,7 @@ const validateArtifactItem = (
     exactKeys(
       item,
       [
+        ...(Object.hasOwn(item, "processing") ? ["processing"] : []),
         "logicalEmbeddingId",
         "logicalSourceType",
         "logicalSourceId",
@@ -633,7 +691,25 @@ const validateArtifactItem = (
         : (() => {
             throw new TypeError("PDS embedding source type is invalid");
           })();
+    let processing: PdsPortableMemoryEmbeddingV1["processing"];
+    if (Object.hasOwn(item, "processing")) {
+      const proof = record(item.processing, "embedding processing");
+      exactKeys(
+        proof,
+        ["contract", "rule", "inputTokenCount"],
+        "embedding processing"
+      );
+      const count = decimalString(proof.inputTokenCount, "input token count");
+      if (BigInt(count) < 1n || BigInt(count) > 4096n)
+        throw new TypeError("PDS embedding token count is invalid");
+      processing = {
+        contract: sha256HexString(proof.contract, "processing contract"),
+        rule: sha256HexString(proof.rule, "processing rule"),
+        inputTokenCount: count
+      };
+    }
     const normalized = {
+      ...(processing ? { processing } : {}),
       logicalEmbeddingId: hashString(
         item.logicalEmbeddingId,
         "logical embedding ID"
@@ -912,6 +988,8 @@ export const validatePdsArtifactRecord = (
   ) {
     throw new TypeError("PDS embedding identity is invalid");
   }
+  if (payload.artifactClass === "memory_embedding/v1")
+    validateEmbeddingSet(payload.items, parsedManifest.orderedContentHashes);
   const {
     artifactId,
     producerSignature: _signature,

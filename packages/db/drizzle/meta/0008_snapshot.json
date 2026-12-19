@@ -1,5 +1,5 @@
 {
-  "id": "8eadea1e-a93e-4ba5-95c8-5edfcf9f45a4",
+  "id": "198d9179-86c0-48c9-99ab-3d85daaa0f2e",
   "prevId": "184233e3-2ef3-4f2f-928b-4be042d1766f",
   "version": "7",
   "dialect": "postgresql",
@@ -18108,6 +18108,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "pds_embedding_receipt": {
+          "name": "pds_embedding_receipt",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "embedding_dimensions": {
           "name": "embedding_dimensions",
           "type": "integer",
@@ -18428,6 +18434,22 @@
           ],
           "isUnique": true,
           "where": "\"memory_embeddings\".\"invalidated_at\" is null and \"memory_embeddings\".\"curated_memory_assertion_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "memory_embeddings_active_peer_owner_idx": {
+          "name": "memory_embeddings_active_peer_owner_idx",
+          "columns": [
+            {
+              "expression": "owner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"memory_embeddings\".\"pds_embedding_receipt\" is not null and \"memory_embeddings\".\"invalidated_at\" is null and \"memory_embeddings\".\"personal_deleted_at\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -24467,6 +24489,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "completed_artifact_id": {
+          "name": "completed_artifact_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "embedding_work_token": {
+          "name": "embedding_work_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "local_source_type": {
           "name": "local_source_type",
           "type": "text",
@@ -24526,6 +24560,28 @@
         }
       },
       "indexes": {
+        "pds_embedding_work_token_idx": {
+          "name": "pds_embedding_work_token_idx",
+          "columns": [
+            {
+              "expression": "group_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "embedding_work_token",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {},
+          "where": "\"pds_semantic_work_claims\".\"embedding_work_token\" is not null"
+        },
         "pds_semantic_work_claim_expiry_idx": {
           "name": "pds_semantic_work_claim_expiry_idx",
           "columns": [
