@@ -9,11 +9,10 @@ Status: Accepted.
 > combined Linux artifact remains supported during the transition. The
 > release installer checks CUDA on the target host.
 
-> Revision (18 December 2026) — New installations on qualified Apple silicon
-> Macs default to Swift MLX. Existing GGUF installations stay on GGUF unless
-> the Operator opts into a verified migration without re-embedding.
-> The current release still uses llama-server. The [MLX candidate](../swift-mlx-qualification.md)
-> is undergoing qualification and the migration is not yet implemented.
+> Revision (18 December 2026) — [ADR 0071](0071-embedding-space-compatibility.md)
+> replaces the one-way migration model with a runtime preference for qualified
+> embedding spaces. The [current candidate](../swift-mlx-qualification.md)
+> implements a narrower local switch. The public default remains llama-server.
 
 Related decisions:
 
@@ -89,8 +88,8 @@ recoverable failure. Persistent failures appear in diagnostics.
 An explicit `cpu` selection uses the verified llama-server CPU path until
 MLX CPU execution is qualified. Switching from MLX to that path may require
 installing llama-server and the GGUF model. The installer must make that
-change visible before switching. The migration rules below also apply to an
-explicit CPU request when it changes the model.
+change visible before switching. The same coverage checks apply whenever
+a CPU request changes the model artifact.
 
 For llama-server, `auto` prefers Metal on Apple silicon and CUDA on Linux or
 WSL when the binary reports a compatible device. Otherwise it uses CPU and
@@ -128,59 +127,55 @@ accelerator listing fingerprint where available. Public health reports only
 the bounded backend description. Raw device descriptions remain inside the
 authenticated capacity boundary.
 
-Changing acceleration with the same embedding contract preserves compatible
-vectors. Switching from GGUF to MLX changes artifact and tokenizer identity.
-Keep both identities distinct even when local retrieval can use both.
+### Switching local runtimes
+
+The installed runtime selects how this device embeds queries and performs
+new local work it owns. [ADR 0071](0071-embedding-space-compatibility.md)
+determines which existing vectors it can search and which completed work
+it can reuse. A single installation can search vectors from several
+producers while running one local engine. Changing that engine does not
+transfer work authority or enable hosted processing.
+
+Upgrades, repairs and unattended setup preserve the installed engine.
+Desktop and the headless installer use the same plan for an explicit change
+in either qualified direction, including a return to GGUF after MLX writes.
+
+1. Check the target runtime, hardware, policy, free space and required
+   downloads. Check that the new query producer covers all currently
+   searchable embeddings, including legacy GGUF and accepted replicas.
+   If coverage would shrink, explain why and keep the working selection.
+2. Show the download size and request confirmation. Stage and verify the
+   target model and runtime, then run real inference on the requested
+   backend. Keep the existing installation usable until activation.
+3. Drain in-flight work and recheck the plan against the current index,
+   permissions, claims and policy. Activate the runtime and compatible
+   retrieval policy together. Cancellation or failure before activation
+   preserves the old selection. Restart must recover a consistent pair.
+4. Resume pending work under its existing ownership rules. Preserve stored
+   vectors, their provenance and completed work. Switching engines alone
+   never queues a rebuild. A later switch back must pass the same checks
+   against any vectors added since the last switch.
 
 ### Opt-in GGUF to MLX migration
 
-Upgrades, repairs and `auto` preserve the installed engine. Desktop and the
-headless installer use the same migration plan. On a qualified Mac, offer
-**Keep GGUF** by default and require an explicit **Switch to MLX** confirmation
-or equivalent headless opt-in. Show the download size and explain that stored
-memories are preserved. Desktop highlights faster processing and the lack of
-a switch back to GGUF in Settings. The CLI and technical documentation explain
-that MLX handles new memories and searches and that rankings may vary.
-Keep managed settings read-only and explain any eligibility failure.
+The public catalog enables no switches. The earlier one-way approval
+offers **Keep GGUF** by default and **Switch to MLX** by explicit
+confirmation. That approval alone allows no return switch in Settings.
+A [separate qualification for each destination](../running-koed.md#review-a-switch-between-gguf-and-mlx)
+governs the bidirectional path in the CLI, Desktop onboarding and Settings.
+Managed settings remain read-only.
 
-Allow local retrieval without re-embedding for one versioned, directional
-pair. Version 1 covers only the following Qwen3-Embedding-0.6B artifacts from
-the [staged comparison](../../benchmarks/embedding-service/mlx/m2-staged-results.json).
+The candidate binds one local database and the verified GGUF processing
+epoch to the [pinned Qwen3 pair](0071-embedding-space-compatibility.md#initial-candidates).
+Every active row must pass preflight. Older GGUF rows missing the local
+processing contract block this path. The resulting receipt permits local
+MLX queries over those verified GGUF rows and preserves completed work.
+It grants no permission to import, replicate or claim work across runtimes.
 
-| Role                                                             | Model key             | SHA-256                                                            |
-| ---------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------ |
-| Stored GGUF Q8_0 with embedded tokenizer                         | `qwen3-0.6b`          | `06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439` |
-| Swift MLX 8-bit checkpoint including configuration and tokenizer | `qwen3-0.6b-mlx-8bit` | `6d23a30d0397710cf9cd3ee1b087ffd5b7dcd58630e4fdba372152a79a5a2d29` |
-
-Verify source provenance for the entire affected index and the pinned target
-checkpoint. Require the tested tokenizer revisions, query and document
-transforms, chunking, EOS handling, last-token pooling, 1,024 dimensions,
-L2 normalization, serialization generation and processing epoch. Unknown,
-custom or mismatched contracts stay on GGUF. Matching dimensions alone
-never qualify a pair.
-
-1. After confirmation, stage and verify the MLX bundle and run a real Metal
-   inference while retaining the working GGUF installation. Drain in-flight
-   work and recheck the selection, index and policy before activation.
-2. Commit the runtime selection and the versioned local retrieval rule together.
-   Cancellation, interruption or failure before commit leaves GGUF active.
-   Resume pending work under the selected contract without duplicating completed work.
-3. Use MLX for new embeddings and queries. Search authorized GGUF and MLX
-   rows together, applying scope and access checks before scoring and returning
-   each logical result once. Preserve existing vector bytes, provenance and
-   work ownership. Do not relabel, rebuild or queue old rows for re-embedding.
-
-This exception is local to the migrated installation. Preserve the exact
-contract checks for Personal Device Sync, import, replication and semantic
-work claims in ADRs 0020, 0021, 0026 and 0051. A reverse switch after MLX
-writes requires separate qualification or an explicit rebuild. Never switch
-back automatically.
-
-In the staged fixture, MLX queries matched all 12 first results against both
-the GGUF and mixed indexes. Top-five overlap was 60/60 and 59/60 respectively.
-This small sample supports the specific pair and shows why rankings can change.
-Require [migration qualification](../swift-mlx-qualification.md#migration-qualification)
-before enabling the offer in a release.
+[Qualify this switch](../swift-mlx-qualification.md#migration-qualification)
+separately from a fresh install. Wider support requires the evidence in
+[ADR 0071](0071-embedding-space-compatibility.md#qualification-and-withdrawal).
+A passing local switch cannot establish reverse, legacy, sync or CUDA support.
 
 ### Packaging
 
