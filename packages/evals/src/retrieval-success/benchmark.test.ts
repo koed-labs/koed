@@ -114,6 +114,9 @@ const embeddingRepositoryFixture = (sources = embeddingSources) => {
   vi.spyOn(repository, "getPersonalSourceReplicationPolicy").mockResolvedValue(
     null
   );
+  vi.spyOn(repository, "getEmbeddingWorkFence").mockImplementation(
+    async (source) => `fixture:${source.sourceId}`
+  );
   const replace = vi
     .spyOn(repository, "replaceSourceEmbeddings")
     .mockImplementation(async (input) => ({
@@ -452,6 +455,7 @@ describe("retrieval-success live benchmark helpers", () => {
       for (const [index, source] of embeddingSources.entries()) {
         expect(fixture.replace).toHaveBeenCalledWith({
           source,
+          workFence: `fixture:${source.sourceId}`,
           model: embeddingModel.key,
           modelArtifactHash: embeddingModel.defaultArtifactSha256,
           dimensions: 1024,
