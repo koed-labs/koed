@@ -255,7 +255,7 @@ const downloadCandidate = async (
   return release;
 };
 
-const inspectDesktop = (expected, root, catalogPath) => {
+const inspectDesktop = (expected, root, catalogPath, nativeCatalog) => {
   if (expected.desktop === null) return null;
   const archive = resolve(root, expected.desktop.asset);
   const entry = expected.desktop.asarEntry;
@@ -280,6 +280,7 @@ const inspectDesktop = (expected, root, catalogPath) => {
   verifyPackagedDesktopCatalog({
     appPath,
     catalogPath,
+    nativeCatalog,
     version: expected.version
   });
   return {
@@ -449,7 +450,7 @@ export const verifyReleaseCandidate = async (
         root,
         nativeCatalog
       );
-    const desktop = inspectDesktop(expected, root, catalogPath);
+    const desktop = inspectDesktop(expected, root, catalogPath, nativeCatalog);
     const linuxDesktop =
       expected.linuxDesktop === undefined
         ? null

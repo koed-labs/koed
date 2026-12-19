@@ -167,9 +167,9 @@ export function shouldExitPackagedSupervisor(args) { return false; }`
 
 export const addDesktopFixture = async (
   fixture,
-  { stalePins = false } = {}
+  { stalePins = false, nativeCatalog, nativeConsumer } = {}
 ) => {
-  const source = resolve(fixture.root, "asar-source");
+  const source = mkdtempSync(resolve(fixture.root, "asar-source-"));
   const dist = resolve(source, "node_modules/@koed-labs/server/dist");
   mkdirSync(dist, { recursive: true });
   copyFileSync(
@@ -184,6 +184,17 @@ export const addDesktopFixture = async (
     resolve(dist, "component-store.js"),
     'import { productionComponentManifestCatalog } from "./component-manifest-catalog-data.js"; import { validateManifestCatalog } from "./component-manifest-catalog.js"; export const verify = () => validateManifestCatalog(productionComponentManifestCatalog);'
   );
+  if (nativeCatalog !== undefined) {
+    writeFileSync(
+      resolve(dist, "native-runtime-catalog-data.mjs"),
+      `export const productionNativeRuntimeCatalog = ${JSON.stringify(nativeCatalog)};`
+    );
+    writeFileSync(
+      resolve(dist, "native-runtime-catalog.js"),
+      nativeConsumer ??
+        readFileSync("packages/koed-server/dist/native-runtime-catalog.js")
+    );
+  }
   const resources = resolve(
     fixture.root,
     "desktop/Koed.app/Contents/Resources"
@@ -211,7 +222,6 @@ export const setupCandidate = async ({
   mlx
 } = {}) => {
   const fixture = candidateFixture({ payload });
-  const desktopIdentity = desktop ? await addDesktopFixture(fixture) : null;
   const contents = new Map(
     readdirSync(fixture.assetsDir).map((name) => [
       name,
@@ -233,7 +243,7 @@ export const setupCandidate = async ({
     })),
     npm: fixture.identity.npm,
     runtimeIdentities: structuredClone(runtimeIdentities),
-    desktop: desktopIdentity
+    desktop: null
   };
   const input = {
     repository: expected.repository,
@@ -293,8 +303,17 @@ export const setupCandidate = async ({
           }
   };
   const result = { ...fixture, contents, expected, input, readers, release };
-  if (native)
-    addNativeFixture(result, nativePayload, nativeArchivePayload, mlx);
+  const nativeCatalog = native
+    ? addNativeFixture(result, nativePayload, nativeArchivePayload, mlx)
+    : undefined;
+  if (desktop) {
+    expected.desktop = await addDesktopFixture(result, { nativeCatalog });
+    const name = expected.desktop.asset;
+    const bytes = readFileSync(resolve(fixture.assetsDir, name));
+    contents.set(name, bytes);
+    expected.assets.push({ name, sha256: hash(bytes) });
+    release.assets.push({ id: release.assets.length + 10, name });
+  }
   return result;
 };
 
@@ -614,6 +633,7 @@ const addNativeFixture = (
     id: index + 10,
     name
   }));
+  return catalog;
 };
 
 export const verificationArgs = (fixture) => {

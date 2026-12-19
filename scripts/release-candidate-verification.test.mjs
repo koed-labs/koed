@@ -1151,6 +1151,65 @@ for (const damage of [
     }
   });
 
+test("final Desktop ZIP must use the CLI’s reviewed native pins and MLX approvals", async (t) => {
+  const f = await setup({ desktop: true, native: true, mlx: {} });
+  t.after(f.cleanup);
+  const verify = () =>
+    officialCandidate.verifyReleaseCandidate(f.input, f.readers);
+  const pack = async (nativeCatalog, nativeConsumer) => {
+    const { asset } = await addDesktopFixture(f, {
+      nativeCatalog,
+      nativeConsumer
+    });
+    f.contents.set(asset, readFileSync(resolve(f.assetsDir, asset)));
+    rehash(f);
+  };
+  assert.equal((await verify()).desktop.catalogVerified, true);
+  await pack();
+  await assert.rejects(verify(), /native-runtime-catalog/);
+  const catalog = JSON.parse(f.contents.get("native-runtime-catalog.json"));
+  const { core, mlx } = catalog.macos;
+  const host = { cpu: "Apple M2", darwin: "25.6.0" };
+  for (const change of [
+    { qualifiedHosts: [host] },
+    {
+      switches: [
+        {
+          ...host,
+          sourceRecipeId: mlx.core.recipeId,
+          targetRecipeId: core.recipeId,
+          target: "gguf-cpu",
+          rule: "c".repeat(64)
+        }
+      ]
+    }
+  ]) {
+    const stale = structuredClone(catalog);
+    Object.assign(stale.macos.mlx, change);
+    await pack(stale);
+    await assert.rejects(verify(), /native pins differ/i);
+  }
+  const consumer = readFileSync(
+    "packages/koed-server/dist/native-runtime-catalog.js",
+    "utf8"
+  );
+  const selection =
+    "return selectNativeRuntimeCatalog(productionNativeRuntimeCatalog,";
+  for (const replacement of [
+    "return selectNativeRuntimeCatalog(null,",
+    "return null; " + selection
+  ]) {
+    await pack(catalog, consumer.replace(selection, replacement));
+    await assert.rejects(verify(), /does not select.*native catalog/i);
+  }
+  await pack(
+    catalog,
+    consumer +
+      "\nproductionNativeRuntimeCatalog.macos.mlx.qualifiedHosts.push({});"
+  );
+  await assert.rejects(verify(), /mutable or reassigned/i);
+});
+
 test("stale effective Desktop pins reject protected final ZIP", async () => {
   const f = await setup({ desktop: true });
   try {
