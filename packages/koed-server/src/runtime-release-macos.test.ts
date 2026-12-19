@@ -289,7 +289,18 @@ describe("synthetic macOS release lifecycle", () => {
         "arm64"
       );
     const catalog = bundle([host]);
-    return { catalog, paths, host, gguf, swift, bundle, source, target };
+    if (!("mlx" in catalog) || !catalog.mlx)
+      throw new Error("Expected a Mac catalog with MLX");
+    return {
+      catalog,
+      paths,
+      host,
+      gguf,
+      swift: catalog.mlx.core,
+      bundle,
+      source,
+      target
+    };
   }
   it("requires separate approvals and fresh consent on both legs of a populated Mac switch", async () => {
     const { paths, host, source, target, gguf, swift } = pairedMac();

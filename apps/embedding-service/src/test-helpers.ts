@@ -1,6 +1,14 @@
 import type { EmbeddingServiceEnv } from "./env-config.js";
 import { createEmbeddingLogger } from "./logging.js";
 
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export const testConfig = (
   overrides: Partial<EmbeddingServiceEnv> = {}
 ): EmbeddingServiceEnv => ({

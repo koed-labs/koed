@@ -6,7 +6,7 @@ import { MlxServerClient } from "./mlx-server.js";
 import { EmbeddingRuntime } from "./runtime.js";
 import { createEmbeddingService } from "./server.js";
 import { resolveEnv } from "./env-config.js";
-import { testLogger } from "./test-helpers.js";
+import { deferred, testLogger } from "./test-helpers.js";
 
 const environment = {
   MODEL_KEY: mlxModelKey,
@@ -113,7 +113,7 @@ describe("Swift MLX process", () => {
     for (const seconds of [0, 1]) {
       const { client, children, fetcher } = fixture(seconds);
       await client.start();
-      const pending = Promise.withResolvers<Response>();
+      const pending = deferred<Response>();
       fetcher.mockReturnValueOnce(pending.promise);
       const result = client.tokenize("hello");
       await vi.advanceTimersByTimeAsync(10000);
@@ -194,8 +194,8 @@ describe("Swift MLX process", () => {
     await client.tokenize("hello");
     expect(client.healthy()).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
-    const verifying = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
+    const verifying = deferred<void>();
+    const entered = deferred<void>();
     verify.mockImplementationOnce(async () => {
       entered.resolve();
       await verifying.promise;

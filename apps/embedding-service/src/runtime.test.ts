@@ -2,15 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { LlamaEmbeddingClient } from "./runtime.js";
 import { EmbeddingRuntime } from "./runtime.js";
 import type { TokenPiece } from "./llama-server.js";
-import { testConfig, testLogger } from "./test-helpers.js";
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
+import { deferred, testConfig, testLogger } from "./test-helpers.js";
 
 class FakeLlamaServer implements LlamaEmbeddingClient {
   embedInputs: string[][] = [];
