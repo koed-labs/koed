@@ -188,10 +188,11 @@ Keep the trusted MLX pin for updates to existing MLX homes.
 
 The native selection receipt identifies the runtime and the model bundle.
 Each MLX start verifies the checkpoint, including the tokenizer. The
-Embedding Service owns scheduling, chunking and priority. Its child accepts
-authenticated loopback requests, loads the verified weights locally and
-runs a Metal inference before reporting readiness. Idle unload terminates
-only this child. Status and capacity checks do not wake it.
+Embedding Service owns scheduling, chunking and priority. It creates a private
+Unix socket directory and a new access token for each Swift child. The
+child accepts authenticated requests only on that socket. It loads the
+verified weights locally and runs a Metal inference before reporting
+readiness. Idle unload terminates only this child. Status and capacity checks do not wake it.
 
 ADR 0067 governs the independent Linux CPU core and optional CUDA add-on.
 The original combined Linux x64 artifact still requires both variants built

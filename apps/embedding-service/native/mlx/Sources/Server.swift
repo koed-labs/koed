@@ -168,8 +168,8 @@ struct Server {
       print("Swift MLX Metal inference verified")
       return
     }
-    guard args.count == 5, args[1] == "--model", args[3] == "--port",
-      let port = UInt16(args[4]), port > 0
+    guard args.count == 5, args[1] == "--model", args[3] == "--socket",
+      args[4].hasPrefix("/")
     else { throw ServerError.usage }
     let pool = NIOThreadPool(numberOfThreads: 1)
     pool.start()
@@ -183,13 +183,12 @@ struct Server {
     }.wait()
     let service = try Service(engine: engine, pool: pool)
     let server = try ServerBootstrap(group: group)
-      .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
       .childChannelInitializer { channel in
         channel.eventLoop.makeCompletedFuture {
           try channel.pipeline.syncOperations.configureHTTPServerPipeline()
           try channel.pipeline.syncOperations.addHandler(Handler(service))
         }
-      }.bind(host: "127.0.0.1", port: Int(port)).wait()
+      }.bind(unixDomainSocketPath: args[4]).wait()
     try server.closeFuture.wait()
   }
 }

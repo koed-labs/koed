@@ -1,4 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request } from "node:http";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import { realpath } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,8 +20,41 @@ import { event, type EmbeddingLogger } from "./logging.js";
 
 const retryWindow = 60_000;
 
+// Only use the route from the shared HTTP client. Never connect to its TCP
+// origin or follow redirects, even while the child is starting or restarting.
+export async function mlxSocketRequest(
+  socketPath: string,
+  url: URL | string | Request,
+  init: RequestInit = {}
+): Promise<Response> {
+  if (!socketPath || (init.body != null && typeof init.body !== "string"))
+    throw new Error("Invalid MLX socket request.");
+  const path = new URL(url instanceof Request ? url.url : url).pathname;
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        socketPath,
+        path,
+        agent: false,
+        method: init.method,
+        headers: Object.fromEntries(new Headers(init.headers)),
+        signal: init.signal ?? undefined
+      },
+      (res) => {
+        resolve(
+          new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, {
+            status: res.statusCode
+          })
+        );
+      }
+    );
+    req.on("error", reject);
+    req.end(init.body);
+  });
+}
+
 // The JS service stays available during idle unload. Only data requests wake
-// the authenticated loopback child. Health and capacity are passive snapshots.
+// the authenticated Swift child. Health and capacity are passive snapshots.
 export class MlxServerClient extends EmbeddingHttpClient {
   private child: ChildProcess | null = null;
   private verified: ResolvedAcceleration | null = null;
@@ -28,29 +65,33 @@ export class MlxServerClient extends EmbeddingHttpClient {
   private closed = false;
   private failures: number[] = [];
   private unavailable = false;
-  private readonly token: string;
+  private endpoint: {
+    directory: string;
+    socketPath: string;
+    token: string;
+  } | null = null;
 
   constructor(
     private readonly config: EmbeddingServiceEnv,
     private readonly logger: EmbeddingLogger,
     private readonly options: LlamaServerOptions,
-    fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
+    transport: typeof mlxSocketRequest = mlxSocketRequest,
     private readonly spawner: typeof spawn = spawn,
     private readonly verify = verifyEmbeddingModelArtifact
   ) {
-    const token = randomBytes(32).toString("hex");
     super(
       options.port,
       config.modelName,
       logger,
       (url, init) => {
+        const endpoint = this.endpoint;
+        if (!endpoint) throw new Error("MLX runtime stopped.");
         const headers = new Headers(init?.headers);
-        headers.set("authorization", `Bearer ${token}`);
-        return fetcher(url, { ...init, headers, redirect: "error" });
+        headers.set("authorization", `Bearer ${endpoint.token}`);
+        return transport(endpoint.socketPath, url, { ...init, headers });
       },
       "swift-mlx"
     );
-    this.token = token;
   }
 
   acceleration() {
@@ -135,15 +176,28 @@ export class MlxServerClient extends EmbeddingHttpClient {
       const modelPath = await realpath(this.options.modelPath);
       await this.verify({ ...this.config, modelPath });
       if (this.closed) break;
-      const child = this.spawner(
-        runtime.binary,
-        ["--model", modelPath, "--port", String(this.options.port)],
-        { env: { KOED_MLX_CHILD_TOKEN: this.token }, stdio: "ignore" }
-      );
+      const token = randomBytes(32).toString("hex");
+      // mkdtemp creates a new 0700 directory. Keep the path short for
+      // Darwin's sockaddr_un, even when the user's TMPDIR is long.
+      const directory = mkdtempSync("/tmp/koed-mlx-");
+      const socketPath = join(directory, "child.sock");
+      this.endpoint = { directory, socketPath, token };
+      let child: ChildProcess;
+      try {
+        child = this.spawner(
+          runtime.binary,
+          ["--model", modelPath, "--socket", socketPath],
+          { env: { KOED_MLX_CHILD_TOKEN: token }, stdio: "ignore" }
+        );
+      } catch (error) {
+        this.clearEndpoint();
+        throw error;
+      }
       this.child = child;
       const failed = () => {
         if (this.child !== child) return;
         this.child = null;
+        this.clearEndpoint();
         this.failures.push(Date.now());
         this.unavailable = true;
         this.logger.error(
@@ -192,6 +246,19 @@ export class MlxServerClient extends EmbeddingHttpClient {
     );
   }
 
+  private clearEndpoint() {
+    const endpoint = this.endpoint;
+    this.endpoint = null;
+    if (!endpoint) return;
+    try {
+      rmSync(endpoint.directory, { recursive: true, force: true });
+    } catch {
+      this.logger.error("Could not remove the MLX socket directory.", {
+        event: event("embedding.mlx.cleanup_failed")
+      });
+    }
+  }
+
   private async terminate() {
     const child = this.child;
     if (!child) return this.stopping;
@@ -207,7 +274,7 @@ export class MlxServerClient extends EmbeddingHttpClient {
           });
         }
       }
-    })();
+    })().finally(() => this.clearEndpoint());
     await this.stopping;
   }
 

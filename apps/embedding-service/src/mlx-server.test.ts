@@ -1,8 +1,11 @@
-import { EventEmitter } from "node:events";
+import { existsSync, statSync } from "node:fs";
+import { dirname } from "node:path";
+import { EventEmitter, once } from "node:events";
+import { createServer } from "node:http";
 import { type ChildProcess, type spawn } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mlxCheckpointHash, mlxModelKey } from "@koed-labs/shared";
-import { MlxServerClient } from "./mlx-server.js";
+import { MlxServerClient, mlxSocketRequest } from "./mlx-server.js";
 import { EmbeddingRuntime } from "./runtime.js";
 import { createEmbeddingService } from "./server.js";
 import { resolveEnv } from "./env-config.js";
@@ -36,7 +39,7 @@ function fixture(idle = 1) {
     return child;
   });
   const fetcher = vi.fn(
-    async (url: URL | string | Request, init?: RequestInit) => {
+    async (_path: string, url: URL | string | Request, init?: RequestInit) => {
       expect(new Headers(init?.headers).get("authorization")).toMatch(
         /^Bearer [a-f0-9]{64}$/
       );
@@ -94,18 +97,59 @@ describe("Swift MLX process", () => {
       expect(() => resolveEnv({ ...environment, ...override })).toThrow();
     }
   });
+  it("never contacts the TCP origin while waiting for the private socket or sending data", async () => {
+    const { client, fetcher } = fixture(0);
+    const tcp = createServer((_, res) => res.end("unexpected"));
+    const connected = vi.fn();
+    tcp.on("connection", connected);
+    const local = createServer((req, res) => res.end(req.url));
+    try {
+      await client.start();
+      const [path] = fetcher.mock.calls[0]!;
+      tcp.listen(0, "127.0.0.1");
+      await once(tcp, "listening");
+      const address = tcp.address();
+      if (!address || typeof address === "string")
+        throw new Error("Missing port");
+      const origin = `http://127.0.0.1:${address.port}`;
+      await expect(
+        mlxSocketRequest(path, origin + "/health")
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      local.listen(path);
+      await once(local, "listening");
+      const response = await mlxSocketRequest(path, origin + "/tokenize", {
+        method: "POST",
+        body: "{}"
+      });
+      expect(await response.text()).toBe("/tokenize");
+      expect(connected).not.toHaveBeenCalled();
+    } finally {
+      tcp.close();
+      local.close();
+      await client.shutdown();
+    }
+  });
   it("unloads when idle, coalesces wake requests and leaves health passive", async () => {
     vi.useFakeTimers();
-    const { client, children, verify } = fixture();
+    const { client, children, verify, fetcher } = fixture();
     await client.start();
+    const [first, , init] = fetcher.mock.calls[0]!;
+    expect(statSync(dirname(first)).mode & 0o777).toBe(0o700);
     await vi.advanceTimersByTimeAsync(1000);
     expect(children[0]?.kill).toHaveBeenCalledOnce();
+    expect(existsSync(dirname(first))).toBe(false);
     expect(client.healthy()).toBe(true);
     expect(children).toHaveLength(1);
     await Promise.all([client.tokenize("hello"), client.tokenize("hello")]);
     expect(children).toHaveLength(2);
     expect(verify).toHaveBeenCalledTimes(2);
+    const [second, , wake] = fetcher.mock.calls[1]!;
+    expect(second).not.toBe(first);
+    expect(new Headers(wake?.headers).get("authorization")).not.toBe(
+      new Headers(init?.headers).get("authorization")
+    );
     await client.shutdown();
+    expect(existsSync(dirname(second))).toBe(false);
     expect(children[1]?.kill).toHaveBeenCalledOnce();
   });
   it("leaves an active request alone and allows a zero delay", async () => {
@@ -181,6 +225,7 @@ describe("Swift MLX process", () => {
     expect(client.healthy()).toBe(true);
     expect(children).toHaveLength(2);
     expect(verify).toHaveBeenCalledTimes(2);
+    expect(existsSync(dirname(fetcher.mock.calls[0]![0]))).toBe(false);
     await client.shutdown();
   });
   it("keeps a failed wake recoverable and cancels verification before another spawn", async () => {

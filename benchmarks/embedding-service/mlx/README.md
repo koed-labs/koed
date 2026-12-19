@@ -1,7 +1,9 @@
 # Qwen3 MLX versus llama-server on Apple silicon
 
 This experiment runs the existing Embedding Service scheduler, chunker,
-HTTP client and vector normalization against two disposable loopback servers.
+HTTP client and vector normalization against two disposable servers.
+The Swift child uses a private Unix socket. The llama-server and Python
+processes use loopback TCP.
 The native Swift executable uses MLXEmbedders and SwiftNIO. A Python MLX
 implementation is available as a reference. The benchmark leaves Koed's
 runtime selection, database, model installation and compatibility rules alone.

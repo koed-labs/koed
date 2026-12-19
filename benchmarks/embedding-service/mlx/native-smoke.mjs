@@ -18,7 +18,7 @@ const { values: flags } = parseArgs({
 const { staged, serviceModule, shared } = await loadServiceModules(
   flags.staged
 );
-const { MlxServerClient } = await serviceModule("mlx-server");
+const { MlxServerClient, mlxSocketRequest } = await serviceModule("mlx-server");
 const { resolveEnv } = await serviceModule("env-config");
 const { EmbeddingRuntime } = await serviceModule("runtime");
 const { createEmbeddingLogger } = await serviceModule("logging");
@@ -31,11 +31,15 @@ if (staged)
     base: staged.pins.baseArchiveSha256,
     mlx: staged.pins.swift.archiveSha256
   });
-const listener = createServer().listen(0, "127.0.0.1");
+// Keep the configured TCP port occupied across startup, wake and recovery.
+let connections = 0;
+const listener = createServer((socket) => {
+  connections++;
+  socket.destroy();
+}).listen(0, "127.0.0.1");
 await once(listener, "listening");
 const port = listener.address().port;
-listener.close();
-await once(listener, "close");
+listener.unref();
 const config = resolveEnv({
   KOED_INTERNAL_EMBEDDING_RUNTIME: "swift-mlx",
   KOED_INTERNAL_MLX_BINARY:
@@ -48,12 +52,17 @@ const config = resolveEnv({
 });
 const children = [];
 let authorization;
+let socketPath;
+const childRequest = (url, init) => mlxSocketRequest(socketPath, url, init);
 const logger = createEmbeddingLogger("critical");
 const runtime = new EmbeddingRuntime(
   config,
   logger,
   (options) =>
     new MlxServerClient(config, logger, options, undefined, (...args) => {
+      assert.equal(args[1][2], "--socket");
+      assert.notEqual(args[1][3], socketPath);
+      socketPath = args[1][3];
       authorization = "Bearer " + args[2].env.KOED_MLX_CHILD_TOKEN;
       const child = spawn(...args);
       children.push(child);
@@ -77,7 +86,7 @@ try {
   console.log("Metal readiness passed");
   const server = await runtime.requireEmbeddingServer();
   assert.equal(runtime.embeddingAcceleration().backend, "metal");
-  assert.equal((await globalThis.fetch(url)).status, 401);
+  assert.equal((await childRequest(url)).status, 401);
   const text = "漢字と日本語 🧑🏽‍💻 café e\u0301";
   const ids = (await server.tokenize(text)).map((t) => t.tokenId);
   assert.equal(await server.detokenize(ids), text);
@@ -95,7 +104,7 @@ try {
   await assert.rejects(server.detokenize([-1]), /HTTP 400/);
   await assert.rejects(server.embed(Array(513).fill("a")), /HTTP 400/);
   const request = async (path, body) => {
-    const response = await globalThis.fetch(new globalThis.URL(path, url), {
+    const response = await childRequest(new globalThis.URL(path, url), {
       method: "POST",
       headers: { authorization },
       body,
@@ -117,7 +126,7 @@ try {
   const controller = new globalThis.AbortController();
   const requests = Array.from({ length: 12 }, async () => {
     try {
-      const res = await globalThis.fetch(new globalThis.URL("/tokenize", url), {
+      const res = await childRequest(new globalThis.URL("/tokenize", url), {
         method: "POST",
         headers: { authorization },
         body: JSON.stringify({ content: "x".repeat(30000) }),
@@ -135,7 +144,7 @@ try {
     }
   });
   const overload = await Promise.race(requests);
-  const health = await globalThis.fetch(url, {
+  const health = await childRequest(url, {
     headers: { authorization },
     signal: globalThis.AbortSignal.timeout(2000)
   });
@@ -161,8 +170,8 @@ try {
   await delay(1600);
   assert(runtime.isModelLoaded());
   await assert.rejects(
-    globalThis.fetch(url, { signal: globalThis.AbortSignal.timeout(500) }),
-    /fetch failed/
+    childRequest(url, { signal: globalThis.AbortSignal.timeout(500) }),
+    /ENOENT/
   );
   const idle = rssMiB();
   assert.equal(idle, 0);
@@ -197,12 +206,14 @@ try {
     "Interrupted batch failed visibly and the next request recovered on Metal"
   );
 } finally {
+  listener.close();
   await runtime.shutdownRuntime();
 }
 await assert.rejects(
-  globalThis.fetch(url, { signal: globalThis.AbortSignal.timeout(500) }),
-  /fetch failed/
+  childRequest(url, { signal: globalThis.AbortSignal.timeout(500) }),
+  /ENOENT/
 );
+assert.equal(connections, 0);
 console.log(
-  "Swift MLX loopback, authentication, tokens, batch, limits, unload, wake and shutdown passed"
+  "Swift MLX private socket, authentication, tokens, batch, limits, unload, wake and shutdown passed"
 );
