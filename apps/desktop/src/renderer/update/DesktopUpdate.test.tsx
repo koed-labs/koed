@@ -394,6 +394,10 @@ describe("Desktop update notice", () => {
 
     await show({ phase: "ready", percent: 100 });
     expect(container.querySelector('[role="progressbar"]')).toBeNull();
+    expect(container.textContent).toContain("Koed 1.10.1 is ready to install");
+    expect(container.textContent).not.toContain(
+      "Restarting pauses local services"
+    );
     expect(install).not.toHaveBeenCalled();
     const restart = container.querySelector<HTMLButtonElement>(
       ".desktop-update-button"
@@ -401,6 +405,15 @@ describe("Desktop update notice", () => {
     expect(restart.textContent?.trim()).toBe("Restart to update");
     await act(async () => restart.click());
     expect(install).toHaveBeenCalledTimes(1);
+
+    await show({
+      phase: "blocked",
+      percent: 100,
+      message: "Finish the active operation and try again."
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Finish the active operation and try again."
+    );
   });
 
   it("shows a dismissible app-wide notice that stays dismissed for that version", async () => {
