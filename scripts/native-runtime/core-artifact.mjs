@@ -303,6 +303,8 @@ export const coreInventory = (
 // Additional notices for code linked into the Swift executable. Keep assembly
 // and frozen-inventory admission on the same list, including vendored sources.
 export const mlxThirdPartyNotices = {
+  "mlx-swift/NOTICE.md": "mlx-swift/ACKNOWLEDGMENTS.md",
+  "mlx/NOTICE.md": "mlx-swift/Source/Cmlx/mlx/ACKNOWLEDGMENTS.md",
   "mlx/LICENSE": "mlx-swift/Source/Cmlx/mlx/LICENSE",
   "mlx-c/LICENSE": "mlx-swift/Source/Cmlx/mlx-c/LICENSE",
   "metal-cpp/LICENSE.txt": "mlx-swift/Source/Cmlx/metal-cpp/LICENSE.txt",

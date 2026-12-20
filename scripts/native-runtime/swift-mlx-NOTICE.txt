@@ -1,4 +1,4 @@
-MLX 0.33.0 — mlx/small_vector.h
+MLX Swift 0.33.0 (MLX C++ 0.32.4) — mlx/small_vector.h
 
 Copyright © 2025 Apple Inc.
 Copyright © 2018 the V8 project authors.
@@ -31,7 +31,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------
 
-MLX 0.33.0 — mlx/3rdparty/pocketfft.h
+MLX Swift 0.33.0 (MLX C++ 0.32.4) — mlx/3rdparty/pocketfft.h
 
 This file is part of pocketfft.
 
@@ -71,8 +71,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------
 
-MLX 0.33.0 — mlx/backend/metal/kernels/expm1f.h
+MLX Swift 0.33.0 (MLX C++ 0.32.4) — mlx/backend/metal/kernels/expm1f.h
 
+Copyright © 2023 Apple Inc.
 Copyright (c) 2015-2023 Norbert Juffa
  All rights reserved.
 

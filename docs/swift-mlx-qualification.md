@@ -30,8 +30,9 @@ node "$stage" --source-dir "$input" --version "$NATIVE_VERSION" \
 node benchmarks/embedding-service/mlx/installer-smoke.mjs
 ```
 
-Export `MLX_BENCH_DIR` before running the commands. Use Node.js 24 and the
-pinned Apple Swift 6.4 compiler with the macOS 27.0 SDK. The builder maps
+Export `MLX_BENCH_DIR` before running the commands. Build `@koed-labs/shared`
+for the host kit. Use Node.js 24 and the pinned Apple Swift 6.4 compiler
+with the macOS 27.0 SDK. The builder maps
 native diagnostic paths to stable prefixes and rejects an executable that
 still contains the local work or source directory. Keep the generated
 `swift-build.json` beside the build tree until assembly. The assembler
@@ -50,6 +51,135 @@ and serves the frozen archive and checkpoint from disk to the normal CLI.
 Archive and model verification stay enabled. Check first launch, ingestion,
 Recall, shutdown and offline restart. Keep these tests separate from a timed
 comparison. Coordinate a pause in competing GPU work before measuring throughput.
+
+## Signed Swift executable and clean Mac check
+
+The builder leaves an ad-hoc executable and its receipt intact. To sign a
+local candidate, use a fresh assembly directory and pass the 40-character
+fingerprint of a Developer ID Application identity to the assembler. Signing
+uses the hardened runtime and an Apple timestamp. It changes the Swift
+executable before the asset digest is calculated. The PostgreSQL input must
+already have its intended signatures. This step does not sign Desktop,
+notarize or publish anything.
+
+```sh
+native=scripts/native-runtime
+input="$MLX_BENCH_DIR/signed"
+node "$native/assemble-macos-mlx.mjs" --build-dir "$MLX_BENCH_DIR" \
+  --postgres-source "$POSTGRES_SOURCE" --version "$NATIVE_VERSION" \
+  --swift-sign-identity "${DEVELOPER_ID_SHA1:?Select a signing identity}" \
+  --out-dir "$input"
+stage="$native/stage-macos-core.mjs"
+inventory=$(node "$stage" --source-dir "$input" --inspect-inventory) || exit 1
+node "$stage" --source-dir "$input" --frozen-inventory-sha256 "$inventory" \
+  --write-inventory "$MLX_BENCH_DIR/signed.json"
+node "$stage" --source-dir "$input" --version "$NATIVE_VERSION" \
+  --frozen-inventory-sha256 "$inventory" --out-dir "$MLX_BENCH_DIR/signed-stage"
+node "$native/prepare-mlx-host-check.mjs" --stage "$MLX_BENCH_DIR/signed-stage" \
+  --inventory "$MLX_BENCH_DIR/signed.json" --sha256 "$inventory" \
+  --out "$MLX_BENCH_DIR/signed-kit"
+COPYFILE_DISABLE=1 tar -cf "$MLX_BENCH_DIR/koed-mlx-host-check.tar" \
+  -C "$MLX_BENCH_DIR/signed-kit" check-mlx-host.sh pins.json runtime.tar.gz
+shasum -a 256 "$MLX_BENCH_DIR/koed-mlx-host-check.tar"
+```
+
+This local inventory supports a rehearsal. For release evidence, use the
+independently reviewed inventory and digest for the exact signed candidate.
+Preparation verifies the archive and its external manifest against that
+inventory. The kit carries the archive and test inputs. Supply the three
+[checkpoint files](../packages/shared/src/embedding-runtime.ts) separately.
+
+On a clean Apple silicon Mac, verify the kit digest against a trusted copy
+before extraction. Use an empty writable directory with a short path for the
+private socket. Disconnect the network. Run from that directory using the
+stock macOS shell. Keep Gatekeeper enabled and record any launch refusal.
+
+```sh
+shasum -a 256 /path/to/koed-mlx-host-check.tar
+# Compare the digest before running these commands.
+tar -xf /path/to/koed-mlx-host-check.tar
+/bin/bash check-mlx-host.sh /path/to/model > result.json
+```
+
+The check refuses detected developer tools or a default network route. It
+verifies model, archive, manifest, executable and shader digests, code
+signature, identifier, hardened runtime and timestamp. It launches the
+extracted Swift child in a temporary home with an empty inherited environment,
+checks Metal health and compares one retrieval query with its position in a
+two-input batch. Require ordered, finite, unit-length 1,024-dimensional
+vectors and agreement of at least 0.9999. Only aggregate results and pins
+are printed. The check cleans up its private files and child process.
+
+Use `--rehearsal` only for development. It skips the host and network checks
+and labels ad-hoc runs separately. Neither rehearsal mode qualifies a host.
+The route and developer-tool checks cannot establish that a machine has a
+clean OS image. Record its provisioning history separately. Test the 26.0
+floor and representative newer Macs before enabling the capability policy.
+
+### Local signed candidate on 20 December 2026
+
+The M2 development Mac (Mac14,2, macOS 26.6.2 build 25G83) passed the
+rehearsal with the signed Swift executable. Its single and batched query
+cosine was 0.999998. The production client also passed authentication, input
+limits, idle exit, concurrent wake and recovery from an interrupted batch.
+A second run used a separately unpacked kit with outbound IP connections
+blocked and read access denied to the build tree, Command Line Tools,
+Xcode, Homebrew, project packages and application sources. Both runs
+returned the same result. The ordinary offline guard rejected the
+development Mac. Changing the expected inventory, archive, manifest,
+executable, shader or model digest prevented
+the test from running. No clean Mac was available. This candidate has no
+notarization, independent inventory approval or release eligibility.
+
+| Signed candidate 1.9.0                        |       Bytes | SHA-256                                                            |
+| --------------------------------------------- | ----------: | ------------------------------------------------------------------ |
+| Canonical inventory (excluding final newline) |     133,856 | `03501ec0e1bbe2460badfcba974ad12fef945b58c9c35c65b9bb70fcf07e5335` |
+| Archive                                       | 110,191,486 | `04365f59d05aa7d0cfd286a6a299b6f6711c4e65d25e3b0a44531fa5921af357` |
+| Manifest                                      |     141,815 | `07ee8324a9bcc79af23f6408939ec5f2e7d6d7dd3b2eae060062f53406e1365f` |
+| Swift executable                              |  40,773,392 | `6566ffdf655f8434c693ddad7acba7cd94df74280d040f98d5dcf524e189fce5` |
+| Metal library                                 | 228,698,048 | `da8b40573bcb7d8520861208958edce7d5a7b69cbcb10691c5ceaaa5d7d43e2c` |
+
+The archive expands to 325,422,519 bytes. The receipt records Swift 6.4,
+SDK 27.0 and source digest
+`b8a65503745a454f38595e6e01ca38dc6454dfab8d5e71d10c9f44448d10a43f`.
+The signed archive recipe is
+`ff88d2f7aaa09f3611a1c4b9173ed9e244ea388dcde8e9f656018cf521d21f8d`.
+
+Two fresh builds matched on recorded inputs, provenance, shader, notices
+and PostgreSQL payload. The two ad-hoc archives had different SHA-256 values,
+`d11767daa45d995b8d534cc05392f6dfb8c2025f7305c8a300db8d19ec01d44a`
+and `d040e834f064239c8966e2d901a8542c078a53b74f7d0a2844711dad6be8181a`.
+The second build path was seven bytes longer. Besides the UUID and signature,
+81 executable bytes differed. Ten immediate values changed by seven, matching
+the source path lengths in MLX, MLXNN and NIOEmbedded. Another 61 instructions
+swapped references between two slots bound to the same `objc_msgSend` symbol.
+Neither executable contained the builder's home, toolchain or temporary
+directory paths. Both builds returned the same query and batch agreement.
+Preserve the full digest for each exact artifact.
+
+### Distribution review
+
+The [locked Swift packages](../apps/embedding-service/native/mlx/Package.resolved)
+include MLX Swift 0.33.0 and MLX Swift LM 3.33.0. The Swift package pins
+[MLX C++ 0.32.4](https://github.com/ml-explore/mlx/tree/36969c094354086e15d2a327a9c50feb20b9cf11)
+and [MLX C](https://github.com/ml-explore/mlx-c/tree/a26f2d584a14ec619ae8db9a09be03becd47598a).
+Assembly verifies both revisions against the locked checkout and records
+them in the recipe. The separate [mlx-metal 0.33.0 wheel](https://pypi.org/project/mlx-metal/0.33.0/)
+supplies only the shader. Its MLX and Metal C++ license files matched the
+bundled texts byte for byte. Qualify these exact inputs together.
+Do not infer the C++ revision from the Swift or shader version.
+
+The archive contains 21 license and notice files (141,206 bytes), including
+the upstream MLX and MLX Swift acknowledgements and the additional header
+attributions. The native inventory records each size and digest. Retain the
+[component notices](#apple-m2-development-evidence) with the archive. The
+[converted checkpoint](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-8bit)
+and [original model](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) list
+Apache 2.0. The host kit excludes model weights and tokenizer files.
+Before distribution, have the release owner review the exact payload,
+[Apache 2.0 redistribution terms](https://www.apache.org/licenses/LICENSE-2.0),
+notices and separate checkpoint delivery. No redistribution approval is
+recorded by the build or test.
 
 ## Exercise local packaged candidates
 
