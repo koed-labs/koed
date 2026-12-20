@@ -47,7 +47,15 @@ Developer team ID. The certificate must be valid for Developer ID Application
 signing, not Apple Distribution. The API key must have access to notarization.
 Never commit or print credentials.
 
-The preparation helper requires the complete set before packaging, decodes the
+The [optional MLX release job](release-promotion.md#swift-mlx-candidates-for-apple-silicon)
+uses the same protected environment. Only its assembly step receives the
+certificate, password and team ID. It imports one matching Developer ID
+Application identity into a temporary keychain, signs the Swift executable
+with a secure timestamp and verifies its team before freezing the files.
+It deletes the keychain and temporary credentials on success or failure.
+This job does not receive the notarization API key or submit an artifact.
+
+The Desktop preparation helper requires the complete set before packaging, decodes the
 API key to an exclusive owner-readable runner-temporary file, and exports only its
 path. Only preparation/packaging steps receive signing secrets. Cleanup runs even
 on failure. electron-builder manages its signing keychain lifecycle. Shared

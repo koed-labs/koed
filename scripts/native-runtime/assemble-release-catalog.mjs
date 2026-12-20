@@ -84,7 +84,11 @@ const names = [
   `koed-native-cuda-${linux.cuda.recipeId}-linux-x64.tar.gz`,
   "native-core-manifest.json",
   "native-cuda-manifest.json",
-  ...cores.flatMap(({ archive, manifestName }) => [archive, manifestName])
+  ...cores.flatMap(({ archive, manifestName }) => [
+    archive,
+    archive + ".sha256",
+    manifestName
+  ])
 ];
 const assets = names.map((name) => ({
   name,

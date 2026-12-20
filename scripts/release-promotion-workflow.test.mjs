@@ -320,3 +320,119 @@ test("versioned Server installer is rendered into the reviewed metadata artifact
     )
   );
 });
+
+test("Swift MLX is opt-in and signs only in the protected freeze job", () => {
+  const { jobs } = parse(release);
+  const config = jobs.release.steps.find((s) => s.id === "release_assets");
+  assert.equal(
+    config.env.RELEASE_MLX,
+    "${{ vars.KOED_RELEASE_MLX || 'false' }}"
+  );
+  assert.match(config.run, /true\|false\).*mlx_enabled=/);
+  const mlx = jobs["frozen-macos-mlx-native-runtime"];
+  assert.equal(mlx.environment, "desktop-release");
+  assert.equal(mlx["runs-on"], "xcode-27");
+  assert.equal(mlx.permissions.contents, "read");
+  assert.match(mlx.if, /github.ref == 'refs\/heads\/main'/);
+  assert.match(mlx.if, /needs.release.outputs.mlx_enabled == 'true'/);
+  assert.equal(mlx.steps[0].with.ref, "${{ github.sha }}");
+  assert.equal(mlx.steps[0].with["persist-credentials"], false);
+  const sign = mlx.steps.find((s) =>
+    s.run?.includes("assemble-signed-mlx.mjs")
+  );
+  assert.deepEqual(
+    mlx.steps.filter((s) => JSON.stringify(s).includes("secrets.")),
+    [sign]
+  );
+  assert.equal(
+    sign.env.DESKTOP_MACOS_CSC_LINK,
+    "${{ secrets.DESKTOP_MACOS_CSC_LINK }}"
+  );
+  assert.doesNotMatch(JSON.stringify(mlx), /APPLE_API_KEY/);
+  const order = [
+    mlx.steps.find((s) => s.name === "Verify frozen macOS inventory"),
+    mlx.steps.find((s) => s.run?.includes("build-swift-mlx.sh")),
+    sign,
+    mlx.steps.find((s) => s.id === "inventory"),
+    mlx.steps.find((s) => s.id === "freeze-upload")
+  ].map((s) => mlx.steps.indexOf(s));
+  assert.ok(order.every((v, i) => v >= 0 && (!i || v > order[i - 1])));
+  const upload = mlx.steps.at(-1).with;
+  assert.equal(upload.name, "koed-private-frozen-macos-mlx-native-runtime");
+  assert.match(upload.path, /approved-macos-inventory\.json/);
+  assert.match(upload.path, /koed-native-runtime-macos-arm64-\*\.tar\.gz/);
+});
+
+test("release requires independent MLX evidence when enabled and shares the catalog with both Desktop builds and CLI", () => {
+  const { jobs } = parse(release);
+  const stage = jobs["macos-native-packages"];
+  assert.ok(stage.needs.includes("frozen-macos-mlx-native-runtime"));
+  for (const [enabled, status] of [
+    ["true", "success"],
+    ["false", "skipped"]
+  ])
+    assert.ok(
+      stage.if.includes(
+        "needs.release.outputs.mlx_enabled == '" +
+          enabled +
+          "' && needs.frozen-macos-mlx-native-runtime.result == '" +
+          status +
+          "'"
+      )
+    );
+  const download = stage.steps.find(
+    (s) => s.name === "Download frozen MLX evidence"
+  );
+  assert.equal(
+    download.with["artifact-ids"],
+    "${{ needs.frozen-macos-mlx-native-runtime.outputs.artifact_id }}"
+  );
+  const verify = stage.steps.find(
+    (s) => s.name === "Verify and stage frozen MLX core"
+  );
+  assert.equal(verify.if, download.if);
+  assert.equal(
+    verify.env.FROZEN_INVENTORY_SHA256,
+    "${{ needs.frozen-macos-mlx-native-runtime.outputs.inventory_sha256 }}"
+  );
+  assert.match(verify.run, /cmp .*frozen-mlx\/approved-macos-inventory.json/);
+  assert.match(
+    stage.steps.find((s) => s.id === "catalog").run,
+    /args\+=\(scratch\/macos-mlx-core\)/
+  );
+  const sources = jobs["reviewed-release-identity"].steps.find(
+    (s) => s.id === "sources"
+  );
+  assert.equal(
+    sources.env.FROZEN_MACOS_MLX_ARTIFACT_ID,
+    "${{ needs.macos-native-packages.outputs.mlx_artifact_id }}"
+  );
+  assert.match(
+    sources.run,
+    /koed-private-frozen-macos-mlx-native-runtime.*expired == false/
+  );
+  const publish = jobs["publish-release"].steps.find(
+    (s) => s.name === "Verify required release assets"
+  );
+  assert.match(publish.run, /native-core-manifest-mlx-macos-arm64.json/);
+  assert.match(
+    publish.run,
+    /koed-native-core-\$recipe-macos-arm64.tar.gz.sha256/
+  );
+  for (const job of [
+    "signed-desktop-release-assets",
+    "linux-desktop-release-assets",
+    "standalone-koed-server-release-assets"
+  ]) {
+    const checks = jobs[job].steps.filter((s) =>
+      s.run?.includes("productionNativeRuntimeCatalog")
+    );
+    assert.equal(checks.length, 2);
+    for (const check of checks)
+      assert.equal(
+        check.env.NATIVE_CATALOG,
+        "${{ needs.macos-native-packages.outputs.catalog }}"
+      );
+    assert.match(checks[1].run, /assert.deepEqual/);
+  }
+});

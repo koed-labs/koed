@@ -109,23 +109,41 @@ and signed Desktop acceptance remains required independently of source cleanup.
 
 ### Swift MLX candidates for Apple silicon
 
-Follow the [qualification record](swift-mlx-qualification.md) before
-adding an MLX release asset. Stage the GGUF core as usual and supply the
-separately frozen MLX directory as the fourth positional argument to
-`scripts/native-runtime/assemble-release-catalog.mjs`. This produces a
-second recipe-addressed archive, checksum and
-`native-core-manifest-mlx-macos-arm64.json`. Its eligibility list starts
-empty. The public workflow continues to assemble the GGUF release only.
+The stable release workflow builds the GGUF core on every Mac release.
+Leave the repository variable `KOED_RELEASE_MLX` unset or set it to
+`false` for GGUF alone. Set it to `true` only after redistribution
+approval and before starting a new release draft. Other values fail
+the build. Keep the setting unchanged when retrying a draft.
 
-A paired release also needs an independent protected artifact named
-`koed-private-frozen-macos-mlx-native-runtime` with the same frozen
-inventory evidence format as the GGUF core. The reviewed build identity
-requires that private artifact for the same workflow run and commit when
-the MLX manifest is present. Keep the inventory out of public assets.
-Candidate verification checks
-each core against its own evidence and requires the published archives
-and manifests to match the compiled catalog. The separate signing,
-notarization and clean-host acceptance steps remain mandatory.
+When enabled, the protected `desktop-release` job verifies the frozen
+GGUF inventory and reuses its PostgreSQL files. It builds the pinned Swift
+executable, checks the Metal library, signs the executable with the
+[Desktop Developer ID](desktop-notarization.md) and verifies the team.
+It freezes the signed tree and its inventory in the private artifact
+`koed-private-frozen-macos-mlx-native-runtime`. The reviewed build
+identity requires both private artifacts from the same run and commit.
+
+The staging job compares the downloaded MLX inventory with the signed
+tree and the digest from the freeze job. It supplies the staged MLX core
+as the fourth argument to `scripts/native-runtime/assemble-release-catalog.mjs`.
+The draft gains a second recipe-addressed archive, its SHA-256 checksum
+and `native-core-manifest-mlx-macos-arm64.json`. Both Mac cores require
+matching checksums. The private inventories stay out of the release.
+
+The CLI and Desktop builds check their embedded catalog against the same
+workflow output. Packaging and the fresh-install default have independent
+controls. Complete [package qualification](swift-mlx-qualification.md),
+including notarization and clean-host acceptance, before enabling the default.
+
+The assembler embeds [the fresh-install policy](../config/mlx-fresh-install.json)
+in `macos.mlx.freshInstall`. Set `enabled` to `true` in a reviewed release
+when ready. The installer checks the host and runs Metal inference before
+activation. Exclusions use exact values from the CPU model and Darwin
+release. For example, `{"cpu":"Apple M2","darwin":"25.6.0"}` excludes
+only that combination. Omit either field to exclude every match of the
+remaining field. Disable the policy to withdraw the default for future
+installs. Retain both pins for existing homes. This policy grants no
+migration or bidirectional switching approvals.
 
 ## Production protection and authorization
 

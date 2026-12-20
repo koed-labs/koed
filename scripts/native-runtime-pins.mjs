@@ -130,6 +130,8 @@ export function verifyDraftNativePins(
       reviewedMacAssets.add(archive + ".sha256");
       reviewedMacAssets.add(manifestName);
       const checksum = hashes.get(archive + ".sha256");
+      if (macos.mlx && !checksum)
+        throw new Error("Missing macOS archive checksum for paired release.");
       if (
         checksum &&
         checksum !==

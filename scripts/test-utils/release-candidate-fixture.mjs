@@ -599,7 +599,18 @@ const addNativeFixture = (
       "swift",
       mlx.archivePayload ?? "swift"
     );
-    catalog.macos.mlx = { core, qualifiedHosts: [] };
+    catalog.macos.mlx = {
+      core,
+      freshInstall: { enabled: false, exclusions: [] },
+      qualifiedHosts: []
+    };
+    for (const pin of [base, core]) {
+      const archive = pin.url.split("/").at(-1);
+      fixture.contents.set(
+        archive + ".sha256",
+        Buffer.from(pin.sha256 + "  " + archive + "\n")
+      );
+    }
   }
   fixture.contents.set(
     "native-runtime-catalog.json",

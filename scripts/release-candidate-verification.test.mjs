@@ -182,9 +182,16 @@ test("paired Mac promotion verifies each archive against its own frozen evidence
   const archive = pin.url.split("/").at(-1);
   const name = archive + ".sha256";
   const wrong = Buffer.from(`${"0".repeat(64)}  ${archive}\n`);
+  const checksumAsset = f.expected.assets.find((asset) => asset.name === name);
+  f.expected.assets = f.expected.assets.filter(
+    (asset) => asset !== checksumAsset
+  );
+  const releaseAsset = f.release.assets.find((asset) => asset.name === name);
+  f.release.assets = f.release.assets.filter((asset) => asset !== releaseAsset);
+  await assert.rejects(verify(), /Missing macOS archive checksum/);
   f.contents.set(name, wrong);
   f.expected.assets.push({ name, sha256: hash(wrong) });
-  f.release.assets.push({ id: 1000, name });
+  f.release.assets.push(releaseAsset);
   await assert.rejects(verify(), /checksum conflicts/);
   const checksum = Buffer.from(`${pin.sha256}  ${archive}\n`);
   f.contents.set(name, checksum);
@@ -1171,6 +1178,8 @@ test("final Desktop ZIP must use the CLI’s reviewed native pins and MLX approv
   const { core, mlx } = catalog.macos;
   const host = { cpu: "Apple M2", darwin: "25.6.0" };
   for (const change of [
+    { freshInstall: { enabled: true, exclusions: [] } },
+    { freshInstall: { enabled: false, exclusions: [host] } },
     { qualifiedHosts: [host] },
     {
       switches: [
