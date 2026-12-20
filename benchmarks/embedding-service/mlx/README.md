@@ -103,6 +103,56 @@ same. Use this flag separately from timing, private vectors and pgvector.
 The [aggregate results](m2-staged-results.json) record both datasets
 and the shared runtime pins.
 
+## CUDA compatibility screen
+
+This untimed experiment compares the public Arena and similar-document
+fixtures separately and together. It uses 76 documents, 72 distinct texts
+and 24 questions. It makes no changes to runtime eligibility. See the
+[A40 results](../../../docs/swift-mlx-qualification.md#cuda-compatibility-screen).
+
+1. Complete the Mac setup above. Use a fresh work directory with the Swift
+   binary, shaders and MLX model. Keep the same workspace build throughout.
+   From the repository root run
+
+   ```sh
+   node "$bench/run.mjs" --swift --cuda-fixture > "$work/baseline.json"
+   ```
+
+   This writes the Mac vectors and labels to `local.json`. The separate
+   `input.json` holds only synthetic inputs, model and runtime pins, public
+   download URLs and server arguments. The exporter rejects all other flags.
+
+2. On an authorised, disposable Linux x64 CUDA host, use an empty private
+   directory with Python 3.10+, curl, tar, nvidia-smi and a free loopback
+   port 18643. Copy only `input.json` and `cuda-probe.py` there. Run
+   `python3 cuda-probe.py`. Use only the trusted file you generated locally.
+   It supplies the download hashes and launch arguments. The probe verifies
+   the archive, manifest, executable and GGUF, checks full GPU offload,
+   then compares single requests and batches of 2, 4 and 8 in both orders.
+   Copy `cuda.json` back to the Mac work directory and release the host.
+3. Use a disposable PostgreSQL instance with pgvector 0.8+ and the `koed`
+   role. Set `KOED_TEST_PG_SOCKET` to its private absolute socket directory,
+   `KOED_TEST_PG_PORT` to its port and `KOED_TEST_PG_DATABASE` to the database
+   with the vector extension installed. Run on the Mac
+
+   ```sh
+   pnpm --filter @koed-labs/db build
+   node --test "$bench"/*.test.mjs
+   node "$bench/cuda-screen.mjs" > "$work/report.json"
+   ```
+
+The scorer checks the input digest on both sides, token IDs, round trips,
+chunk text and vector shape. It requires paired cosine of at least 0.99,
+repeat and batch cosine of at least 0.9999, and the ranking criteria above.
+Across reversed pair assignments each query engine must supply 45–55% of
+its own top-five results. The combined fixture also tests three rotations
+of all three producers. Filtered indexes include 72 out-of-scope query
+copies. Each approximate scan is compared with its own exact scan.
+A failed threshold writes the aggregate report with a nonempty `failures`
+list and exits 1. Missing evidence or an invalid fixture aborts scoring.
+The fixed breadth of 16 is deliberately included to expose incomplete
+searches even when iterative scans pass.
+
 ## What is measured
 
 - The adapter implements the four requests Koed uses. It preserves decomposed

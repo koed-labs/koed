@@ -8,12 +8,13 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { URL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import {
   retrievalArenaCases,
@@ -38,6 +39,7 @@ const { values: flags } = parseArgs({
     timed: { type: "boolean" },
     staged: { type: "boolean" },
     "near-ties": { type: "boolean" },
+    "cuda-fixture": { type: "boolean" },
     pgvector: { type: "boolean" },
     stored: { type: "boolean" },
     swift: { type: "boolean" }
@@ -49,6 +51,11 @@ assert(
   "Use --pgvector only for the untimed Swift fixture"
 );
 const stress = flags["near-ties"];
+const cudaFixture = flags["cuda-fixture"];
+assert(
+  !cudaFixture || (flags.swift && Object.keys(flags).length === 2),
+  "Use --cuda-fixture only with --swift and no other flags"
+);
 assert(
   !stress || (flags.swift && !flags.stored && !flags.timed && !flags.pgvector),
   "Use --near-ties only for standalone untimed Swift compatibility checks"
@@ -96,19 +103,23 @@ const config = resolveEnv({
   KOED_EMBEDDING_MODEL_PATH: gguf
 });
 const logger = createEmbeddingLogger("error", console.error);
-const docs = stress
-  ? nearTies.flatMap((x) => x.docs)
-  : retrievalArenaCorpus.map((x) => x.text);
-const queries = (stress ? nearTies : retrievalArenaCases).map((x) =>
+const arena = stress ? [] : retrievalArenaCases;
+const ties = stress || cudaFixture ? nearTies : [];
+const docs = [
+  ...(stress ? [] : retrievalArenaCorpus.map((x) => x.text)),
+  ...ties.flatMap((x) => x.docs)
+];
+const queries = [...arena, ...ties].map((x) =>
   formatEmbeddingRetrievalQuery(x.question)
 );
-const labels = stress
-  ? nearTies.map((x) => [docs.indexOf(x.docs[x.correct])])
-  : retrievalArenaCases.map((c) =>
-      c.qrels
-        .filter((q) => q.grade > 0 && !q.forbidden)
-        .map((q) => retrievalArenaCorpus.findIndex((d) => d.id === q.itemId))
-    );
+const labels = [
+  ...arena.map((c) =>
+    c.qrels
+      .filter((q) => q.grade > 0 && !q.forbidden)
+      .map((q) => retrievalArenaCorpus.findIndex((d) => d.id === q.itemId))
+  ),
+  ...ties.map((x) => [docs.indexOf(x.docs[x.correct])])
+];
 const special = [
   "漢字と日本語 🧑🏽‍💻 café e\u0301",
   "const π = 3.14;\n\tconsole.log(π)",
@@ -305,6 +316,56 @@ async function sample(runtime) {
 async function compatibility(stored) {
   const a = await withRuntime("gguf", sample);
   const b = await withRuntime("mlx", sample);
+  if (cudaFixture) {
+    // Only the synthetic input file travels to the CUDA host.
+    const pin = JSON.parse(
+      readFileSync(
+        new URL(
+          "../../../config/source-runtime-catalogs.json",
+          import.meta.url
+        ),
+        "utf8"
+      )
+    ).native.cuda;
+    const { artifact: url, defaultArtifactSha256: sha } =
+      resolveSupportedEmbeddingModelConfig();
+    const args = llamaServerArgs(
+      {
+        modelPath: "model.gguf",
+        nCtx: 8192,
+        nThreads: 4,
+        nBatch: 8192,
+        nUbatch: 512,
+        parallel: 1,
+        port: 18643,
+        pooling: "last",
+        promptCacheEnabled: false,
+        embedding: true
+      },
+      { backend: "cuda", device: "CUDA0", gpuLayers: "all" }
+    )
+      .filter((x) => x !== "--log-disable")
+      .concat(["-lv", "4"]);
+    const input = JSON.stringify({
+      docs,
+      queries,
+      special,
+      longText,
+      pin,
+      url,
+      sha,
+      args
+    });
+    const inputSha256 = createHash("sha256").update(input).digest("hex");
+    const save = (name, data) =>
+      writeFileSync(resolve(work, name), data, { flag: "wx", mode: 0o600 });
+    save("input.json", input);
+    save(
+      "local.json",
+      JSON.stringify({ gguf: a, mlx: b, labels, inputSha256 })
+    );
+    return { inputSha256, documents: docs.length, queries: queries.length };
+  }
   // Multiple arena cases reuse identical text under different IDs.
   const unique = docs
     .map((text, i) => (docs.indexOf(text) === i ? i : -1))
@@ -425,12 +486,13 @@ const report = {
     ? createHash("sha256").update(JSON.stringify(nearTies)).digest("hex")
     : retrievalArenaDatasetHash,
   ...(stress ? { fixture: "near-ties" } : {}),
+  ...(cudaFixture ? { fixture: "arena-and-near-ties" } : {}),
   threads: config.llamaNThreads,
   ubatch: config.llamaNUbatch,
   results: flags.timed ? await benchmark() : await compatibility(stored)
 };
 console.log(JSON.stringify(report, null, 2));
-if (!flags.timed) assertParity(report.results);
+if (!flags.timed && !cudaFixture) assertParity(report.results);
 
 async function benchmark() {
   // Reverse the order in the second pair to limit order and thermal effects.

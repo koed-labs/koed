@@ -768,6 +768,67 @@ These bounds apply to the measured vectors and exact cosine ordering with
 a fixed tie-break. Signed binaries, different hardware, approximate search,
 other input distributions and CUDA still require independent qualification.
 
+## CUDA compatibility screen
+
+On 20 December 2026 the [synthetic comparison](../benchmarks/embedding-service/mlx/README.md#cuda-compatibility-screen)
+ran on an Apple M2 and a temporary Runpod A40. **Direct MLX and CUDA
+retrieval passed on this sample. The full screen failed.** This evidence
+does not grant hosted eligibility under [ADR 0071](adr/0071-embedding-space-compatibility.md)
+or affect the Mac release decision.
+
+The Mac used macOS 26.6.2, Swift MLX 8-bit and Metal GGUF Q8_0. Both GGUF
+runtimes used llama.cpp b10514 at `7221e24f5`. The Linux add-on matched the
+catalog archive, manifest and executable inventory. Driver 595.112.07
+offloaded 29/29 layers. The same Qwen3 Embedding 0.6B inputs used last-token
+pooling and 1,024 normalised values. All 106 token sequences and round trips
+matched, as did both chunks of the long input. Minimum MLX/CUDA cosine
+was 0.998497 for documents and 0.998692 for questions.
+
+The combined fixture had 72 distinct texts after removing four duplicates.
+Each row compares exact cosine rankings with Metal GGUF searching its own
+index. Both direct paths kept all 23 labelled hits at five and mean
+reciprocal rank of 0.9217. With reversed MLX/CUDA assignments, MLX queries
+returned 121/240 results from MLX and CUDA queries returned 119/240 from CUDA.
+
+| Query engine | Documents                                            | Same first result | Shared top-five slots |
+| ------------ | ---------------------------------------------------- | ----------------: | --------------------: |
+| Swift MLX    | CUDA GGUF                                            |             24/24 |               119/120 |
+| CUDA GGUF    | Swift MLX                                            |             24/24 |               119/120 |
+| Metal GGUF   | CUDA GGUF                                            |             24/24 |               119/120 |
+| CUDA GGUF    | Metal GGUF                                           |             24/24 |               119/120 |
+| Metal GGUF   | Alternating Metal and CUDA, Metal on even input rows |             23/24 |               119/120 |
+
+Three findings need follow-up before hosted qualification.
+
+- **Repeatability.** Of 192 query comparisons with the first single-input
+  pass, 20 fell below 0.9999 cosine. Repeating singles alone reached
+  0.999708. Each reversed batch size reproduced the same five misses.
+  Repeating the forward batch of four matched the previous batch of four.
+  This points to an order or request-history effect. The cause remains open.
+  Across ten index layouts, all first results held. Reversing each batch size
+  swapped the same two unlabelled items in fifth and sixth place for one
+  question in one three-producer rotation. Labelled hit rate and reciprocal
+  rank held. Isolate request history with fresh processes on the target build.
+- **Near ties.** The 12 similar-document questions kept their first results
+  in every tested layout. The Arena temporal conflict reproduced the earlier
+  reversal. The Metal baseline favoured the superseded decision (grade 1) by
+  0.001056. One alternating index favoured the current decision (grade 3)
+  by 0.000256. Both remained in the top five. This still fails the strict
+  first-result rule. Check the final permission-aware Recall path before
+  considering any change to that rule.
+- **Filtered search.** On PostgreSQL 17.10 and pgvector 0.8.4, each mode
+  covered 720 searches across three query engines and ten index layouts.
+  Fixed HNSW breadth 16 left 247 searches short by 517 slots in total after
+  filtering. Strict iterative scans at 16 and broad scans at 144 each
+  recovered all 3,600 top-five slots from their matching exact scans.
+  No excluded rows escaped the filter. A second disposable database
+  reproduced the counts. Test the actual hosted search settings at scale.
+
+The probe used public synthetic data and a loopback server. It did not test
+hosted permissions, transfers, work ownership, outages or end-to-end Recall.
+The input SHA-256 was `234b0a1cac52a8a6908a809a6b25141f4466cbde939887b1f98017104ad04f54`.
+The CUDA archive SHA-256 was `b63eca8bb05e1ef37e38bcd3d70edda3edb9b0fe984a35e9f18aa77fb4b07188`.
+
 ## Staged Metal comparison
 
 On 18 December 2026 the Apple M2 passed all three local performance checks.

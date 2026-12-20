@@ -63,13 +63,32 @@ async function scan(client, queries, count, filtered, breadth, iterative) {
 }
 
 export async function pgRanking(a, b, unique, labels, reference) {
-  const pool = createDbPool({ connectionString: testDatabase() });
   const queries = { gguf: a.questions, mlx: b.questions };
-  const excluded = [...a.questions, ...b.questions];
-  const count = unique.length;
-  const efSearch = 64;
+  const indexes = {
+    gguf: () => "gguf",
+    mlx: () => "mlx",
+    mixed: (i) => (i % 2 === 1 ? "gguf" : "mlx"),
+    reversed: (i) => (i % 2 === 0 ? "gguf" : "mlx")
+  };
+  const engines = { gguf: a, mlx: b };
+  const layouts = Object.fromEntries(
+    Object.entries(indexes).map(([name, owner]) => [
+      name,
+      unique.map((i) => engines[owner(i)].documents[i])
+    ])
+  );
+  return pgIndexes(queries, layouts, labels, reference, (name, id) =>
+    name === "mixed" || name === "reversed" ? indexes[name](unique[id]) : null
+  );
+}
+
+export async function pgIndexes(queries, layouts, labels, reference, owner) {
+  const excluded = Object.values(queries).flat();
+  const count = reference[0].length;
+  const efSearch = Math.max(64, count + excluded.length);
   const limitedEfSearch = 16;
-  assert(count > limitedEfSearch && count + excluded.length <= efSearch);
+  assert(count > limitedEfSearch && efSearch <= 1000);
+  const pool = createDbPool({ connectionString: testDatabase() });
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -82,14 +101,9 @@ export async function pgRanking(a, b, unique, labels, reference) {
     await client.query(`create temp table arena(id integer primary key, permitted boolean not null, embedding vector(1024) not null) on commit drop;
       create index arena_hnsw on arena using hnsw(embedding vector_cosine_ops)`);
     const cases = {};
-    for (const [name, gguf] of Object.entries({
-      gguf: () => true,
-      mlx: () => false,
-      mixed: (i) => i % 2 === 1,
-      reversed: (i) => i % 2 === 0
-    })) {
+    for (const [name, docs] of Object.entries(layouts)) {
+      assert.equal(docs.length, count);
       await client.query("truncate pg_temp.arena");
-      const docs = unique.map((i) => (gguf(i) ? a : b).documents[i]);
       for (const filtered of [false, true]) {
         const vectors = filtered ? excluded : docs;
         // Exact query copies outrank genuine hits if the filter is lost.
@@ -115,7 +129,13 @@ export async function pgRanking(a, b, unique, labels, reference) {
           const key = (filtered ? "filtered" : "all") + mode;
           const result = (cases[key] ??= {
             scores: {},
-            ownHits: { gguf: 0, mlx: 0 }
+            ...(owner
+              ? {
+                  ownHits: Object.fromEntries(
+                    Object.keys(queries).map((k) => [k, 0])
+                  )
+                }
+              : {})
           });
           for (const [producer, q] of Object.entries(queries)) {
             const ranks = await scan(
@@ -128,7 +148,7 @@ export async function pgRanking(a, b, unique, labels, reference) {
             );
             if (mode === "Exact") exact[producer] = ranks;
             const stats = compare(reference, ranks, labels);
-            if (breadth === limitedEfSearch) {
+            if (breadth) {
               stats.vsExact = compare(exact[producer], ranks);
               const sizes = ranks.map((row) => row.length);
               stats.minCandidates = Math.min(...sizes);
@@ -140,13 +160,11 @@ export async function pgRanking(a, b, unique, labels, reference) {
               );
             }
             result.scores[producer + "-" + name] = stats;
-            if (name === "mixed" || name === "reversed")
+            if (owner)
               for (const row of ranks)
                 result.ownHits[producer] += row
                   .slice(0, 5)
-                  .filter(
-                    (id) => gguf(unique[id]) === (producer === "gguf")
-                  ).length;
+                  .filter((id) => owner(name, id) === producer).length;
           }
         }
       }
