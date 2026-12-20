@@ -84,6 +84,7 @@ export interface KoedServerStatus {
   // while it is stopped or restarting. Its AI Client entries are not an
   // inspection, so they say nothing about the clients' health.
   diagnostic?: true;
+  updateRecoveryPending?: true;
   lifecycle?: {
     state: "running" | "starting" | "stopped" | "unavailable";
     message: string;

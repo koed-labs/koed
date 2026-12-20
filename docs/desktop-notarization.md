@@ -133,7 +133,11 @@ supervisor mode, PID, command, parent PID, and health when services are running.
 2. **Desktop-linked update.** With healthy linked services, download and choose
    **Restart to update**. Confirm active setup or repair is allowed to finish
    before services stop. Verify clean shutdown before replacement and healthy
-   linked services after relaunch without choosing **Start Koed**.
+   linked services after relaunch without choosing **Start Koed**. Run this
+   case with Floating Kin enabled and the main window open. Verify the panel
+   does not hold the outgoing app open, the replacement opens its main window,
+   clicking the Dock icon restores it after closing it to the menu bar, and
+   Floating Kin still follows the saved preference.
 3. **Desktop-enabled daemon update.** With linked services running, select
    **Desktop Settings → Services → Enable daemon mode**. Verify the linked
    supervisor exits cleanly, only one supervisor owns the home, and Desktop

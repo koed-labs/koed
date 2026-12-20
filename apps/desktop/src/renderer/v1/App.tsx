@@ -978,7 +978,9 @@ export function V1App({
       key: (previous?.key ?? 0) + 1
     }));
   const startingKoed =
-    busyCommand === "start" || busyCommand === "start_daemon";
+    status?.updateRecoveryPending === true ||
+    busyCommand === "start" ||
+    busyCommand === "start_daemon";
   const { view: homeView, startupPending } = useHomeStartup(
     status,
     homeEntriesLoaded ? homeEntries : null,

@@ -854,12 +854,17 @@ describe("Desktop manager shared lifecycle", () => {
         /update/i
       );
 
+      let finishVerification!: (ok: boolean) => void;
+      const verification = new Promise<boolean>((done) => {
+        finishVerification = done;
+      });
       const target = harness(
         home,
         () => lifecycleReply(observed.current, true),
         {
           updateGate,
           productVersion: targetVersion,
+          verifyReplacementBundle: () => verification,
           statusReply: async () => ({
             ok: true,
             api: { state: "healthy", url: "http://127.0.0.1:29321" }
@@ -872,9 +877,20 @@ describe("Desktop manager shared lifecycle", () => {
           }
         }
       );
-      await expect(target.manager.resume()).resolves.toMatchObject({
-        ok: true
-      });
+      const restore = target.manager.resume();
+      try {
+        await expect(target.manager.handlers.status()).resolves.toMatchObject({
+          updateRecoveryPending: true,
+          lifecycle: { state: "starting" }
+        });
+        expect(target.spawn).not.toHaveBeenCalled();
+      } finally {
+        finishVerification(true);
+        await expect(restore).resolves.toMatchObject({ ok: true });
+      }
+      await expect(
+        target.manager.handlers.status()
+      ).resolves.not.toHaveProperty("updateRecoveryPending");
       expect(
         updateGate.replacement(paths, {
           ...owner,
