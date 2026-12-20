@@ -1,10 +1,11 @@
 # Swift MLX candidate qualification
 
 [ADR 0031](adr/0031-verified-embedding-acceleration.md) defines the rollout.
-The candidate uses the existing release provider. The published catalog keeps
-the current default until signed Desktop and standalone builds pass on
-representative hardware and the deployment floor. The current precompiled shaders target
-Apple silicon on macOS 26. Earlier macOS releases remain outside this candidate.
+The next stable build includes both Mac cores and defaults to MLX on
+eligible fresh installs. Before approving publication, verify signed
+Desktop and standalone builds on clean Apple silicon Macs running macOS
+26.0 and on representative newer Macs. The precompiled shaders require
+macOS 26 or later.
 
 ## Build a local candidate
 
@@ -114,7 +115,7 @@ Use `--rehearsal` only for development. It skips the host and network checks
 and labels ad-hoc runs separately. Neither rehearsal mode qualifies a host.
 The route and developer-tool checks cannot establish that a machine has a
 clean OS image. Record its provisioning history separately. Test the 26.0
-floor and representative newer Macs before enabling the capability policy.
+floor and representative newer Macs before approving publication.
 
 ### Local signed candidate on 20 December 2026
 
@@ -1014,13 +1015,13 @@ still need clean-host qualification.
 
 ## Release decision
 
-| Environment                                          | Evidence                                                                                                                | Eligible for automatic MLX selection |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| Apple M2, 16 GiB, macOS 26.6.2, local candidate      | Local npm and Electron supervisor, Metal comparison, Recall, recovery and upgrade passed. Signed qualification pending. | No                                   |
-| Signed Desktop and standalone packages on clean Macs | No qualified combinations yet                                                                                           | No                                   |
-| Other Apple silicon chips and OS versions            | Untested                                                                                                                | No                                   |
+| Environment                                          | Evidence                                                                                                                | Release qualification complete |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Apple M2, 16 GiB, macOS 26.6.2, local candidate      | Local npm and Electron supervisor, Metal comparison, Recall, recovery and upgrade passed. Signed qualification pending. | No                             |
+| Signed Desktop and standalone packages on clean Macs | No qualified combinations yet                                                                                           | No                             |
+| Other Apple silicon chips and OS versions            | Untested                                                                                                                | No                             |
 
-No eligible targets yet. The [signed Swift executable](#local-signed-candidate-on-20-december-2026)
+The [signed Swift executable](#local-signed-candidate-on-20-december-2026)
 passed a development rehearsal. The earlier package tests used ad-hoc builds.
 The macOS 26 deployment floor, clean-host behavior, sustained performance,
 signed Desktop and standalone distribution still require qualification.

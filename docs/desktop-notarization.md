@@ -47,7 +47,7 @@ Developer team ID. The certificate must be valid for Developer ID Application
 signing, not Apple Distribution. The API key must have access to notarization.
 Never commit or print credentials.
 
-The [optional MLX release job](release-promotion.md#swift-mlx-candidates-for-apple-silicon)
+The [MLX release job](release-promotion.md#swift-mlx-candidates-for-apple-silicon)
 uses the same protected environment. Only its assembly step receives the
 certificate, password and team ID. It imports one matching Developer ID
 Application identity into a temporary keychain, signs the Swift executable

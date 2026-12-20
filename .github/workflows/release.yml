@@ -22,7 +22,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
-      mlx_enabled: ${{ steps.release_assets.outputs.mlx_enabled }}
       desktop_assets_enabled: ${{ steps.release_assets.outputs.enabled }}
       release_id: ${{ steps.create_release.outputs.release_id || steps.release.outputs.release_id }}
       tag: ${{ steps.product.outputs.tag }}
@@ -112,16 +111,10 @@ jobs:
           EOF
 
       - name: Mark Desktop release assets enabled
-        env:
-          RELEASE_MLX: ${{ vars.KOED_RELEASE_MLX || 'false' }}
         id: release_assets
         if: steps.release.outputs.exists == 'false' || steps.release.outputs.draft == 'true'
         run: |
           # Existing drafts are resumable; asset builders verify exact bytes.
-          case "$RELEASE_MLX" in
-            true|false) echo "mlx_enabled=$RELEASE_MLX" >> "$GITHUB_OUTPUT" ;;
-            *) echo "KOED_RELEASE_MLX must be true or false." >&2; exit 1 ;;
-          esac
           echo "enabled=true" >> "${GITHUB_OUTPUT}"
 
       - name: Create GitHub release
@@ -371,9 +364,9 @@ jobs:
           retention-days: 30
 
   frozen-macos-mlx-native-runtime:
-    name: Build, sign and freeze the optional Swift MLX core
+    name: Build, sign and freeze the Swift MLX core
     needs: [release, frozen-macos-native-runtime]
-    if: github.ref == 'refs/heads/main' && needs.release.outputs.desktop_assets_enabled == 'true' && needs.release.outputs.mlx_enabled == 'true'
+    if: github.ref == 'refs/heads/main' && needs.release.outputs.desktop_assets_enabled == 'true'
     environment: desktop-release
     runs-on: xcode-27
     timeout-minutes: 90
@@ -455,7 +448,7 @@ jobs:
           retention-days: 30
 
   macos-native-packages:
-    name: Stage frozen macOS core and complete native catalog
+    name: Stage frozen macOS cores and complete native catalog
     needs:
       [
         release,
@@ -463,18 +456,12 @@ jobs:
         frozen-macos-native-runtime,
         frozen-macos-mlx-native-runtime
       ]
-    # Only an explicitly disabled MLX build may be skipped.
-    if: >-
-      !cancelled() && needs.release.result == 'success' && needs.release.outputs.desktop_assets_enabled == 'true' &&
-      needs.linux-native-packages.result == 'success' && needs.frozen-macos-native-runtime.result == 'success' &&
-      ((needs.release.outputs.mlx_enabled == 'true' && needs.frozen-macos-mlx-native-runtime.result == 'success') ||
-       (needs.release.outputs.mlx_enabled == 'false' && needs.frozen-macos-mlx-native-runtime.result == 'skipped'))
+    if: needs.release.outputs.desktop_assets_enabled == 'true'
     runs-on: xcode-27
     timeout-minutes: 45
     permissions:
       contents: write
     outputs:
-      mlx_artifact_id: ${{ needs.frozen-macos-mlx-native-runtime.outputs.artifact_id }}
       catalog: ${{ steps.catalog.outputs.catalog }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -500,14 +487,12 @@ jobs:
           mkdir -p scratch
           node scripts/native-runtime/stage-macos-core.mjs --source-dir "${RUNNER_TEMP}/koed-native-runtime-release/koed-runtime" --out-dir scratch/macos-core --version "${{ needs.release.outputs.version }}" --frozen-inventory-sha256 "${FROZEN_INVENTORY_SHA256}"
       - name: Download frozen MLX evidence
-        if: needs.release.outputs.mlx_enabled == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.frozen-macos-mlx-native-runtime.outputs.artifact_id }}
           path: frozen-mlx
           merge-multiple: true
       - name: Verify and stage frozen MLX core
-        if: needs.release.outputs.mlx_enabled == 'true'
         env:
           VERSION: ${{ needs.release.outputs.version }}
           FROZEN_INVENTORY_SHA256: ${{ needs.frozen-macos-mlx-native-runtime.outputs.inventory_sha256 }}
@@ -530,17 +515,11 @@ jobs:
         env:
           LINUX_CATALOG: ${{ needs.linux-native-packages.outputs.catalog }}
           VERSION: ${{ needs.release.outputs.version }}
-          MLX_ENABLED: ${{ needs.release.outputs.mlx_enabled }}
         run: |
           set -euo pipefail
-          args=("$VERSION" scratch/macos-core release-native)
-          if [[ "$MLX_ENABLED" == true ]]; then
-            args+=(scratch/macos-mlx-core)
-          fi
-          node scripts/native-runtime/assemble-release-catalog.mjs "${args[@]}"
-          jq -e --argjson mlx "$MLX_ENABLED" --slurpfile policy config/mlx-fresh-install.json '
-            if $mlx then .macos.mlx.core != null and .macos.mlx.freshInstall == $policy[0] and .macos.mlx.qualifiedHosts == []
-            else .macos.mlx == null end
+          node scripts/native-runtime/assemble-release-catalog.mjs "$VERSION" scratch/macos-core release-native scratch/macos-mlx-core
+          jq -e --slurpfile policy config/mlx-fresh-install.json '
+            .macos.mlx.core != null and .macos.mlx.freshInstall == $policy[0] and .macos.mlx.qualifiedHosts == []
           ' release-native/native-runtime-catalog.json > /dev/null
           echo "catalog=$(jq -c . release-native/native-runtime-catalog.json)" >> "$GITHUB_OUTPUT"
       - name: Upload macOS native release assets
@@ -550,7 +529,8 @@ jobs:
           path: |
             release-native/koed-native-core-*-macos-arm64.tar.gz
             release-native/koed-native-core-*-macos-arm64.tar.gz.sha256
-            release-native/native-core-manifest-*macos-arm64.json
+            release-native/native-core-manifest-macos-arm64.json
+            release-native/native-core-manifest-mlx-macos-arm64.json
             release-native/native-runtime-catalog.json
           if-no-files-found: error
           compression-level: 0
@@ -559,7 +539,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: node scripts/ensure-release-assets.mjs "$TAG" release-native/koed-native-core-*-macos-arm64.tar.gz release-native/koed-native-core-*-macos-arm64.tar.gz.sha256 release-native/native-core-manifest-*macos-arm64.json release-native/native-runtime-catalog.json
+        run: node scripts/ensure-release-assets.mjs "$TAG" release-native/koed-native-core-*-macos-arm64.tar.gz release-native/koed-native-core-*-macos-arm64.tar.gz.sha256 release-native/native-core-manifest-macos-arm64.json release-native/native-core-manifest-mlx-macos-arm64.json release-native/native-runtime-catalog.json
 
   standalone-koed-server-release-assets:
     name: Standalone koed-server release assets (${{ matrix.platform }} ${{ matrix.arch }})
@@ -1229,6 +1209,7 @@ jobs:
         linux-native-packages,
         macos-native-packages,
         frozen-macos-native-runtime,
+        frozen-macos-mlx-native-runtime,
         signed-desktop-release-assets,
         linux-desktop-release-assets,
         privacy-release-qualification
@@ -1254,17 +1235,14 @@ jobs:
         id: sources
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MLX_ENABLED: ${{ needs.release.outputs.mlx_enabled }}
-          FROZEN_MACOS_MLX_ARTIFACT_ID: ${{ needs.macos-native-packages.outputs.mlx_artifact_id }}
+          FROZEN_MACOS_MLX_ARTIFACT_ID: ${{ needs.frozen-macos-mlx-native-runtime.outputs.artifact_id }}
           FROZEN_MACOS_ARTIFACT_ID: ${{ needs.frozen-macos-native-runtime.outputs.artifact_id }}
         run: |
           set -euo pipefail
           mkdir -p scratch
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" > scratch/build-artifacts.json
           jq -e --argjson id "${FROZEN_MACOS_ARTIFACT_ID}" '[.artifacts[] | select(.name == "koed-private-frozen-macos-native-runtime" and .id == $id and .expired == false)] | length == 1' scratch/build-artifacts.json > /dev/null
-          if [[ "$MLX_ENABLED" == true ]]; then
-            jq -e --argjson id "$FROZEN_MACOS_MLX_ARTIFACT_ID" '[.artifacts[] | select(.name == "koed-private-frozen-macos-mlx-native-runtime" and .id == $id and .expired == false)] | length == 1' scratch/build-artifacts.json > /dev/null
-          fi
+          jq -e --argjson id "$FROZEN_MACOS_MLX_ARTIFACT_ID" '[.artifacts[] | select(.name == "koed-private-frozen-macos-mlx-native-runtime" and .id == $id and .expired == false)] | length == 1' scratch/build-artifacts.json > /dev/null
           ids="$(jq -r '[.artifacts[] | select(.name == "koed-component-catalog" or .name == "koed-server-app-runtime-linux-x64" or .name == "koed-server-app-runtime-macos-arm64" or .name == "koed-desktop-final-assets" or .name == "koed-desktop-linux-final-assets" or .name == "koed-linux-native-packages" or .name == "koed-macos-native-packages" or .name == "koed-release-metadata") | .id] | join(",")' scratch/build-artifacts.json)"
           test -n "${ids}"
           echo "ids=${ids}" >> "${GITHUB_OUTPUT}"
@@ -1389,7 +1367,6 @@ jobs:
 
       - name: Verify required release assets
         env:
-          MLX_ENABLED: ${{ needs.release.outputs.mlx_enabled }}
           NATIVE_CATALOG: ${{ needs.macos-native-packages.outputs.catalog }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.release.outputs.release_id }}
@@ -1419,15 +1396,12 @@ jobs:
             done <<< "${assets}"
             return 1
           }
-          if [[ "$MLX_ENABLED" == true ]]; then
-            asset_present "native-core-manifest-mlx-macos-arm64.json"
-            for key in .macos.core .macos.mlx.core; do
-              recipe="$(jq -er "$key.recipeId" <<< "$NATIVE_CATALOG")"
-              [[ "$recipe" =~ ^[a-f0-9]{64}$ ]]
-              asset_present "koed-native-core-$recipe-macos-arm64.tar.gz"
-              asset_present "koed-native-core-$recipe-macos-arm64.tar.gz.sha256"
-            done
-          fi
+          for key in .macos.core .macos.mlx.core; do
+            recipe="$(jq -er "$key.recipeId" <<< "$NATIVE_CATALOG")"
+            [[ "$recipe" =~ ^[a-f0-9]{64}$ ]]
+            asset_present "koed-native-core-$recipe-macos-arm64.tar.gz"
+            asset_present "koed-native-core-$recipe-macos-arm64.tar.gz.sha256"
+          done
           for pattern in \
             "component-manifest-hashes.json" \
             "koed-server-${VERSION}-linux-x64.tar.gz" \
@@ -1460,6 +1434,7 @@ jobs:
             "native-runtime-catalog.json" \
             "native-core-manifest.json" \
             "native-core-manifest-macos-arm64.json" \
+            "native-core-manifest-mlx-macos-arm64.json" \
             "native-cuda-manifest.json" \
             "koed-native-core-*-linux-x64.tar.gz" \
             "koed-native-core-*-macos-arm64.tar.gz" \

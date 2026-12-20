@@ -109,13 +109,11 @@ and signed Desktop acceptance remains required independently of source cleanup.
 
 ### Swift MLX candidates for Apple silicon
 
-The stable release workflow builds the GGUF core on every Mac release.
-Leave the repository variable `KOED_RELEASE_MLX` unset or set it to
-`false` for GGUF alone. Set it to `true` only after redistribution
-approval and before starting a new release draft. Other values fail
-the build. Keep the setting unchanged when retrying a draft.
+Every stable release build from `main` requires both the GGUF and Swift
+MLX cores for macOS. Record redistribution approval for the runtime and
+model delivery before starting the release draft.
 
-When enabled, the protected `desktop-release` job verifies the frozen
+The protected `desktop-release` job verifies the frozen
 GGUF inventory and reuses its PostgreSQL files. It builds the pinned Swift
 executable, checks the Metal library, signs the executable with the
 [Desktop Developer ID](desktop-notarization.md) and verifies the team.
@@ -131,14 +129,14 @@ and `native-core-manifest-mlx-macos-arm64.json`. Both Mac cores require
 matching checksums. The private inventories stay out of the release.
 
 The CLI and Desktop builds check their embedded catalog against the same
-workflow output. Packaging and the fresh-install default have independent
-controls. Complete [package qualification](swift-mlx-qualification.md),
-including notarization and clean-host acceptance, before enabling the default.
+workflow output. Complete [package qualification](swift-mlx-qualification.md),
+including notarization and clean-host acceptance, before production approval.
 
-The assembler embeds [the fresh-install policy](../config/mlx-fresh-install.json)
-in `macos.mlx.freshInstall`. Set `enabled` to `true` in a reviewed release
-when ready. The installer checks the host and runs Metal inference before
-activation. Exclusions use exact values from the CPU model and Darwin
+The assembler embeds the enabled [fresh-install policy](../config/mlx-fresh-install.json)
+in `macos.mlx.freshInstall`. On fresh Apple silicon installations running
+macOS 26 or later, the installer defaults to MLX after verifying Metal,
+the model and inference. Existing homes keep their selected runtime.
+Exclusions use exact values from the CPU model and Darwin
 release. For example, `{"cpu":"Apple M2","darwin":"25.6.0"}` excludes
 only that combination. Omit either field to exclude every match of the
 remaining field. Disable the policy to withdraw the default for future

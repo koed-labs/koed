@@ -16,7 +16,7 @@ Status: Accepted.
 > Revision (18 December 2026) — [ADR 0071](0071-embedding-space-compatibility.md)
 > replaces the one-way migration model with a runtime preference for qualified
 > embedding spaces. The [current candidate](../swift-mlx-qualification.md)
-> implements a narrower local switch. The public default remains llama-server.
+> implements a narrower local switch.
 
 Related decisions:
 
@@ -63,7 +63,7 @@ patches and new chips, even when the same verified runtime works. Instead,
 qualify the signed release on representative Macs, including the macOS 26
 deployment floor. Require package verification, startup, inference, idle unload
 and wake, upgrade, repair and recovery checks for both Desktop and standalone
-delivery. A passing development rehearsal alone cannot enable the default.
+delivery. A development rehearsal alone cannot qualify a release for publication.
 
 On a fresh bundled-local installation, automatic or Metal processing can
 select Swift MLX only when the reviewed release enables it. The installer
@@ -203,12 +203,13 @@ A passing local switch cannot establish reverse, legacy, sync or CUDA support.
 
 ### Packaging
 
-The macOS release catalog retains a CPU-capable GGUF core. Both cores
-carry the same PostgreSQL and pgvector versions. When MLX ships, the
-assembler embeds the [reviewed policy](../../config/mlx-fresh-install.json)
-as `macos.mlx.freshInstall`. Missing or disabled policy keeps the GGUF
-default. Each exclusion names a CPU model, a Darwin version or both. All
-specified fields must match. An empty exclusion list blocks no hosts.
+Every new macOS release requires both Swift MLX and a CPU-capable GGUF
+core. Both carry the same PostgreSQL and pgvector versions. The assembler
+embeds the [reviewed policy](../../config/mlx-fresh-install.json) as
+`macos.mlx.freshInstall`. The next release enables MLX by default on
+eligible fresh Macs. Missing or disabled policy keeps the GGUF default.
+Each exclusion names a CPU model, a Darwin version or both. All specified
+fields must match. An empty exclusion list blocks no hosts.
 
 To withdraw the default, disable the policy in a subsequent release and
 retain the MLX pin for existing homes. The earlier `qualifiedHosts` entries

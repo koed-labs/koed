@@ -1754,19 +1754,18 @@ agreement. It is manual hardware validation and does not run in normal CI.
 
 ### Swift MLX release candidates
 
-The normal installer continues to use llama-server. An Apple silicon release
-candidate can supply a verified Swift MLX core through the same release
-provider. The current shader build requires macOS 26. It has no public
-selection switch. The [qualification procedure](swift-mlx-qualification.md)
-describes the isolated test setup.
+The next stable release includes both Swift MLX and GGUF. The CLI and
+Desktop use the same installer and default to MLX on eligible fresh Macs.
+Existing installs keep their selected runtime. See the
+[qualification procedure](swift-mlx-qualification.md) for release checks.
 
-On a qualified fresh Mac, Desktop recommends **Metal acceleration with MLX**
+On an eligible fresh Mac, Desktop recommends **Metal acceleration with MLX**
 in the hardware step. **CPU processing** selects GGUF. Each option shows the
 combined runtime and embedding model download size in decimal MB. Selecting a
 card updates the model summary. **Continue** applies the choice and starts
 setup. Operator-managed settings remain read-only.
 
-When a release enables the default, Koed checks for native Apple silicon,
+Before offering MLX, Koed checks for native Apple silicon,
 macOS 26 or later, a working Metal device and command queue, and any
 [release exclusions](release-promotion.md#swift-mlx-candidates-for-apple-silicon).
 New chips and macOS patches do not need individual approval for fresh setup.

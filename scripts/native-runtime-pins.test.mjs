@@ -443,16 +443,9 @@ test("candidate binds schema 2 macOS and Linux pins to reviewed release bytes", 
           encoding: "utf8"
         }
       );
-    const assembled = assemble();
-    assert.equal(assembled.status, 0, assembled.stderr);
-    assert.deepEqual(
-      JSON.parse(
-        readFileSync(resolve(linuxDir, "native-runtime-catalog.json"))
-      ),
-      catalog
-    );
-    // A second, independently pinned Mac payload must coexist with GGUF
-    // without silently enabling a new automatic default.
+    const missingMlx = assemble();
+    assert.notEqual(missingMlx.status, 0);
+    assert.match(missingMlx.stderr, /<MLX candidate directory>/);
     const swiftDir = resolve(f.root, "assembly-swift");
     mkdirSync(resolve(swiftDir, "koed-runtime"), { recursive: true });
     const recipe = { fixture: "mlx" };
@@ -502,7 +495,9 @@ test("candidate binds schema 2 macOS and Linux pins to reviewed release bytes", 
     const paired = JSON.parse(
       readFileSync(resolve(linuxDir, "native-runtime-catalog.json"))
     );
+    assert.deepEqual(paired.linux, catalog.linux);
     assert.deepEqual(paired.macos.core, macCore);
+    assert.equal(paired.macos.mlx.freshInstall.enabled, true);
     assert.deepEqual(paired.macos.mlx.qualifiedHosts, []);
     assert.deepEqual(
       paired.macos.mlx.freshInstall,
@@ -518,11 +513,12 @@ test("candidate binds schema 2 macOS and Linux pins to reviewed release bytes", 
     }
     writeFileSync(resolve(swiftDir, archive), "corrupt");
     assert.notEqual(assemble(swiftDir).status, 0);
+    writeFileSync(resolve(swiftDir, archive), payload);
     writeFileSync(
       resolve(macDir, "koed-runtime/native-core-manifest.json"),
       "altered"
     );
-    assert.notEqual(assemble().status, 0);
+    assert.notEqual(assemble(swiftDir).status, 0);
     f.contents.set(
       "native-runtime-catalog.json",
       Buffer.from(JSON.stringify(catalog))

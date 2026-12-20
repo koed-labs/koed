@@ -7,9 +7,14 @@ import {
 import { sha256File } from "./manifest-lib.mjs";
 
 const [version, macosDir, releaseDir, mlxDir] = process.argv.slice(2);
-if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !macosDir || !releaseDir)
+if (
+  !/^\d+\.\d+\.\d+$/.test(version ?? "") ||
+  !macosDir ||
+  !releaseDir ||
+  !mlxDir
+)
   throw new Error(
-    "Usage: assemble-release-catalog.mjs <version> <macOS core directory> <Linux release directory> [MLX candidate directory]"
+    "Usage: assemble-release-catalog.mjs <version> <macOS core directory> <Linux release directory> <MLX candidate directory>"
   );
 const linux = JSON.parse(process.env.LINUX_CATALOG ?? "null");
 function readCore(directory, manifestName) {
@@ -36,31 +41,22 @@ function readCore(directory, manifestName) {
 }
 
 const mac = readCore(macosDir, "native-core-manifest-macos-arm64.json");
-const mlx = mlxDir
-  ? readCore(mlxDir, "native-core-manifest-mlx-macos-arm64.json")
-  : null;
-const cores = mlx ? [mac, mlx] : [mac];
+const mlx = readCore(mlxDir, "native-core-manifest-mlx-macos-arm64.json");
+const cores = [mac, mlx];
 const macos = {
   schemaVersion: 1,
   minimumCoreVersion: mac.pin.runtimeVersion,
   core: mac.pin,
-  ...(mlx
-    ? {
-        mlx: {
-          core: mlx.pin,
-          freshInstall: JSON.parse(
-            readFileSync(
-              resolve(
-                import.meta.dirname,
-                "../../config/mlx-fresh-install.json"
-              ),
-              "utf8"
-            )
-          ),
-          qualifiedHosts: []
-        }
-      }
-    : {}),
+  mlx: {
+    core: mlx.pin,
+    freshInstall: JSON.parse(
+      readFileSync(
+        resolve(import.meta.dirname, "../../config/mlx-fresh-install.json"),
+        "utf8"
+      )
+    ),
+    qualifiedHosts: []
+  },
   cuda: null
 };
 const catalog = createCompiledNativeCatalog(linux, macos);
