@@ -42,6 +42,22 @@
   margin: 0;
   line-height: 1.4;
 }
+.desktop-update-notice [data-slot="progress-label"] {
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.desktop-update-notice [data-slot="progress-value"] {
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--v1-accent-text);
+}
+.desktop-update-notice [data-slot="progress-track"] {
+  height: 6px;
+  background: var(--v1-accent-soft);
+}
+.desktop-update-notice [data-slot="progress-indicator"] {
+  background: var(--v1-accent-text);
+}
 .desktop-update-notice-close {
   display: grid;
   place-items: center;

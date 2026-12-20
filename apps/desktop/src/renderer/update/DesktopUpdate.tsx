@@ -2,6 +2,9 @@ import { useCallback, useState } from "react";
 import {
   Badge,
   Button,
+  Progress,
+  ProgressLabel,
+  ProgressValue,
   SidebarMenuButton,
   SidebarMenuItem
 } from "@koed-labs/ui";
@@ -215,6 +218,7 @@ export function DesktopUpdateNotice({
     setDismissed(version);
   }, [version]);
   if (!view || dismissed === version) return null;
+  const downloading = view.phase === "downloading";
   return (
     <section
       className="desktop-update-notice"
@@ -232,24 +236,33 @@ export function DesktopUpdateNotice({
           <X aria-hidden="true" />
         </button>
       </header>
-      <p>
-        {view.phase === "available"
-          ? `Koed ${version} is ready to download. You have ${update.state?.installedVersion}.`
-          : view.status}
-      </p>
+      {downloading ? (
+        <Progress value={view.percent}>
+          <ProgressLabel>Koed {version}</ProgressLabel>
+          <ProgressValue />
+        </Progress>
+      ) : (
+        <p>
+          {view.phase === "available"
+            ? `Koed ${version} is ready to download. You have ${update.state?.installedVersion}.`
+            : view.status}
+        </p>
+      )}
       {view.note ? (
         <p role={view.error ? "alert" : "status"}>{view.note}</p>
       ) : null}
-      <div className="desktop-update-actions">
-        <button
-          type="button"
-          className="desktop-update-button desktop-update-button-primary"
-          disabled={!view.action || update.busy}
-          onClick={() => void view.action?.()}
-        >
-          <view.Icon aria-hidden="true" /> {view.label}
-        </button>
-      </div>
+      {!downloading && (
+        <div className="desktop-update-actions">
+          <button
+            type="button"
+            className="desktop-update-button desktop-update-button-primary"
+            disabled={!view.action || update.busy}
+            onClick={() => void view.action?.()}
+          >
+            <view.Icon aria-hidden="true" /> {view.label}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
