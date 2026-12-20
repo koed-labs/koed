@@ -50,19 +50,14 @@ function describeUpdate(update: DesktopUpdateController | undefined) {
   const error =
     update.error ??
     (phase === "blocked" || phase === "failed" ? transfer?.message : undefined);
-  const message =
+  const note =
     error ??
     transfer?.message ??
     (phase === "restart_required"
       ? "The update is staged. Quit Koed, then open it again from Applications."
       : undefined);
-  const note =
-    message ??
-    (phase === "ready"
-      ? "Restarting pauses local services managed by this Desktop, including its daemon, then restores them."
-      : undefined);
   const percent = transfer?.percent ?? 0;
-  const base = { version, inApp, phase, percent, error, message, note };
+  const base = { version, inApp, phase, percent, error, note };
   switch (phase) {
     case "downloading":
       return {
@@ -251,8 +246,8 @@ export function DesktopUpdateNotice({
             : view.status}
         </p>
       )}
-      {view.message ? (
-        <p role={view.error ? "alert" : "status"}>{view.message}</p>
+      {view.note ? (
+        <p role={view.error ? "alert" : "status"}>{view.note}</p>
       ) : null}
       {!downloading && (
         <div className="desktop-update-actions">

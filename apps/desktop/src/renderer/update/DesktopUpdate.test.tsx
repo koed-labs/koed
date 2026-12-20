@@ -324,6 +324,10 @@ describe("Desktop update notice", () => {
     );
     await act(async () => button("Retry download").click());
     expect(download).toHaveBeenCalledTimes(1);
+    await show({ phase: "ready", percent: 100 });
+    expect(container.textContent).toContain("Koed 0.11.0 is ready to install");
+    expect(container.querySelector('p[role="status"]')).toBeNull();
+    expect(button("Restart to update").disabled).toBe(false);
     await show({
       phase: "blocked",
       percent: 100,
@@ -395,9 +399,7 @@ describe("Desktop update notice", () => {
     await show({ phase: "ready", percent: 100 });
     expect(container.querySelector('[role="progressbar"]')).toBeNull();
     expect(container.textContent).toContain("Koed 1.10.1 is ready to install");
-    expect(container.textContent).not.toContain(
-      "Restarting pauses local services"
-    );
+    expect(container.querySelector('p[role="status"]')).toBeNull();
     expect(install).not.toHaveBeenCalled();
     const restart = container.querySelector<HTMLButtonElement>(
       ".desktop-update-button"
