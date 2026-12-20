@@ -62,9 +62,16 @@ const result = await manager.install(
   }
 );
 assert(result.changed);
-for (const phase of ["checking", "downloading", "verifying", "activating"])
+for (const phase of [
+  "checking",
+  "downloading",
+  "verifying",
+  "inference",
+  "activating"
+])
   assert(phases.has(phase));
 assert.equal(result.snapshot.model.runtimeKind, "swift-mlx");
 assert.equal(result.snapshot.model.key, mlxModelKey);
 assert.equal(manager.runtimeStatus().state, "installed");
-assert.equal(result.snapshot.model.present, false);
+assert.equal(result.snapshot.model.present, true);
+assert.equal(result.validation, "inference");

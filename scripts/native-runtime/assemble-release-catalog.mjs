@@ -44,8 +44,23 @@ const macos = {
   schemaVersion: 1,
   minimumCoreVersion: mac.pin.runtimeVersion,
   core: mac.pin,
-  // Staging a candidate never authorizes a new-install default.
-  ...(mlx ? { mlx: { core: mlx.pin, qualifiedHosts: [] } } : {}),
+  ...(mlx
+    ? {
+        mlx: {
+          core: mlx.pin,
+          freshInstall: JSON.parse(
+            readFileSync(
+              resolve(
+                import.meta.dirname,
+                "../../config/mlx-fresh-install.json"
+              ),
+              "utf8"
+            )
+          ),
+          qualifiedHosts: []
+        }
+      }
+    : {}),
   cuda: null
 };
 const catalog = createCompiledNativeCatalog(linux, macos);

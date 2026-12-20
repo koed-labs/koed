@@ -4,6 +4,10 @@
 
 Status: Accepted.
 
+> Revision (20 December 2026) — Fresh MLX installations use a release
+> policy and local capability checks. Exact chip and Darwin approvals
+> remain separate for switches on populated installations.
+
 > Supersession (4 November 2026): [ADR 0067](0067-independent-linux-native-runtime.md)
 > permits an independently versioned CPU core and optional CUDA add-on. The
 > combined Linux artifact remains supported during the transition. The
@@ -52,18 +56,38 @@ The Embedding Service retains its scheduling, chunking and HTTP contracts.
 Runtime selection is separate from the acceleration policy (`auto`, `cpu`,
 `metal` or `cuda`). The default policy is `auto`.
 
-For new installations on qualified Apple silicon Macs, `auto` selects native Swift MLX on Metal
-with the pinned Qwen3-Embedding-0.6B 8-bit weights, configuration and tokenizer.
-The installer provisions the executable and matching Metal shader library
-without requiring Python or a local build. It does not provision llama-server
-or GGUF as a standby. Macs outside the qualified OS and hardware range keep
-the existing llama-server path. Linux, WSL, Docker and Operator-managed
-external services retain their existing runtime choices.
+### Capability-based selection on a fresh Mac
 
-Qualify each MLX release on supported Apple silicon targets with verified
-packaging, startup, inference, idle unload and wake, and upgrade and recovery
-tests. The macOS 26 prototype alone does not establish compatibility across
-Koed's supported macOS range.
+An exact chip and Darwin allowlist requires new approvals for routine OS
+patches and new chips, even when the same verified runtime works. Instead,
+qualify the signed release on representative Macs, including the macOS 26
+deployment floor. Require package verification, startup, inference, idle unload
+and wake, upgrade, repair and recovery checks for both Desktop and standalone
+delivery. A passing development rehearsal alone cannot enable the default.
+
+On a fresh bundled-local installation, automatic or Metal processing can
+select Swift MLX only when the reviewed release enables it. The installer
+requires a native arm64 macOS process and macOS 26 or later (Darwin 25+).
+It checks release exclusions and asks Metal for a default device and a
+command queue before offering MLX. A blocked or inconclusive probe leaves
+the usual GGUF path available. A new chip or OS patch needs no new entry.
+
+The initial choice is provisional. The installer stages only the selected
+core. For MLX it verifies the pinned executable, matching Metal library and
+Qwen3-Embedding-0.6B 8-bit weights, configuration and tokenizer. It checks
+device discovery and runs two local inputs through the staged Swift server.
+Only successful Metal inference and a final eligibility check allow activation.
+A failed check after staging stops setup with no selection change. Users can
+retry or explicitly choose CPU. No standby GGUF download is required.
+
+The trade-off is a larger first installation step and the possibility of a
+new platform regression. The release can exclude affected hosts while
+preserving the default elsewhere. Existing homes retain their recorded
+runtime. Existing data, explicit CPU processing, custom model or executable
+overrides, and Operator-managed external services stay on their established
+paths. Linux, WSL and Docker retain their existing choices. Fresh eligibility
+does not authorize a switch, mixed Recall, work reuse or import under
+[ADR 0071](0071-embedding-space-compatibility.md).
 
 Desktop persists one bounded local inference preference: `auto` enables
 compatible acceleration and `cpu` disables it. Service-specific Operator
@@ -179,12 +203,17 @@ A passing local switch cannot establish reverse, legacy, sync or CUDA support.
 
 ### Packaging
 
-The macOS release catalog retains a CPU-capable GGUF core. A separately
-pinned MLX core can list the Apple chip and Darwin version pairs that passed
-qualification for that build. Both cores carry the same PostgreSQL and
-pgvector versions. A new installation obtains only its selected core.
-Removing a pair from the list withdraws the default for future installations.
-Keep the trusted MLX pin for updates to existing MLX homes.
+The macOS release catalog retains a CPU-capable GGUF core. Both cores
+carry the same PostgreSQL and pgvector versions. When MLX ships, the
+assembler embeds the [reviewed policy](../../config/mlx-fresh-install.json)
+as `macos.mlx.freshInstall`. Missing or disabled policy keeps the GGUF
+default. Each exclusion names a CPU model, a Darwin version or both. All
+specified fields must match. An empty exclusion list blocks no hosts.
+
+To withdraw the default, disable the policy in a subsequent release and
+retain the MLX pin for existing homes. The earlier `qualifiedHosts` entries
+apply only to explicitly approved one-way migration. The `switches` entries
+govern bidirectional changes independently.
 
 The native selection receipt identifies the runtime and the model bundle.
 Each MLX start verifies the checkpoint, including the tokenizer. The

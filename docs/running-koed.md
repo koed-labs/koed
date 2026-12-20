@@ -1766,9 +1766,16 @@ combined runtime and embedding model download size in decimal MB. Selecting a
 card updates the model summary. **Continue** applies the choice and starts
 setup. Operator-managed settings remain read-only.
 
-The recommendation requires a matching release catalog entry for the chip and
-macOS build. Detecting Metal alone does not qualify a Mac. Existing GGUF
-installations keep GGUF through automatic setup, upgrades and repairs.
+When a release enables the default, Koed checks for native Apple silicon,
+macOS 26 or later, a working Metal device and command queue, and any
+[release exclusions](release-promotion.md#swift-mlx-candidates-for-apple-silicon).
+New chips and macOS patches do not need individual approval for fresh setup.
+If the initial check fails, the existing GGUF path remains available.
+
+For a new MLX selection, `runtime install` also downloads or reuses the pinned
+model. Koed verifies the model and tests Metal inference before activation.
+If verification fails, retry setup or choose CPU processing. Koed keeps
+existing GGUF installations on GGUF during automatic setup, upgrades and repairs.
 
 #### Compare embedding contracts
 

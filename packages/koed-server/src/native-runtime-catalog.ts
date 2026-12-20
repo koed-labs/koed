@@ -206,6 +206,32 @@ const macCorePin = z
     );
   }, "Native macOS core URL does not identify the retained recipe release.");
 
+// This policy is compiled into the same reviewed catalog as the payload.
+// Missing policy means no new MLX installs. An exclusion matches all fields supplied.
+const freshMlxInstall = z
+  .object({
+    enabled: z.boolean(),
+    exclusions: z
+      .array(
+        z
+          .object({
+            cpu: z
+              .string()
+              .regex(/^Apple [A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/)
+              .max(100)
+              .optional(),
+            darwin: version.optional()
+          })
+          .strict()
+          .refine(
+            ({ cpu, darwin }) => !!cpu || !!darwin,
+            "Specify a CPU or Darwin release to exclude."
+          )
+      )
+      .max(128)
+  })
+  .strict();
+
 const macCatalog = z
   .object({
     schemaVersion: z.literal(1),
@@ -214,6 +240,7 @@ const macCatalog = z
     mlx: z
       .object({
         core: macCorePin,
+        freshInstall: freshMlxInstall.optional(),
         // Approval for a populated home is independent of fresh defaults.
         switches: z
           .array(
@@ -230,8 +257,8 @@ const macCatalog = z
           )
           .max(384)
           .optional(),
-        // Approval applies only to this exact archive and host pair. An empty
-        // matrix withdraws new installs without stranding existing selections.
+        // Legacy one-way migration grants only. Never use these host pairs
+        // as authority for fresh installation or bidirectional switching.
         qualifiedHosts: z
           .array(
             z

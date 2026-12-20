@@ -102,8 +102,7 @@ export async function configureSwitchFixture(catalog) {
   const { core, mlx } = catalog.macos;
   catalog.macos.minimumCoreVersion = core.runtimeVersion;
   const host = { cpu: cpus()[0].model, darwin: darwinRelease() };
-  mlx.qualifiedHosts =
-    process.env.MLX_SWITCH_TEST === "mlx-metal" ? [host] : [];
+  mlx.freshInstall.enabled = process.env.MLX_SWITCH_TEST === "mlx-metal";
   const destinations = ["gguf-metal", "gguf-cpu"];
   if (release !== "withdraw") destinations.push("mlx-metal");
   mlx.switches = destinations.map((target) => ({

@@ -1058,7 +1058,9 @@ policy, or full URLs containing customer content.
 - `KOED_EMBEDDING_LLAMA_SERVER_BIN`: llama-server executable for the native bundled-local Embedding Service. Defaults to `KOED_HOME/runtime/llama.cpp/llama-server`, then packaged Desktop resources when running packaged Desktop, with source-checkout `vendor/llama.cpp/llama-server` only as a development fallback; the Docker default `EMBEDDING_LLAMA_SERVER_BINARY=/opt/llama.cpp/llama-server` is ignored for native auto-detection unless overridden with this setting.
 - `KOED_EMBEDDING_ACCELERATION`: embedding acceleration policy: `auto`, `cpu`, `metal`, or `cuda`. Native bundled-local runs default to `auto`; CPU Docker Compose defaults to `cpu`. `auto` prefers Metal on Apple Silicon and CUDA on Linux/WSL when the selected llama-server reports a compatible device, then falls back visibly to CPU. Explicit GPU policies fail instead of falling back.
   In a [qualified Swift MLX build](swift-mlx-qualification.md), a fresh
-  eligible Apple silicon home uses MLX on Metal under automatic selection.
+  bundled-local home uses MLX when the release enables it, native Apple
+  silicon runs macOS 26 or later, Metal passes verification and no release
+  exclusion applies. See [Mac setup](running-koed.md#swift-mlx-release-candidates).
   An existing native receipt takes priority over new-install defaults.
   MLX requires the pinned directory and Metal. A failed launch keeps that
   selection. Use the [CPU transition procedure](running-koed.md#swift-mlx-release-candidates)

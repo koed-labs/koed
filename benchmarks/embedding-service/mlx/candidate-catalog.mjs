@@ -1,4 +1,3 @@
-import { cpus, release } from "node:os";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import process from "node:process";
@@ -45,13 +44,14 @@ export const catalog = {
   linux: null,
   macos: {
     schemaVersion: 1,
-    minimumCoreVersion: tag && gguf ? gguf.runtimeVersion : core.runtimeVersion,
+    minimumCoreVersion: gguf?.runtimeVersion ?? core.runtimeVersion,
     core: gguf ?? core,
     ...(gguf && process.env.MLX_UPGRADE_TEST !== "legacy"
       ? {
           mlx: {
             core,
-            qualifiedHosts: [{ cpu: cpus()[0].model, darwin: release() }]
+            freshInstall: { enabled: true, exclusions: [] },
+            qualifiedHosts: []
           }
         }
       : {}),

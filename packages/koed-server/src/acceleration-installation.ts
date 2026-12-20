@@ -224,7 +224,9 @@ export function createAccelerationInstaller(
                       "mlx-metal": "Checking MLX on Metal…",
                       "gguf-cpu": "Checking GGUF inference on CPU…"
                     }[switchTarget]
-                  : "Checking GPU offload and CPU/GPU embedding agreement…",
+                  : choice.mode === "core"
+                    ? "Checking MLX on Metal…"
+                    : "Checking GPU offload and CPU/GPU embedding agreement…",
                 activating: "Activating the verified runtime…"
               }[phase]
             })
@@ -239,7 +241,7 @@ export function createAccelerationInstaller(
               : "unknown";
         if (choice.mode === "switch-mlx" || choice.mode === "switch-embedding")
           return { snapshot, validation: "inference", changed: result.changed };
-        snapshot.cuda.validation = validation;
+        if (choice.mode === "cuda") snapshot.cuda.validation = validation;
         return { snapshot, validation, changed: result.changed };
       } catch (error) {
         inspector.invalidate();

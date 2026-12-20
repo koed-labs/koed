@@ -16,6 +16,7 @@ import {
   stageAutoPreference,
   settleCpuPreference
 } from "./config.js";
+import { metalDeviceAvailable } from "./metal-device.js";
 import { assertMlxPolicy } from "./embedding-selection.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -150,7 +151,7 @@ function assertMlxTarget(
   assertMlxPolicy(environment, policy);
 }
 
-// Fresh installs use only the compiled approval matrix. Always repair an
+// The capability policy applies only to fresh installs. Always repair an
 // existing runtime in its recorded format, even after eligibility withdrawal.
 export function plannedNativeCore(
   catalog: NativeRuntimeCatalog,
@@ -158,7 +159,8 @@ export function plannedNativeCore(
   paths: KoedServerPaths,
   environment: NodeJS.ProcessEnv,
   policy: string,
-  host?: { cpu: string; darwin: string }
+  host?: { cpu: string; darwin: string },
+  checkMetal = metalDeviceAvailable
 ): NativeCorePin {
   if (!("mlx" in catalog) || !catalog.mlx) return catalog.core;
   if (selected)
@@ -185,12 +187,29 @@ export function plannedNativeCore(
   } catch {
     return catalog.core;
   }
-  const target = host ?? { cpu: cpus()[0]?.model, darwin: kernelRelease() };
-  return catalog.mlx.qualifiedHosts.some(
-    (item) => item.cpu === target.cpu && item.darwin === target.darwin
+  const fresh = catalog.mlx.freshInstall;
+  if (
+    !fresh?.enabled ||
+    process.platform !== "darwin" ||
+    process.arch !== "arm64"
   )
-    ? catalog.mlx.core
-    : catalog.core;
+    return catalog.core;
+  // macOS 26 starts at Darwin 25. A native arm64 process excludes Rosetta.
+  const darwin = host?.darwin ?? kernelRelease();
+  if (!/^\d+\.\d+\.\d+$/.test(darwin) || Number(darwin.split(".")[0]) < 25)
+    return catalog.core;
+  if (fresh.exclusions.length) {
+    const cpu = host?.cpu ?? cpus()[0]?.model;
+    if (
+      fresh.exclusions.some(
+        (rule) =>
+          (!rule.cpu || !cpu || rule.cpu === cpu) &&
+          (!rule.darwin || rule.darwin === darwin)
+      )
+    )
+      return catalog.core;
+  }
+  return checkMetal() ? catalog.mlx.core : catalog.core;
 }
 
 export function collectReleaseRuntimeStatus(
@@ -201,28 +220,37 @@ export function collectReleaseRuntimeStatus(
   const policy = embeddingPolicy(paths, environment);
   const catalog = getNativeRuntimeCatalog();
   const selected = readNativeSelection(paths, catalog);
-  const planned = plannedNativeCore(
-    catalog,
-    selected?.pin,
-    paths,
-    environment,
-    policy
-  );
+  // Share the actual probe result with Desktop, including a failed check.
+  // Existing homes and deployments without an MLX policy never need this probe.
+  let metalAvailable: boolean | undefined;
+  const plan = (preference: string) =>
+    plannedNativeCore(
+      catalog,
+      selected?.pin,
+      paths,
+      environment,
+      preference,
+      undefined,
+      () => (metalAvailable ??= metalDeviceAvailable())
+    );
+  const planned = plan(policy);
   if (!selected) {
     // A saved CPU choice changes the selected core, not the provider that
     // supplies it. Check what automatic processing would select in this home.
     const paired =
       "mlx" in catalog &&
       catalog.mlx &&
-      (policy === "cpu"
-        ? plannedNativeCore(catalog, undefined, paths, environment, "auto")
-        : planned) === catalog.mlx.core
+      (policy === "cpu" ? plan("auto") : planned) === catalog.mlx.core
         ? catalog.mlx
         : undefined;
+    const downloadBytes =
+      planned.archiveBytes +
+      ("swiftMlx" in planned.components ? mlxModelBytes : 0);
     return {
       ok: false,
       provider: "release",
       state: "missing",
+      ...(metalAvailable === undefined ? {} : { metalAvailable }),
       ...(paired
         ? {
             freshMacSetup: {
@@ -233,8 +261,8 @@ export function collectReleaseRuntimeStatus(
         : {}),
       embeddingRuntime:
         "swiftMlx" in planned.components ? "swift-mlx" : "llama-server",
-      downloadBytes: planned.archiveBytes,
-      requiredFreeBytes: planned.archiveBytes + planned.expandedBytes + reserve,
+      downloadBytes,
+      requiredFreeBytes: downloadBytes + planned.expandedBytes + reserve,
       pinnedCoreId: planned.recipeId,
       installedCudaId: null,
       pinnedCudaId: catalog.cuda?.recipeId ?? null,
@@ -620,10 +648,24 @@ export async function installReleaseRuntime(
     throw new Error(
       "The retained CUDA add-on is missing. Inspect the native store before retrying."
     );
-  const downloadBytes = missing.reduce((n, a) => n + a.archiveBytes, 0);
+  const freshMlx = !before.previousId && "swiftMlx" in pin.components;
+  const targetModel =
+    (freshMlx || before.migration) && "swiftMlx" in pin.components
+      ? mlxManifest(paths.modelsDir)
+      : undefined;
+  const modelBytes =
+    before.migration?.modelBytes ??
+    (targetModel &&
+    (await mlxBundleStatus(targetModel, signal)).state !== "installed"
+      ? mlxModelBytes
+      : 0);
+  const downloadBytes = missing.reduce(
+    (n, a) => n + a.archiveBytes,
+    modelBytes
+  );
   const required = missing.reduce(
     (n, a) => n + a.expandedBytes,
-    reserve + downloadBytes + (before.migration?.modelBytes ?? 0)
+    reserve + downloadBytes
   );
   const disk = statfsSync(store, { bigint: true });
   if (disk.bavail * disk.bsize < BigInt(required))
@@ -647,11 +689,7 @@ export async function installReleaseRuntime(
       );
       downloaded += asset.archiveBytes;
     }
-    const targetModel =
-      before.migration && "swiftMlx" in pin.components
-        ? mlxManifest(paths.modelsDir)
-        : undefined;
-    if (targetModel && before.migration?.modelBytes) {
+    if (targetModel && modelBytes) {
       const result = await installMlxBundle(targetModel, {
         signal,
         onProgress: (event) => {
@@ -659,7 +697,7 @@ export async function installReleaseRuntime(
             options.progress?.({
               phase: "mlx-model",
               transferredBytes: downloaded + (event.completedBytes ?? 0),
-              totalBytes: downloadBytes + mlxModelBytes
+              totalBytes: downloadBytes
             });
         }
       });
@@ -726,7 +764,9 @@ export async function installReleaseRuntime(
         } catch (cause) {
           signal.throwIfAborted();
           throw new MigrationBlocked(
-            "Koed couldn’t run MLX on this Mac. You’re still using GGUF.",
+            freshMlx
+              ? "Koed couldn’t verify MLX on this Mac. Retry setup or choose CPU processing."
+              : "Koed couldn’t run MLX on this Mac. You’re still using GGUF.",
             { cause }
           );
         }
@@ -757,10 +797,27 @@ export async function installReleaseRuntime(
             if (signal.aborted) throw error;
             throw preservedCudaFailure(error, choice, policy);
           })
-        : undefined;
+        : targetModel
+          ? {
+              ok: true as const,
+              scope: "inference" as const,
+              message: "Verified Swift MLX inference on Metal."
+            }
+          : undefined;
       signal.throwIfAborted();
       options.phase?.("activating");
       signal.throwIfAborted();
+      if (freshMlx) {
+        // A failed probe, new Operator override or newly populated home must
+        // never commit a different runtime after the download was approved.
+        await options.assertConfiguration?.();
+        const latest = await plan();
+        signal.throwIfAborted();
+        if (latest.selected || latest.pin.recipeId !== pin.recipeId)
+          throw new Error(
+            "MLX eligibility changed. Check the runtime and retry setup."
+          );
+      }
       if ((targetModel || ggufModel) && selected) {
         await options.assertConfiguration?.();
         await plan(before.migration);
@@ -784,15 +841,17 @@ export async function installReleaseRuntime(
       } else activateNativeSelection(paths, next.id);
       const warning = recordStatus(paths, next.id);
       const dropped = choice === "preserve" && selected?.cuda && !cuda;
-      const message = targetModel
-        ? "Verified MLX on Metal. Existing GGUF memories are searchable without re-embedding. Run koed start when ready."
-        : consent?.target === "gguf-metal"
-          ? "Verified GGUF on Metal. Existing memories remain searchable. Run koed start when ready."
-          : ggufModel
-            ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
-            : dropped
-              ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
-              : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
+      const message = freshMlx
+        ? "Verified Swift MLX and the embedding model on Metal. Run koed start when ready."
+        : targetModel
+          ? "Verified MLX on Metal. Existing GGUF memories are searchable without re-embedding. Run koed start when ready."
+          : consent?.target === "gguf-metal"
+            ? "Verified GGUF on Metal. Existing memories remain searchable. Run koed start when ready."
+            : ggufModel
+              ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
+              : dropped
+                ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
+                : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
       return {
         ok: true,
         provider: "release",
@@ -962,6 +1021,7 @@ async function validateMlxInference(
     resolve(root, "mlx/koed-mlx-server"),
     ["--validate", realpathSync(modelPath)],
     {
+      timeoutMs: 45_000,
       cwd: root,
       signal,
       env: { PATH: "/usr/bin:/bin", LANG: "C" }

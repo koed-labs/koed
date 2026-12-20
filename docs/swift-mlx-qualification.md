@@ -2,8 +2,8 @@
 
 [ADR 0031](adr/0031-verified-embedding-acceleration.md) defines the rollout.
 The candidate uses the existing release provider. The published catalog keeps
-the current default until signed Desktop and standalone builds pass on the
-specific host and OS combination. The current precompiled shaders target
+the current default until signed Desktop and standalone builds pass on
+representative hardware and the deployment floor. The current precompiled shaders target
 Apple silicon on macOS 26. Earlier macOS releases remain outside this candidate.
 
 ## Build a local candidate
@@ -331,8 +331,9 @@ for the running platform and architecture. Inspection never executes code
 from the downloaded ZIP. Linux promotion uses the reviewed build evidence.
 
 A local paired-package fixture passed with matching catalogs. Recomputing
-the ZIP digest did not admit a missing catalog, an extra fresh-install host,
-an extra MLX-to-GGUF CPU switch, a modified host list or a selector that
+the ZIP digest did not admit a missing catalog, a changed fresh-install
+policy or exclusion list, an extra MLX-to-GGUF CPU switch, a modified
+migration host list or a selector that
 bypassed the catalog. An ASAR containing the rebuilt Server also passed with
 test approvals for MLX Metal, GGUF Metal and GGUF CPU. Removing only the
 return to GGUF Metal caused rejection. These checks detect package drift.
@@ -996,6 +997,21 @@ counts input tokens before padding and EOS. These short measurements on one
 development Mac support signed release testing. Sustained throughput, other
 Macs and the deployment floor remain unverified.
 
+## Fresh-install capability rehearsal
+
+On the development M2 running macOS 26.6.2, the shared installer used a
+test catalog with the capability policy enabled and no chip approvals.
+The Desktop setup harness and source CLI used a disposable home each,
+the signed 1.9.0 MLX core, the staged 1.7.0 GGUF alternative and local
+checkpoint files. The Metal device and command queue check passed.
+The installer verified the model and ran the two-input Swift inference
+check before activation. Desktop also exercised cancellation and low disk
+space. A second CLI install with downloads blocked reused the selection
+and downloaded zero bytes. Neither installation needed a GGUF standby.
+
+This rehearsal used local fixtures. Signed Desktop and standalone packages
+still need clean-host qualification.
+
 ## Release decision
 
 | Environment                                          | Evidence                                                                                                                | Eligible for automatic MLX selection |
@@ -1004,11 +1020,15 @@ Macs and the deployment floor remain unverified.
 | Signed Desktop and standalone packages on clean Macs | No qualified combinations yet                                                                                           | No                                   |
 | Other Apple silicon chips and OS versions            | Untested                                                                                                                | No                                   |
 
-No eligible targets yet. The local development build has an ad-hoc signature.
+No eligible targets yet. The [signed Swift executable](#local-signed-candidate-on-20-december-2026)
+passed a development rehearsal. The earlier package tests used ad-hoc builds.
 The macOS 26 deployment floor, clean-host behavior, sustained performance,
 signed Desktop and standalone distribution still require qualification.
 A release with an MLX pin must retain the GGUF core and provide separate
-reviewed MLX archive, manifest and frozen inventory evidence. Only include
-passing chip and Darwin version pairs in `macos.mlx.qualifiedHosts`. To
-withdraw automatic selection, publish an empty list while retaining the
-reviewed pins for existing installations.
+reviewed MLX archive, manifest and frozen inventory evidence. Test the
+[capability policy](adr/0031-verified-embedding-acceleration.md#capability-based-selection-on-a-fresh-mac)
+on the deployment floor and representative newer Macs. Include unavailable
+Metal, an excluded host, a failed inference check and a successful offline
+restart. Record the signed pins and any exceptions. A new chip or OS patch
+requires no additional allowlist entry. Withdraw the default by disabling
+`macos.mlx.freshInstall.enabled` while retaining both reviewed pins.

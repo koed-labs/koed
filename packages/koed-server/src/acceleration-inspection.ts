@@ -169,7 +169,9 @@ function inspectFreshMacSetup(
   if (process.platform !== "darwin" || process.arch !== "arm64") return;
   try {
     const plan = collectReleaseRuntimeStatus(paths, environment);
-    return "freshMacSetup" in plan ? plan.freshMacSetup : undefined;
+    return "metalAvailable" in plan || "freshMacSetup" in plan
+      ? plan
+      : undefined;
   } catch {
     // A source build without release pins or an existing legacy provider
     // still supports ordinary Metal/CPU selection.
@@ -288,16 +290,18 @@ export function createAccelerationInspector(options: {
     const cpuTransition = model.bundle
       ? previewCpuTransition(paths, getNativeRuntimeCatalog(), environment)
       : undefined;
-    const freshMacSetup =
+    const macPlan =
       !external && selectedId === null
         ? inspectFreshMacSetup(paths, environment)
         : undefined;
+    const freshMacSetup = macPlan?.freshMacSetup;
     const configurationKey = JSON.stringify([
       fileStamp(paths.serverConfigPath),
       model.key,
       model.filename,
       model.sha256,
       cpuTransition?.allowed,
+      macPlan?.metalAvailable,
       freshMacSetup,
       environment.KOED_EMBEDDING_MODEL_PATH,
       environment.CUDA_VISIBLE_DEVICES,
@@ -319,7 +323,9 @@ export function createAccelerationInspector(options: {
       cached = {
         key: inspectionKey,
         value: (async () => ({
-          hardware: await inspectAccelerationHardware(environment),
+          hardware: await inspectAccelerationHardware(environment, {
+            metalAvailable: macPlan?.metalAvailable
+          }),
           cuda: inspectAccelerationPackage(paths),
           model: {
             key: model.key,

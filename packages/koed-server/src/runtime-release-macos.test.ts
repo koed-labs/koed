@@ -21,6 +21,7 @@ import {
   calculateRuntimeRequirements,
   resolveEffectiveRuntimeConfig
 } from "./effective-runtime-config.js";
+import * as metal from "./metal-device.js";
 import * as os from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -262,6 +263,28 @@ describe("synthetic macOS release lifecycle", () => {
       migration.standardMigrationDatabase({ KOED_POSTGRES_BIN_DIR: "/custom" })
     ).toBe(false);
   });
+  function cachedMlx(paths: ReturnType<typeof resolveKoedServerPaths>) {
+    const manifest = bundle.mlxManifest(paths.modelsDir);
+    mkdirSync(manifest.modelPath, { recursive: true });
+    const status = {
+      manifest,
+      modelPath: manifest.modelPath,
+      state: "installed" as const,
+      message: "Verified"
+    };
+    const check = vi.spyOn(bundle, "mlxBundleStatus").mockResolvedValue(status);
+    const install = vi
+      .spyOn(bundle, "installMlxBundle")
+      .mockResolvedValue({ ...status, ok: true });
+    const probe = vi
+      .spyOn(command, "nativeCommand")
+      .mockImplementation(async (_, args) =>
+        args[0] === "--validate"
+          ? "Swift MLX Metal inference verified"
+          : "Metal0: synthetic"
+      );
+    return { manifest, check, install, probe };
+  }
   function pairedMac() {
     const source = fixture("1.0.0"),
       target = fixture("1.1.0", { mlx: true });
@@ -272,7 +295,10 @@ describe("synthetic macOS release lifecycle", () => {
       KOED_HOME: resolve(temp, "fresh"),
       KOED_REPO_ROOT: temp
     });
-    const bundle = (qualifiedHosts: (typeof host)[]) =>
+    const bundle = (freshInstall?: {
+      enabled: boolean;
+      exclusions: Partial<typeof host>[];
+    }) =>
       catalogModule.selectNativeRuntimeCatalog(
         {
           schemaVersion: 2,
@@ -282,13 +308,13 @@ describe("synthetic macOS release lifecycle", () => {
             minimumCoreVersion: "1.0.0",
             core: gguf,
             cuda: null,
-            mlx: { core: swift, qualifiedHosts }
+            mlx: { core: swift, qualifiedHosts: [host], freshInstall }
           }
         },
         "darwin",
         "arm64"
       );
-    const catalog = bundle([host]);
+    const catalog = bundle({ enabled: true, exclusions: [] });
     if (!("mlx" in catalog) || !catalog.mlx)
       throw new Error("Expected a Mac catalog with MLX");
     return {
@@ -788,6 +814,7 @@ describe("synthetic macOS release lifecycle", () => {
   });
   it("exposes the same fresh Mac choices in Desktop inspection and release setup", async () => {
     const { catalog, paths, host, gguf, swift } = pairedMac();
+    const probe = vi.spyOn(metal, "metalDeviceAvailable").mockReturnValue(true);
     vi.spyOn(os, "cpus").mockReturnValue([{ model: host.cpu } as os.CpuInfo]);
     vi.mocked(os.release).mockReturnValue(host.darwin);
     vi.spyOn(catalogModule, "getNativeRuntimeCatalog").mockReturnValue(catalog);
@@ -797,6 +824,7 @@ describe("synthetic macOS release lifecycle", () => {
     };
     expect(collectReleaseRuntimeStatus(paths, {})).toMatchObject({
       embeddingRuntime: "swift-mlx",
+      downloadBytes: freshMacSetup.mlxDownloadBytes,
       freshMacSetup
     });
     expect(
@@ -813,7 +841,14 @@ describe("synthetic macOS release lifecycle", () => {
       paths,
       environment: () => environment
     });
+    probe.mockReturnValue(false);
+    const unsupported = await management.inspect(true);
+    expect(unsupported.freshMacSetup).toBeUndefined();
+    expect(unsupported.hardware.state).toBe("unavailable");
+    expect(management.runtimeStatus().embeddingRuntime).toBe("llama-server");
+    probe.mockReturnValue(true);
     const initial = await management.inspect();
+    expect(initial.revision).not.toBe(unsupported.revision);
     expect(initial.freshMacSetup).toEqual(freshMacSetup);
     expect(management.runtimeStatus()).toMatchObject({
       pairedMac: true,
@@ -853,7 +888,8 @@ describe("synthetic macOS release lifecycle", () => {
       "freshMacSetup"
     );
   });
-  it("pins fresh installs to qualified hosts and retains recorded formats after withdrawal", () => {
+  it("uses Metal capability across chip and OS releases and preserves existing selections", () => {
+    const probe = vi.spyOn(metal, "metalDeviceAvailable").mockReturnValue(true);
     const { catalog, paths, host, gguf, swift, bundle } = pairedMac();
     const plan = (policy = "auto", env: NodeJS.ProcessEnv = {}) =>
       plannedNativeCore(catalog, undefined, paths, env, policy, host);
@@ -866,25 +902,154 @@ describe("synthetic macOS release lifecycle", () => {
       { KOED_EMBEDDING_DEVICE: "Metal0" }
     ])
       expect(plan("auto", env)).toEqual(gguf);
-    expect(
-      plannedNativeCore(catalog, undefined, paths, {}, "auto", {
-        ...host,
-        darwin: "25.5.0"
-      })
-    ).toEqual(gguf);
+    const future = { cpu: "Apple M8 Ultra", darwin: "28.2.1" };
+    for (const where of [
+      future,
+      { ...host, darwin: "25.0.0" },
+      { ...host, darwin: "25.6.1" }
+    ])
+      expect(
+        plannedNativeCore(catalog, undefined, paths, {}, "auto", where)
+      ).toEqual(swift);
+    probe.mockReturnValue(false);
+    expect(plan()).toEqual(gguf);
+    expect(plan("metal")).toEqual(gguf);
+    probe.mockClear().mockReturnValue(true);
+    for (const darwin of ["24.9.0", "25", "bogus"])
+      expect(
+        plannedNativeCore(catalog, undefined, paths, {}, "auto", {
+          ...host,
+          darwin
+        })
+      ).toEqual(gguf);
     expect(plannedNativeCore(catalog, gguf, paths, {}, "auto", host)).toEqual(
       gguf
     );
+    for (const off of [bundle(), bundle({ enabled: false, exclusions: [] })]) {
+      expect(
+        plannedNativeCore(off, undefined, paths, {}, "auto", host)
+      ).toEqual(gguf);
+      expect(plannedNativeCore(off, swift, paths, {}, "auto", host)).toEqual(
+        swift
+      );
+    }
+    expect(probe).not.toHaveBeenCalled();
+    for (const rule of [host, { cpu: host.cpu }, { darwin: host.darwin }]) {
+      const blocked = bundle({ enabled: true, exclusions: [rule] });
+      expect(
+        plannedNativeCore(blocked, undefined, paths, {}, "auto", host)
+      ).toEqual(gguf);
+      expect(
+        plannedNativeCore(blocked, undefined, paths, {}, "auto", future)
+      ).toEqual(swift);
+      expect(
+        plannedNativeCore(blocked, swift, paths, {}, "auto", host)
+      ).toEqual(swift);
+    }
+    const exact = bundle({ enabled: true, exclusions: [host] });
     expect(
-      plannedNativeCore(bundle([]), undefined, paths, {}, "auto", host)
-    ).toEqual(gguf);
-    expect(
-      plannedNativeCore(bundle([]), swift, paths, {}, "auto", host)
+      plannedNativeCore(exact, undefined, paths, {}, "auto", {
+        ...host,
+        darwin: "25.6.1"
+      })
     ).toEqual(swift);
-    expect(() => bundle([{ ...host, darwin: "24.0.0" }])).toThrow();
+    expect(
+      plannedNativeCore(exact, undefined, paths, {}, "auto", {
+        ...host,
+        cpu: "Apple M3"
+      })
+    ).toEqual(swift);
+    for (const invalid of [{}, { cpu: "*" }, { darwin: "25.*" }])
+      expect(() => bundle({ enabled: true, exclusions: [invalid] })).toThrow();
+    Object.defineProperty(process, "arch", {
+      value: "x64",
+      configurable: true
+    });
+    expect(plan()).toEqual(gguf);
+    Object.defineProperty(process, "arch", {
+      value: "arm64",
+      configurable: true
+    });
     mkdirSync(paths.postgresDataDir, { recursive: true });
     writeFileSync(resolve(paths.postgresDataDir, "PG_VERSION"), "17");
     expect(plan()).toEqual(gguf);
+  });
+  it("commits fresh MLX only after pinned model and Metal inference checks, and rechecks eligibility", async () => {
+    const { catalog, host, paths, swift, target } = pairedMac();
+    vi.mocked(os.release).mockReturnValue(host.darwin);
+    const available = vi
+      .spyOn(metal, "metalDeviceAvailable")
+      .mockReturnValue(true);
+    vi.spyOn(catalogModule, "getNativeRuntimeCatalog").mockReturnValue(catalog);
+    const downloadCore = vi
+      .spyOn(download, "fetchBounded")
+      .mockImplementation(async (url, dest) => {
+        expect(url).toBe(swift.url);
+        copyFileSync(target.archive, dest);
+      });
+    const { check, install, manifest, probe } = cachedMlx(paths);
+    const environment = {
+      KOED_HOME: paths.koedHome,
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const phases: string[] = [];
+    const run = () =>
+      installReleaseRuntime(paths, {
+        environment,
+        phase: (p) => phases.push(p)
+      });
+    check
+      .mockResolvedValueOnce({
+        manifest,
+        modelPath: manifest.modelPath,
+        state: "missing",
+        message: "Missing"
+      })
+      .mockResolvedValueOnce({
+        manifest,
+        modelPath: manifest.modelPath,
+        state: "checksum_mismatch",
+        message: "Changed"
+      });
+    await expect(run()).rejects.toThrow("checkpoint failed verification");
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(probe.mock.calls.some(([, args]) => args[0] === "--validate")).toBe(
+      false
+    );
+    expect(currentNativeId(paths)).toBeNull();
+    probe.mockResolvedValue("Metal0: device alone");
+    await expect(run()).rejects.toThrow("couldn’t verify MLX");
+    expect(currentNativeId(paths)).toBeNull();
+    probe.mockImplementation(async (_, args) => {
+      if (args[0] !== "--validate") return "Metal0: device";
+      available.mockReturnValue(false);
+      return "Swift MLX Metal inference verified";
+    });
+    await expect(run()).rejects.toThrow("eligibility changed");
+    expect(currentNativeId(paths)).toBeNull();
+    available.mockReturnValue(true);
+    probe.mockImplementation(async (_, args) =>
+      args[0] === "--validate"
+        ? "Swift MLX Metal inference verified"
+        : "Metal0: device"
+    );
+    phases.length = 0;
+    const result = await run();
+    expect(result).toMatchObject({
+      ok: true,
+      validation: { scope: "inference" },
+      downloadedBytes: 0,
+      coreId: swift.recipeId
+    });
+    expect(phases).toEqual([
+      "checking",
+      "verifying",
+      "inference",
+      "activating"
+    ]);
+    expect(currentNativeId(paths)).toBe(result.selectionId);
+    expect(downloadCore).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledTimes(1);
   });
   it("keeps MLX through failed CPU staging and blocks existing databases", async () => {
     vi.mocked(os.release).mockReturnValue("25.6.0");
@@ -908,6 +1073,7 @@ describe("synthetic macOS release lifecycle", () => {
       KOED_DEPENDENCY_MODE: "bundled-local"
     };
     const paths = resolveKoedServerPaths(environment);
+    cachedMlx(paths);
     const initial = await installReleaseRuntime(paths, { environment });
     const options = { environment, confirmCpuSwitch: initial.selectionId };
     catalog.mockReturnValue(gguf.catalog);
@@ -1005,9 +1171,6 @@ describe("synthetic macOS release lifecycle", () => {
       .mockImplementation(async (_url, destination) => {
         copyFileSync(archive, destination);
       });
-    const probes = vi
-      .spyOn(command, "nativeCommand")
-      .mockResolvedValue("Metal0: synthetic GPU");
     const environment = {
       KOED_HOME: resolve(temp, "home"),
       KOED_DEPENDENCY_MODE: "bundled-local"
@@ -1023,10 +1186,14 @@ describe("synthetic macOS release lifecycle", () => {
       })
     ).rejects.toThrow("requires Metal");
     expect(downloadCore).not.toHaveBeenCalled();
+    const { probe: probes, check, manifest, install } = cachedMlx(paths);
     expect(await installReleaseRuntime(paths, { environment })).toMatchObject({
       ok: true,
       changed: true
     });
+    check.mockRestore();
+    install.mockRestore();
+    rmSync(manifest.modelPath, { recursive: true });
     expect(probes.mock.calls.map(([path]) => path)).toContainEqual(
       expect.stringContaining("mlx/koed-mlx-server")
     );

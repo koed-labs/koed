@@ -312,6 +312,10 @@ test("compiled release catalog requires valid Linux CUDA and macOS core pins", (
   );
   const mlx = {
     core: swift,
+    freshInstall: {
+      enabled: true,
+      exclusions: [{ cpu: "Apple M3 Pro", darwin: "25.0.1" }]
+    },
     qualifiedHosts: [{ cpu: "Apple M2", darwin: "25.6.0" }]
   };
   assert.deepEqual(
@@ -500,7 +504,18 @@ test("candidate binds schema 2 macOS and Linux pins to reviewed release bytes", 
     );
     assert.deepEqual(paired.macos.core, macCore);
     assert.deepEqual(paired.macos.mlx.qualifiedHosts, []);
+    assert.deepEqual(
+      paired.macos.mlx.freshInstall,
+      JSON.parse(readFileSync(resolve("config/mlx-fresh-install.json"), "utf8"))
+    );
     assert.equal(paired.macos.mlx.core.recipeId, recipeId);
+    for (const pin of [paired.macos.core, paired.macos.mlx.core]) {
+      const name = pin.url.split("/").at(-1);
+      assert.equal(
+        readFileSync(resolve(linuxDir, name + ".sha256"), "utf8"),
+        pin.sha256 + "  " + name + "\n"
+      );
+    }
     writeFileSync(resolve(swiftDir, archive), "corrupt");
     assert.notEqual(assemble(swiftDir).status, 0);
     writeFileSync(

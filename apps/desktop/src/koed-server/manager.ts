@@ -1967,8 +1967,8 @@ export const createKoedServerManager = ({
       usesExternalModels()
     )
       return established;
-    // The supervisor owns the release catalog, including the qualified host
-    // matrix. Both options on a qualified Mac come from the same provider.
+    // The supervisor checks the release policy and local Metal capability.
+    // Both choices on an eligible Mac use the same provider.
     const plan = objectValue(await releaseRuntimeStatus());
     return selectDesktopRuntimeProvider({
       ...options,
