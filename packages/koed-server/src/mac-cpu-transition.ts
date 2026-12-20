@@ -7,7 +7,10 @@ import {
   mkdtempSync
 } from "node:fs";
 import { resolve } from "node:path";
-import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
+import {
+  embeddingArtifactEnvKeys,
+  resolveSupportedEmbeddingModelConfig
+} from "@koed-labs/shared";
 import { assertDirectoryChain } from "./generation-lifecycle.js";
 import { fetchBounded, type DownloadProgress } from "./bounded-download.js";
 import { resolveKoedServerConfig } from "./config.js";
@@ -58,7 +61,7 @@ export function previewCpuTransition(
       "PRIVACY_RUNTIME_PROVIDER",
       "KOED_EMBEDDING_MODEL_PATH",
       "KOED_EMBEDDING_MODEL_URL",
-      "KOED_EMBEDDING_MODEL_SHA256",
+      ...embeddingArtifactEnvKeys,
       "KOED_EMBEDDING_LLAMA_SERVER_BIN",
       "KOED_EMBEDDING_DEVICE",
       "LLAMA_SERVER_BINARY",

@@ -5,7 +5,7 @@ import {
   type SpawnSyncReturns
 } from "node:child_process";
 import type { KoedServerComponentStatus } from "./types.js";
-import type { KoedServerPaths } from "./paths.js";
+import { postgresDataDirectory, type KoedServerPaths } from "./paths.js";
 import {
   canUseSourceCheckoutFallback,
   resolvePackagedKoedRuntimeRoot,
@@ -145,9 +145,7 @@ export const resolveLocalPostgresRuntimePaths = (
     trim(environment.KOED_BUNDLED_POSTGRES_PASSWORD) ??
     "koed-local-postgres";
   return {
-    dataDir: resolve(
-      trim(environment.KOED_POSTGRES_DATA_DIR) ?? paths.postgresDataDir
-    ),
+    dataDir: postgresDataDirectory(paths, environment),
     runDir: resolve(
       trim(environment.KOED_POSTGRES_RUN_DIR) ?? paths.postgresRunDir
     ),

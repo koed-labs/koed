@@ -1771,10 +1771,21 @@ macOS 26 or later, a working Metal device and command queue, and any
 New chips and macOS patches do not need individual approval for fresh setup.
 If the initial check fails, the existing GGUF path remains available.
 
-For a new MLX selection, `runtime install` also downloads or reuses the pinned
-model. Koed verifies the model and tests Metal inference before activation.
-If verification fails, retry setup or choose CPU processing. Koed keeps
-existing GGUF installations on GGUF during automatic setup, upgrades and repairs.
+Koed checks the PostgreSQL data directory, including any
+`KOED_POSTGRES_DATA_DIR` override, before treating a home as new. It checks
+again before activation. Existing GGUF installations keep GGUF during
+automatic setup, upgrades and repairs.
+
+For a new MLX selection, `runtime install` downloads or reuses the pinned
+model. Downloads time out after 30 seconds without a response or new data.
+Koed verifies the checkpoint and tests Metal inference before activating a
+new or updated MLX runtime. If an update fails either check, the previous
+runtime stays selected. Run `koed models install --kind embedding` to repair
+a missing or damaged checkpoint before retrying the update.
+
+The worker records model checksums in lowercase. If an MLX embedding fails
+the same model checks that Recall uses, Koed queues the affected source
+for repair. Valid embeddings remain available.
 
 #### Compare embedding contracts
 

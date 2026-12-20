@@ -1,6 +1,9 @@
 import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
-import type { EmbeddingRuntimeKind } from "@koed-labs/shared";
+import {
+  embeddingArtifactOverride,
+  type EmbeddingRuntimeKind
+} from "@koed-labs/shared";
 import { currentNativeId, nativeStore } from "./native-selection.js";
 import {
   nativeDigest,
@@ -50,10 +53,10 @@ export function assertMlxPolicy(
       "The installed Swift MLX model requires Metal. Switching to CPU requires llama-server, GGUF and a compatible index."
     );
   if (
+    embeddingArtifactOverride(environment) ||
     [
       "KOED_EMBEDDING_MODEL_PATH",
       "KOED_EMBEDDING_MODEL_URL",
-      "KOED_EMBEDDING_MODEL_SHA256",
       "KOED_EMBEDDING_LLAMA_SERVER_BIN",
       "KOED_EMBEDDING_DEVICE"
     ].some((name) => environment[name]?.trim())

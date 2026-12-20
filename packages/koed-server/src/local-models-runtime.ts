@@ -4,7 +4,10 @@ import {
   mlxBundleStatus,
   mlxManifest
 } from "./mlx-model-bundle.js";
-import type { mlxCheckpoint } from "@koed-labs/shared";
+import {
+  embeddingArtifactOverride,
+  type mlxCheckpoint
+} from "@koed-labs/shared";
 import { createHash } from "node:crypto";
 import {
   constants,
@@ -117,19 +120,6 @@ const dependencyMode = (
 const modelDownloadBlockedAction = (manifest: LocalModelManifest): string =>
   `External dependency mode does not download model assets. Switch to bundled-local mode or set ${manifest.pathEnv} to an existing model file.`;
 
-const normalizeSha256 = (value: string | undefined): string | undefined => {
-  const normalized = value?.trim().toLowerCase();
-  if (!normalized) {
-    return undefined;
-  }
-  if (!/^[a-f0-9]{64}$/.test(normalized)) {
-    throw new Error(
-      "Model SHA-256 must be 64 lowercase or uppercase hex characters."
-    );
-  }
-  return normalized;
-};
-
 export const resolveLocalModelManifest = (
   paths: KoedServerPaths,
   kind: LocalModelKind = "embedding",
@@ -154,9 +144,7 @@ export const resolveLocalModelManifest = (
     sha256Env: definition.sha256Env,
     pathEnv: definition.pathEnv,
     url: trimEnv(environment, definition.urlEnv) ?? definition.defaultUrl,
-    sha256: normalizeSha256(
-      trimEnv(environment, definition.sha256Env) ?? definition.defaultSha256
-    ),
+    sha256: embeddingArtifactOverride(environment) ?? definition.defaultSha256,
     defaultUrl: definition.defaultUrl,
     defaultSha256: definition.defaultSha256
   };

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -11,8 +10,7 @@ import {
   symlink
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { fetchBounded } from "./bounded-download.js";
 import {
   mlxCheckpoint,
   mlxCheckpointHash,
@@ -158,47 +156,24 @@ export async function installMlxBundle(
     onProgress?.({ phase: "downloading", completedBytes, totalBytes: bytes });
     for (const file of mlxCheckpoint.files) {
       signal?.throwIfAborted();
-      const response = await fetcher(
-        `${mlxModelConfig.artifact}/${file.name}`,
-        { signal }
-      );
-      if (
-        !response.ok ||
-        !response.body ||
-        (response.url && !response.url.startsWith("https://"))
-      ) {
-        await response.body?.cancel();
-        throw new Error(
-          `MLX download failed for ${file.name} (HTTP ${response.status}).`
-        );
-      }
       let received = 0;
-      await pipeline(
-        Readable.fromWeb(
-          response.body as import("node:stream/web").ReadableStream
-        ),
-        new Transform({
-          transform(chunk: Buffer, _encoding, callback) {
-            received += chunk.length;
-            if (received > file.bytes)
-              return callback(
-                new Error(`MLX file exceeds pinned size: ${file.name}`)
-              );
-            completedBytes += chunk.length;
-            onProgress?.({
-              phase: "downloading",
-              completedBytes,
-              totalBytes: bytes
-            });
-            callback(null, chunk);
-          }
-        }),
-        createWriteStream(join(directory, file.name), {
-          flags: "wx",
-          mode: 0o600
-        }),
-        { signal }
+      await fetchBounded(
+        `${mlxModelConfig.artifact}/${file.name}`,
+        join(directory, file.name),
+        file.bytes,
+        signal,
+        ({ transferredBytes }) => {
+          received = transferredBytes;
+          onProgress?.({
+            phase: "downloading",
+            completedBytes: completedBytes + transferredBytes,
+            totalBytes: bytes
+          });
+        },
+        false,
+        fetcher
       );
+      completedBytes += received;
       if (received !== file.bytes)
         throw new Error(`Incomplete MLX download: ${file.name}`);
     }

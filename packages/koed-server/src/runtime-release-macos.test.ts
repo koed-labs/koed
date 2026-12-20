@@ -974,6 +974,154 @@ describe("synthetic macOS release lifecycle", () => {
     writeFileSync(resolve(paths.postgresDataDir, "PG_VERSION"), "17");
     expect(plan()).toEqual(gguf);
   });
+  function automaticMac() {
+    const { catalog, host, paths, swift, target, source, gguf } = pairedMac();
+    vi.mocked(os.release).mockReturnValue(host.darwin);
+    vi.spyOn(metal, "metalDeviceAvailable").mockReturnValue(true);
+    const release = vi
+      .spyOn(catalogModule, "getNativeRuntimeCatalog")
+      .mockReturnValue(catalog);
+    const downloadCore = vi
+      .spyOn(download, "fetchBounded")
+      .mockImplementation(async (url, dest) => {
+        copyFileSync(url === swift.url ? target.archive : source.archive, dest);
+      });
+    const environment: NodeJS.ProcessEnv = {
+      KOED_HOME: paths.koedHome,
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const run = () => installReleaseRuntime(paths, { environment });
+    return {
+      paths,
+      gguf,
+      catalog,
+      release,
+      downloadCore,
+      environment,
+      run,
+      ...cachedMlx(paths)
+    };
+  }
+
+  it("checks the effective PostgreSQL cluster during planning, version admission and final activation", async () => {
+    const { paths, environment, run, gguf, probe, downloadCore } =
+      automaticMac();
+    const data = resolve(temp, "separate-cluster");
+    environment.KOED_POSTGRES_DATA_DIR = " " + data + " ";
+    mkdirSync(data);
+    const version = resolve(data, "PG_VERSION");
+    writeFileSync(version, "16");
+    expect(collectReleaseRuntimeStatus(paths, environment)).toMatchObject({
+      embeddingRuntime: "llama-server"
+    });
+    await expect(run()).rejects.toThrow("another major version");
+    expect(downloadCore).not.toHaveBeenCalled();
+    rmSync(version);
+    expect(collectReleaseRuntimeStatus(paths, environment)).toMatchObject({
+      embeddingRuntime: "swift-mlx"
+    });
+    probe.mockImplementation(async (_, args) => {
+      if (args[0] !== "--validate") return "Metal0: synthetic";
+      writeFileSync(version, "17");
+      return "Swift MLX Metal inference verified";
+    });
+    await expect(run()).rejects.toThrow("eligibility changed");
+    expect(currentNativeId(paths)).toBeNull();
+    expect(collectReleaseRuntimeStatus(paths, environment)).toMatchObject({
+      embeddingRuntime: "llama-server"
+    });
+    expect(await run()).toMatchObject({ coreId: gguf.recipeId });
+  });
+
+  it.each([
+    "MODEL_ARTIFACT_SHA256",
+    "EMBEDDING_MODEL_ARTIFACT_SHA256",
+    "KOED_EMBEDDING_MODEL_SHA256"
+  ])("honours %s before selecting a runtime", async (name) => {
+    const { paths, environment, run, gguf, check } = automaticMac();
+    const digest =
+      shared.resolveSupportedEmbeddingModelConfig(
+        "qwen3-0.6b"
+      ).defaultArtifactSha256;
+    environment[name] = digest.toUpperCase();
+    expect(
+      resolveLocalModelManifest(paths, "embedding", environment).sha256
+    ).toBe(digest);
+    expect(collectReleaseRuntimeStatus(paths, environment)).toMatchObject({
+      embeddingRuntime: "llama-server"
+    });
+    expect(await run()).toMatchObject({ coreId: gguf.recipeId });
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("keeps the working MLX core until the new binary passes checkpoint verification and inference", async () => {
+    const {
+      paths,
+      run,
+      probe,
+      release,
+      downloadCore,
+      check,
+      manifest,
+      catalog
+    } = automaticMac();
+    const previous = await run();
+    probe.mockClear();
+    check.mockClear();
+    expect(await run()).toMatchObject({
+      selectionId: previous.selectionId,
+      changed: false
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+    if (!("mlx" in catalog) || !catalog.mlx)
+      throw new Error("Missing MLX catalog");
+    const update = fixture("1.2.0", { mlx: true });
+    release.mockReturnValue(
+      catalogModule.selectNativeRuntimeCatalog(
+        {
+          schemaVersion: 2,
+          linux: null,
+          macos: {
+            ...catalog,
+            mlx: { ...catalog.mlx, core: update.catalog.core }
+          }
+        },
+        "darwin",
+        "arm64"
+      )
+    );
+    downloadCore.mockImplementation(async (_, dest) => {
+      copyFileSync(update.archive, dest);
+    });
+    check.mockResolvedValueOnce({
+      manifest,
+      modelPath: manifest.modelPath,
+      state: "checksum_mismatch",
+      message: "Damaged"
+    });
+    await expect(run()).rejects.toThrow("checkpoint failed verification");
+    expect(currentNativeId(paths)).toBe(previous.selectionId);
+    probe.mockResolvedValue("Metal0: device only");
+    await expect(run()).rejects.toThrow("previous version is still selected");
+    expect(probe.mock.calls.some(([, args]) => args[0] === "--validate")).toBe(
+      true
+    );
+    expect(currentNativeId(paths)).toBe(previous.selectionId);
+    probe.mockImplementation(async (_, args) =>
+      args[0] === "--validate"
+        ? "Swift MLX Metal inference verified"
+        : "Metal0: device"
+    );
+    const next = await run();
+    expect(next).toMatchObject({
+      coreId: update.catalog.core.recipeId,
+      validation: { scope: "inference" }
+    });
+    expect(next.selectionId).not.toBe(previous.selectionId);
+    expect(currentNativeId(paths)).toBe(next.selectionId);
+  });
+
   it("commits fresh MLX only after pinned model and Metal inference checks, and rechecks eligibility", async () => {
     const { catalog, host, paths, swift, target } = pairedMac();
     vi.mocked(os.release).mockReturnValue(host.darwin);
@@ -1257,15 +1405,16 @@ describe("synthetic macOS release lifecycle", () => {
     expect((await inspect({ runtimeKind: "llama-server" })).state).toBe(
       "not_configured"
     );
-    const fetch = vi.fn(async () => new Response("short"));
+    expect(downloadCore).toHaveBeenCalledTimes(1);
+    downloadCore.mockRestore();
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response("short")
+    );
     await expect(
       installLocalModel(paths, "embedding", environment, { fetch })
     ).rejects.toThrow("Incomplete MLX download");
-    expect(fetch).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /407ad2329cd30702720aafe83f74a1ba30fdfbca\/config.json$/
-      ),
-      expect.anything()
+    expect(String(fetch.mock.calls[0]?.[0])).toMatch(
+      /407ad2329cd30702720aafe83f74a1ba30fdfbca\/config.json$/
     );
     expect(readdirSync(paths.modelsDir)).toEqual([]);
     expect(() =>
@@ -1278,7 +1427,6 @@ describe("synthetic macOS release lifecycle", () => {
       ok: true,
       changed: false
     });
-    expect(downloadCore).toHaveBeenCalledTimes(1);
     writeFileSync(
       resolve(paths.nativeSelectionRoot!, "mlx/mlx.metallib"),
       "MTLBtamper"

@@ -79,7 +79,7 @@ import {
   checkCudaHost,
   validateStagedCuda
 } from "./runtime-release-validation.js";
-import type { KoedServerPaths } from "./paths.js";
+import { postgresDataDirectory, type KoedServerPaths } from "./paths.js";
 import {
   resolveDesktopRuntimeOwner,
   type DesktopRuntimeCapability
@@ -167,7 +167,9 @@ export function plannedNativeCore(
     return "swiftMlx" in selected.components ? catalog.mlx.core : catalog.core;
   if (policy !== "auto" && policy !== "metal") return catalog.core;
   if (
-    nativePathExists(resolve(paths.postgresDataDir, "PG_VERSION")) ||
+    nativePathExists(
+      resolve(postgresDataDirectory(paths, environment), "PG_VERSION")
+    ) ||
     nativePathExists(
       resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf")
     ) ||
@@ -546,7 +548,9 @@ export async function installReleaseRuntime(
     if (
       !selected &&
       "swiftMlx" in pin.components &&
-      (nativePathExists(resolve(paths.postgresDataDir, "PG_VERSION")) ||
+      (nativePathExists(
+        resolve(postgresDataDirectory(paths, environment), "PG_VERSION")
+      ) ||
         nativePathExists(
           resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf")
         ))
@@ -566,7 +570,11 @@ export async function installReleaseRuntime(
       throw new Error(
         "Refusing a native core downgrade or replacement at the same runtime version."
       );
-    assertPostgresDataVersion(paths, pin.components.postgres.major);
+    assertPostgresDataVersion(
+      paths,
+      environment,
+      pin.components.postgres.major
+    );
     return { selected, cuda, policy, pin, migration };
   };
   const before = await withStoppedRuntime(paths, owner, async () => {
@@ -648,14 +656,17 @@ export async function installReleaseRuntime(
     throw new Error(
       "The retained CUDA add-on is missing. Inspect the native store before retrying."
     );
-  const freshMlx = !before.previousId && "swiftMlx" in pin.components;
+  // The unchanged fast path has already returned. A replacement Swift
+  // binary must prove it can run the checkpoint before we move the pointer.
   const targetModel =
-    (freshMlx || before.migration) && "swiftMlx" in pin.components
-      ? mlxManifest(paths.modelsDir)
-      : undefined;
+    "swiftMlx" in pin.components ? mlxManifest(paths.modelsDir) : undefined;
+  const freshMlx = !before.previousId && !!targetModel;
+  const upgradingMlx =
+    !!targetModel && !!before.previousId && !before.migration;
   const modelBytes =
     before.migration?.modelBytes ??
-    (targetModel &&
+    (freshMlx &&
+    targetModel &&
     (await mlxBundleStatus(targetModel, signal)).state !== "installed"
       ? mlxModelBytes
       : 0);
@@ -764,9 +775,11 @@ export async function installReleaseRuntime(
         } catch (cause) {
           signal.throwIfAborted();
           throw new MigrationBlocked(
-            freshMlx
-              ? "Koed couldn’t verify MLX on this Mac. Retry setup or choose CPU processing."
-              : "Koed couldn’t run MLX on this Mac. You’re still using GGUF.",
+            upgradingMlx
+              ? "Koed couldn’t verify the MLX update. The previous version is still selected."
+              : freshMlx
+                ? "Koed couldn’t verify MLX on this Mac. Retry setup or choose CPU processing."
+                : "Koed couldn’t run MLX on this Mac. You’re still using GGUF.",
             { cause }
           );
         }
@@ -841,17 +854,19 @@ export async function installReleaseRuntime(
       } else activateNativeSelection(paths, next.id);
       const warning = recordStatus(paths, next.id);
       const dropped = choice === "preserve" && selected?.cuda && !cuda;
-      const message = freshMlx
-        ? "Verified Swift MLX and the embedding model on Metal. Run koed start when ready."
-        : targetModel
-          ? "Verified MLX on Metal. Existing GGUF memories are searchable without re-embedding. Run koed start when ready."
-          : consent?.target === "gguf-metal"
-            ? "Verified GGUF on Metal. Existing memories remain searchable. Run koed start when ready."
-            : ggufModel
-              ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
-              : dropped
-                ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
-                : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
+      const message = upgradingMlx
+        ? "Verified the updated Swift MLX runtime on Metal. Run koed start when ready."
+        : freshMlx
+          ? "Verified Swift MLX and the embedding model on Metal. Run koed start when ready."
+          : targetModel
+            ? "Verified MLX on Metal. Existing GGUF memories are searchable without re-embedding. Run koed start when ready."
+            : consent?.target === "gguf-metal"
+              ? "Verified GGUF on Metal. Existing memories remain searchable. Run koed start when ready."
+              : ggufModel
+                ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
+                : dropped
+                  ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
+                  : `${cuda ? "CPU core and CUDA add-on" : pin.target.platform === "macos" && policy !== "cpu" ? "Metal runtime" : "CPU runtime"} installed. Run koed start when ready.`;
       return {
         ok: true,
         provider: "release",
@@ -879,9 +894,10 @@ export async function installReleaseRuntime(
 
 function assertPostgresDataVersion(
   paths: KoedServerPaths,
+  environment: NodeJS.ProcessEnv,
   major: number
 ): void {
-  const file = resolve(paths.postgresDataDir, "PG_VERSION");
+  const file = resolve(postgresDataDirectory(paths, environment), "PG_VERSION");
   if (
     nativePathExists(file) &&
     readNativeMetadata(file, 32).toString("utf8").trim() !== String(major)

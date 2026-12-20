@@ -9,6 +9,7 @@ import {
   localMlxRule,
   readLegacyGgufEvidence,
   mlxCheckpointHash,
+  embeddingArtifactEnvKeys,
   resolveSupportedEmbeddingModelConfig
 } from "@koed-labs/shared";
 import type { KoedServerPaths } from "./paths.js";
@@ -78,7 +79,7 @@ export function canonicalProcessing(env: NodeJS.ProcessEnv) {
       "EMBEDDING_QUERY_INSTRUCTION",
       "KOED_EMBEDDING_MODEL_PATH",
       "KOED_EMBEDDING_MODEL_URL",
-      "KOED_EMBEDDING_MODEL_SHA256"
+      ...embeddingArtifactEnvKeys
     ].some((key) => env[key]?.trim()) &&
     !nativeLlamaServerOverride(env)
   );
