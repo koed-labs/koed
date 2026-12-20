@@ -1,6 +1,7 @@
 import { mlxModelConfig } from "./embedding-runtime.js";
 import {
   localGgufEpoch,
+  embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig
 } from "./embedding-models.js";
 import {
@@ -29,7 +30,7 @@ export function pdsEmbeddingPair(
   if (
     env.KOED_DEPENDENCY_MODE !== "bundled-local" ||
     env.EMBEDDING_MODEL !== local.key ||
-    (env.KOED_EMBEDDING_MODEL_SHA256?.trim() || local.defaultArtifactSha256) !==
+    (embeddingArtifactOverride(env) ?? local.defaultArtifactSha256) !==
       local.defaultArtifactSha256 ||
     (local === mlx
       ? env.KOED_LOCAL_MLX_EPOCH !== localMlxEpoch ||

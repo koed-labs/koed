@@ -8,6 +8,7 @@ import {
   requireEnv,
   resolveTeamCollaborationEnabled,
   resolveKoedQueueBackend,
+  embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig,
   validateEnvelopeEncryptionProviderEnvironment,
   type KoedQueueBackend
@@ -233,7 +234,7 @@ export const resolveWorkerEnv = (
     embeddingDimensions: embeddingModel.dimensions,
     embeddingVersion: embeddingModel.key,
     embeddingModelArtifactHash:
-      optionalEnv(environment.KOED_EMBEDDING_MODEL_SHA256) ??
+      embeddingArtifactOverride(environment) ??
       embeddingModel.defaultArtifactSha256,
     embeddingTokenizer: embeddingModel.tokenizer,
     embeddingInputTransform: embeddingModel.inputTransform,

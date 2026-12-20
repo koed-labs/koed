@@ -1,5 +1,6 @@
 import {
   pdsArtifactCompatibilityHash,
+  embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig
 } from "@koed-labs/shared";
 
@@ -56,7 +57,7 @@ export const deviceEmbeddingContractHash = (
     artifactClass: "memory_embedding/v1",
     modelKey: embeddingModelConfig.key,
     modelArtifactHash:
-      process.env.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
+      embeddingArtifactOverride(process.env) ??
       embeddingModelConfig.defaultArtifactSha256,
     dimensions: String(embeddingModelConfig.dimensions),
     tokenizer: embeddingModelConfig.tokenizer,

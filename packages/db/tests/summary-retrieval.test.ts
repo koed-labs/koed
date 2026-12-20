@@ -98,6 +98,102 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
   }, 60_000);
   afterAll(() => admin?.end());
 
+  it("repairs MLX rows that cannot participate in Recall without a cross-runtime receipt", async () => {
+    const mlx = mlxModelConfig;
+    vi.stubEnv("EMBEDDING_MODEL", mlx.key);
+    vi.stubEnv("KOED_LOCAL_EMBEDDING_SELECTION", undefined);
+    vi.stubEnv("KOED_LOCAL_MLX_SELECTION", undefined);
+    vi.stubEnv("EMBEDDING_SERVICE_URL", "http://summary.fixture");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        model: mlx.key,
+        dimensions: 1024,
+        artifactHash: mlx.defaultArtifactSha256,
+        vectors: [vector(1)]
+      })
+    );
+    const repo = createMemorySourceRepository(pool);
+    const actor = {
+      userId: (await repo.createUser({ email: randomUUID() + "@summary.test" }))
+        .id
+    };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      cwd: "/fixture"
+    });
+    const event = await repo.createMemoryEvent(actor, {
+      sessionId: session.id,
+      projectId: "fixture",
+      actor: "user",
+      visibility: "personal",
+      eventType: "captured",
+      rawEventType: "user_message",
+      content: "The orchard is in bloom.",
+      idempotencyKey: randomUUID()
+    });
+    const source = (await repo.getEmbeddableSource("memory_event", event.id))!;
+    const identity = {
+      source,
+      model: mlx.key,
+      version: mlx.key,
+      dimensions: 1024
+    };
+    const write = () =>
+      repo.replaceSourceEmbeddings({
+        ...identity,
+        modelArtifactHash: mlx.defaultArtifactSha256,
+        tokenizer: mlx.tokenizer,
+        inputTransform: mlx.inputTransform,
+        pooling: mlx.pooling,
+        normalization: mlx.normalization,
+        chunks: [
+          {
+            sourceText: source.text,
+            chunkIndex: 0,
+            chunkCount: 1,
+            inputTokenCount: 6,
+            vector: vector(1)
+          }
+        ]
+      });
+    const hits = async () =>
+      (
+        await repo.searchMemoryNodes(actor, {
+          query: "related",
+          scope: "personal",
+          searchDomain: "global",
+          retrievalStage: "fresh_pending_search",
+          limit: 5
+        })
+      ).results.map((hit) => hit.sourceId);
+    const queued = async () =>
+      (await repo.listSourcesNeedingEmbeddings()).some(
+        (row) => row.sourceId === event.id
+      );
+    let row = await write();
+    for (const badHash of [
+      mlx.defaultArtifactSha256.toUpperCase(),
+      "0".repeat(64)
+    ]) {
+      // Simulate an old worker or a damaged row. Never relax the read check.
+      await pool.query(
+        "update memory_embeddings set model_artifact_hash=$2 where id=$1",
+        [row.ids[0], badHash]
+      );
+      expect(await hits()).not.toContain(event.id);
+      expect(
+        await repo.getCurrentSourceEmbeddingChunkCount(identity)
+      ).toBeNull();
+      expect(await queued()).toBe(true);
+      row = await write();
+      expect(row.inserted).toBe(true);
+      expect(await repo.getCurrentSourceEmbeddingChunkCount(identity)).toBe(1);
+      expect(await queued()).toBe(false);
+      expect(await hits()).toEqual([event.id]);
+      expect(await write()).toEqual({ inserted: false, ids: row.ids });
+    }
+  });
+
   it.each(["original", "forward", "reverse", "recall-only"] as const)(
     "uses the %s receipt only for approved operations and authorised sources",
     async (mode) => {

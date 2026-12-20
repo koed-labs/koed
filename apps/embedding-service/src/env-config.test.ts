@@ -207,6 +207,15 @@ describe("Embedding Service env config", () => {
     ).toBe(1);
   });
 
+  it("resolves checksum aliases in order and stores lowercase hex", () => {
+    const config = resolveEnv({
+      MODEL_ARTIFACT_SHA256: "  " + "A".repeat(64) + " ",
+      EMBEDDING_MODEL_ARTIFACT_SHA256: "B".repeat(64),
+      KOED_EMBEDDING_MODEL_SHA256: "C".repeat(64)
+    });
+    expect(config.modelArtifactSha256).toBe("a".repeat(64));
+  });
+
   it("rejects unsupported keys and invalid limits", () => {
     expect(() => resolveEnv({ MODEL_KEY: "unsupported" })).toThrow(
       "Unsupported MODEL_KEY"

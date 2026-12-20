@@ -169,15 +169,14 @@ export function localEmbeddingMatchSql(
     dimensions = "$" + (start + 1),
     version = "$" + (start + 2);
   const sameProducer = pdsEmbeddingPair("import", "send");
+  // A same-producer MLX row that Recall cannot trust must remain repairable.
   const exact = `${c}embedding_model = ${model} and ${c}embedding_dimensions = ${dimensions}
    and ${c}embedding_version = ${version}
+   and ${embeddingProvenanceSql(alias)}
    and (${c}pds_embedding_receipt is null ${sameProducer ? `or ${peerReceiptSql(alias, sameProducer)}` : ""})`;
   const pair = selectedPair(use);
   const peer = pdsEmbeddingPair(use, "receive");
-  if (!pair && !peer)
-    return use === "recall"
-      ? exact + " and " + embeddingProvenanceSql(alias)
-      : exact;
+  if (!pair && !peer) return exact;
   const query = pair?.query ?? peer!.consumer;
   const stored = pair?.stored ?? peer!.document;
   const authorities: string[] = [];
@@ -200,7 +199,7 @@ export function localEmbeddingMatchSql(
           and abs(vector_norm(checked_vector.embedding) - 1) < 0.001)`;
   // The database fingerprint is validated hex. Values supplied by a caller
   // remain bind parameters, including the requested model and version.
-  return `((${exact} and ${embeddingProvenanceSql(alias)}) or (
+  return `((${exact}) or (
      ${model} = '${query.key}' and ${version} = '${query.key}' and ${dimensions} = 1024
      and (${authorities.join(" or ")})
      and ${c}visibility='personal' and ${c}personal_deleted_at is null

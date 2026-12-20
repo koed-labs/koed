@@ -29,7 +29,10 @@ import {
 } from "@koed-labs/core";
 import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
 import { embeddingTableForDimensions } from "./embedding-coverage.js";
-import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
+import {
+  embeddingArtifactOverride,
+  resolveSupportedEmbeddingModelConfig
+} from "@koed-labs/shared";
 import { semanticMemoryEventEligibleSql } from "./approval-activity-sql.js";
 
 export type PdsSemanticWorkClass =
@@ -2414,7 +2417,7 @@ export const createPersonalDeviceArtifactRepository = (
           process.env.EMBEDDING_MODEL
         );
         const expectedModelArtifactHash =
-          process.env.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
+          embeddingArtifactOverride(process.env) ??
           configuredModel.defaultArtifactSha256;
         const exact =
           compatibilityContract.modelKey === configuredModel.key &&

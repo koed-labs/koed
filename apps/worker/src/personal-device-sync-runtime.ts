@@ -62,6 +62,7 @@ import {
   pdsFinalizedTwoStageRecordHash,
   pdsSessionPackageDigest,
   signPdsRecord,
+  embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig,
   normalizePdsPeerEndpoint,
   normalizePdsRelayBaseUrl,
@@ -1029,7 +1030,7 @@ const createPdsWorkerRuntimeFromSecret = (
             environment.EMBEDDING_MODEL
           );
           const modelArtifactHash =
-            environment.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
+            embeddingArtifactOverride(environment) ??
             embeddingModel.defaultArtifactSha256;
           const embeddingContract = pdsEmbeddingContract({
             model: embeddingModel,

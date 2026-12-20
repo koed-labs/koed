@@ -7,6 +7,7 @@ import {
   mlxCheckpointHash,
   mlxModelKey,
   verifyMlxCheckpoint,
+  embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig
 } from "@koed-labs/shared";
 import { loadExplicitServiceEnvFile } from "@koed-labs/shared/env-file";
@@ -288,16 +289,8 @@ export const resolveEnv = (
   }
   const canonicalModel = resolveSupportedEmbeddingModelConfig(modelKey);
   const configuredArtifactSha256 =
-    firstEnv(environment, [
-      "MODEL_ARTIFACT_SHA256",
-      "EMBEDDING_MODEL_ARTIFACT_SHA256",
-      "KOED_EMBEDDING_MODEL_SHA256"
-    ]) ?? canonicalModel.defaultArtifactSha256;
-  if (!/^[a-f0-9]{64}$/i.test(configuredArtifactSha256)) {
-    throw new Error(
-      "embedding model artifact SHA-256 must be 64 hex characters"
-    );
-  }
+    embeddingArtifactOverride(environment) ??
+    canonicalModel.defaultArtifactSha256;
 
   const llamaNCtx = Math.min(
     intAlias(
@@ -347,7 +340,7 @@ export const resolveEnv = (
     mlx &&
     (!binary ||
       !trim(environment.MODEL_PATH) ||
-      configuredArtifactSha256.toLowerCase() !== mlxCheckpointHash ||
+      configuredArtifactSha256 !== mlxCheckpointHash ||
       !["metal", "auto"].includes(policy) ||
       trim(environment.KOED_EMBEDDING_DEVICE))
   ) {
@@ -396,7 +389,7 @@ export const resolveEnv = (
           "MODEL_ARTIFACT_REVISION",
           "EMBEDDING_MODEL_ARTIFACT_REVISION"
         ]) ?? canonicalModel.artifactRevision),
-    modelArtifactSha256: configuredArtifactSha256.toLowerCase(),
+    modelArtifactSha256: configuredArtifactSha256,
     modelTokenizer: canonicalModel.tokenizer,
     modelTokenizerRevision: canonicalModel.tokenizerRevision,
     embeddingAccelerationPolicy: policy,

@@ -15,6 +15,26 @@ export interface SupportedEmbeddingModelConfig {
   normalization: string;
 }
 
+// Resolve the same override in the installer, service, worker and device
+// contracts. SHA-256 hex is case-insensitive, stored provenance is canonical.
+export const embeddingArtifactEnvKeys = [
+  "MODEL_ARTIFACT_SHA256",
+  "EMBEDDING_MODEL_ARTIFACT_SHA256",
+  "KOED_EMBEDDING_MODEL_SHA256"
+] as const;
+
+export function embeddingArtifactOverride(environment: NodeJS.ProcessEnv) {
+  const value = embeddingArtifactEnvKeys
+    .map((key) => environment[key]?.trim())
+    .find(Boolean);
+  if (!value) return undefined;
+  if (!/^[a-f0-9]{64}$/i.test(value))
+    throw new Error(
+      "embedding model artifact SHA-256 must be 64 hex characters"
+    );
+  return value.toLowerCase();
+}
+
 export const DEFAULT_EMBEDDING_MODEL_KEY = "qwen3-0.6b";
 export const DEFAULT_EMBEDDING_QUERY_INSTRUCTION =
   "Given a question about captured AI-client memory, retrieve relevant memory events, conversation items, and summaries that answer the question.";
