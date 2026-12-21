@@ -572,6 +572,11 @@ the deployment supervisor restarts the complete service set. SIGINT, SIGTERM,
 and an identity-bound `koed stop` request use the same idempotent cleanup
 path and exit cleanly.
 
+The Worker reports readiness over a private channel after it validates its
+configuration and starts its queues. The supervisor waits for that signal
+before publishing the Worker PID as healthy. If the Worker exits during
+startup, Desktop reports a failed restart.
+
 The Local AI Runtime can exit with code `143` after a supervisor-requested
 shutdown. An exit with that code while services are running is still a failure.
 
@@ -1893,6 +1898,9 @@ work claims, runtime, processing policy and download requirements still match.
 Otherwise, select **Check** to review the change again. Desktop checks the
 active backend on restart. A stopped installation or CLI switch requires
 the exact index you reviewed.
+
+An empty `EMBEDDING_MODEL_KEY` in the local profile lets the selected
+engine supply its default model to the Worker and Embedding Service.
 
 For the CLI, stop the bundled installation and choose a target.
 Use `mlx-metal` for Swift MLX, `gguf-metal` for GGUF with automatic

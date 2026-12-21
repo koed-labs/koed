@@ -13,6 +13,7 @@ import {
   type SpawnSyncReturns
 } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -230,13 +231,16 @@ const spawnManagedProcess = (
   args: string[],
   environment: NodeJS.ProcessEnv,
   spawn: SpawnLike,
-  cwd = paths.repoRoot
+  cwd = paths.repoRoot,
+  readiness?: "worker"
 ): ChildProcess => {
   console.log(`> Start ${label}`);
   const child = spawn(command, args, {
     cwd,
-    env: environment,
-    stdio: "inherit"
+    env: readiness
+      ? { ...environment, KOED_WORKER_READY_IPC: "1" }
+      : environment,
+    stdio: readiness ? ["inherit", "inherit", "inherit", "ipc"] : "inherit"
   });
   child.on("exit", (code) => {
     console.log(`${label} exited with code ${code ?? "signal"}.`);
@@ -396,6 +400,15 @@ const localServiceEnv = (
     "embedding",
     modelEnvironment
   );
+  // A profile can leave the model key blank to follow the installed engine.
+  // Keep the worker and embedding service on the same default after an MLX switch.
+  const modelKey = environment.EMBEDDING_MODEL_KEY?.trim();
+  const embeddingModelKey = embeddingModel.bundle
+    ? embeddingModel.key
+    : modelKey ||
+      environment.EMBEDDING_MODEL?.trim() ||
+      repoEnv.EMBEDDING_MODEL_KEY?.trim() ||
+      embeddingModel.key;
   const installedModelPaths = [embeddingModel.modelPath].filter((modelPath) =>
     existsSync(modelPath)
   );
@@ -660,19 +673,10 @@ const localServiceEnv = (
           repoEnv.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           process.env.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           createOpaqueSecret("privacy-control")),
-    EMBEDDING_MODEL: embeddingModel.bundle
-      ? embeddingModel.key
-      : (environment.EMBEDDING_MODEL_KEY ??
-        environment.EMBEDDING_MODEL ??
-        repoEnv.EMBEDDING_MODEL_KEY ??
-        embeddingModel.key),
+    EMBEDDING_MODEL: embeddingModelKey,
     MODEL_KEY: embeddingModel.bundle
       ? embeddingModel.key
-      : (environment.EMBEDDING_MODEL_KEY ??
-        environment.MODEL_KEY ??
-        environment.EMBEDDING_MODEL ??
-        repoEnv.EMBEDDING_MODEL_KEY ??
-        embeddingModel.key),
+      : modelKey || environment.MODEL_KEY?.trim() || embeddingModelKey,
     EMBEDDING_MODEL_PATH:
       serverConfig.dependencyMode === "bundled-local"
         ? localEmbeddingModelPath
@@ -1344,15 +1348,8 @@ export const startKoedServer = async ({
     const shutdownRequested = new Promise<void>((resolveShutdown) => {
       requestShutdown = resolveShutdown;
     });
-    const waitForStartupReadiness = async (
-      isReady?: (
-        status: Awaited<ReturnType<typeof collectKoedServerStartupStatus>>
-      ) => boolean
-    ) => {
-      const controller = new AbortController();
-      // A failed essential child cannot become healthy through more polling.
-      // Interrupt in-flight probes as well as delays before releasing its pin.
-      const interrupted = Promise.race([
+    const startupInterrupted = () =>
+      Promise.race([
         managedProcessOutcome.then(({ error }) => {
           throw error ?? new Error("Managed processes stopped during startup.");
         }),
@@ -1360,9 +1357,16 @@ export const startKoedServer = async ({
           throw new Error("Koed startup was stopped before readiness.");
         })
       ]);
+    const waitForStartupReadiness = async (
+      isReady?: (
+        status: Awaited<ReturnType<typeof collectKoedServerStartupStatus>>
+      ) => boolean
+    ) => {
+      const controller = new AbortController();
+      // Interrupt in-flight probes as well as delays before releasing the pin.
       try {
         return await Promise.race([
-          interrupted,
+          startupInterrupted(),
           waitForHealthyOrReady({
             environment: refreshedEnv,
             timeoutMs,
@@ -1795,28 +1799,31 @@ export const startKoedServer = async ({
         emitStartupMilestone("local_ai_runtime_process_spawned");
       }
 
-      const worker =
+      const worker = spawnManagedProcess(
+        paths,
+        "Worker",
+        process.execPath,
+        [appRuntime.workerEntry],
+        appProcessEnvironment(refreshedEnv),
+        spawn,
         appRuntime.kind === "packaged"
-          ? spawnManagedProcess(
-              paths,
-              "Worker",
-              process.execPath,
-              [appRuntime.workerEntry],
-              appProcessEnvironment(refreshedEnv),
-              spawn,
-              resolve(appRuntime.root, "worker")
-            )
-          : spawnManagedProcess(
-              paths,
-              "Worker",
-              process.execPath,
-              [resolve(paths.repoRoot, "apps/worker/dist/index.js")],
-              appProcessEnvironment(refreshedEnv),
-              spawn,
-              resolve(paths.repoRoot, "apps/worker")
-            );
+          ? resolve(appRuntime.root, "worker")
+          : resolve(paths.repoRoot, "apps/worker"),
+        "worker"
+      );
       manageChild("worker", worker);
       emitStartupMilestone("worker_process_spawned");
+      // Status uses the recorded PID as proof of worker health. Publish it
+      // only after the worker has validated its configuration and opened queues.
+      if (worker.connected) {
+        const response: unknown[] = await Promise.race([
+          startupInterrupted(),
+          once(worker, "message", { signal: AbortSignal.timeout(timeoutMs) })
+        ]);
+        if (response[0] !== "koed.worker.ready")
+          throw new Error("Unexpected worker startup response.");
+        worker.disconnect();
+      }
       if (config.runtimeMode === "local-personal") {
         deviceRequestService = await startDeviceRequestService({
           paths,
