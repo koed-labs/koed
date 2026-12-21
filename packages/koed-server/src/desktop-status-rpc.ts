@@ -156,11 +156,11 @@ export const createDesktopStatusRpcHandler = (options: {
       ),
     "setup-pi": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "pi", () =>
-        setupPi(options.environment, undefined, dependencies)
+        setupPi(clientEnvironment(deferHistory), undefined, dependencies)
       ),
     "repair-pi": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "pi", () =>
-        setupPi(options.environment, undefined, dependencies)
+        setupPi(clientEnvironment(deferHistory), undefined, dependencies)
       ),
     "setup-antigravity": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "antigravity", () =>

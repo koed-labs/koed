@@ -1,3 +1,4 @@
+import { hasStalePiPackages } from "./pi-profile.js";
 import { manageGrokBuild } from "./grok-build-product.js";
 import { supportsGrokBuild } from "./grok-build-platform.js";
 import type { KoedAppRuntime } from "./app-runtime.js";
@@ -3563,6 +3564,15 @@ export const collectKoedServerStatus = async (
   const codexStatus = withCaptureConnection("codex", codex);
   const claudeCodeStatus = withCaptureConnection("claude", claudeCode);
   const piStatus = withCaptureConnection("pi", pi);
+  if (
+    piStatus.detected &&
+    hasStalePiPackages(
+      runtimeEnvironment,
+      resolve(paths.koedHome, "integrations/pi")
+    )
+  ) {
+    piStatus.details = { ...piStatus.details, existingIntegration: true };
+  }
   const antigravityStatus = withCaptureConnection("antigravity", antigravity);
   const antigravityAppStatus = withCaptureConnection(
     "antigravity-app",

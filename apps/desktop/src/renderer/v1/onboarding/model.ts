@@ -463,7 +463,7 @@ export function clientCommand(
     return integration?.configured ? "repair_antigravity" : "setup_antigravity";
   }
   if (
-    id === "codex" &&
+    (id === "pi" || id === "codex") &&
     status?.[id]?.details?.existingIntegration === true
   )
     return `repair_${id}` as const;

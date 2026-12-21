@@ -1230,11 +1230,11 @@ describe("desktop onboarding", () => {
       expect(text().split(replacementNotice)).toHaveLength(2);
     }
   );
-  it.each(["codex"] as const)(
+  it.each(["codex", "pi"] as const)(
     "repairs stale %s registrations even with healthy credentials",
     async (id) => {
       const status = serverStatus([id], [id]);
-      status[id]!.configured = false;
+      status[id]!.configured = id === "pi";
       status[id]!.details = {
         ...status[id]!.details,
         existingIntegration: true
