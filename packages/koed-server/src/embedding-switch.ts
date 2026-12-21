@@ -5,16 +5,12 @@ import {
   localPairApproved,
   localEmbeddingRule,
   releaseEmbeddingPolicy,
-  resolveSupportedEmbeddingModelConfig,
   type LocalRetrieval
 } from "@koed-labs/shared";
 import { canonicalArtifactJson } from "./artifact-canonical-json.mjs";
 import { resolveKoedServerConfig } from "./config.js";
-import {
-  assertDirectoryChain,
-  withStoppedRuntime
-} from "./generation-lifecycle.js";
-import { ggufModelBytes } from "./mac-cpu-transition.js";
+import { withStoppedRuntime } from "./generation-lifecycle.js";
+import { ggufModelBytes, verifyCpuModel } from "./mac-cpu-transition.js";
 import {
   canonicalProcessing,
   inspectMixedIndex,
@@ -26,7 +22,7 @@ import {
   mlxManifest,
   mlxModelBytes
 } from "./mlx-model-bundle.js";
-import { nativeDigest, nativeFileDigest } from "./native-payload-admission.js";
+import { nativeDigest } from "./native-payload-admission.js";
 import {
   getNativeRuntimeCatalog,
   type NativeRuntimeCatalog
@@ -186,20 +182,27 @@ export async function embeddingSwitchPlan(
     throw new SwitchBlocked(
       "Switching requires the standard bundled database and model with no Operator overrides."
     );
-  assertDirectoryChain(paths.koedHome, paths.modelsDir);
-  const ggufPath = resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf");
-  const hasGguf = nativePathExists(ggufPath);
-  if (
-    (swift || hasGguf) &&
-    (!hasGguf ||
-      nativeFileDigest(ggufPath, ggufModelBytes) !==
-        resolveSupportedEmbeddingModelConfig("qwen3-0.6b")
-          .defaultArtifactSha256)
-  )
+  let hasGguf: boolean;
+  try {
+    hasGguf = verifyCpuModel(paths) !== null;
+  } catch {
+    throw new SwitchBlocked(
+      "Koed couldn’t verify the GGUF model. Check the installed files."
+    );
+  }
+  if (reviewed && !swift && !hasGguf)
+    throw new SwitchBlocked(
+      "The GGUF model is missing. Review the download before switching."
+    );
+  if (swift && !hasGguf)
     throw new SwitchBlocked(
       "Koed couldn’t verify the GGUF model. Check the installed files."
     );
   const mlx = await mlxBundleStatus(mlxManifest(paths.modelsDir));
+  if (reviewed && swift && mlx.state === "missing")
+    throw new SwitchBlocked(
+      "The MLX model is missing. Review the download before switching."
+    );
   if (mlx.state !== "installed" && (!swift || mlx.state !== "missing"))
     throw new SwitchBlocked(
       "Koed couldn’t verify the MLX model. Check the installed files."

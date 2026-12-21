@@ -1,7 +1,9 @@
 import { embeddingSwitchPlan, type SwitchConsent } from "./embedding-switch.js";
 import {
   previewCpuTransition,
+  planCpuTransition,
   ensureCpuModel,
+  verifyCpuModel,
   ggufModelBytes
 } from "./mac-cpu-transition.js";
 import { migrationPlan, MigrationBlocked } from "./mlx-migration.js";
@@ -507,6 +509,7 @@ export async function installReleaseRuntime(
       throw new MigrationBlocked(
         "This migration plan changed. Review your memories and model again."
       );
+    let cpuPreview;
     if (switching) {
       if (
         !selected ||
@@ -521,8 +524,8 @@ export async function installReleaseRuntime(
         catalog.core.components.postgres.version
       )
         throw new Error("CPU transition requires the same PostgreSQL version.");
-      const preview = previewCpuTransition(paths, catalog, environment);
-      if (!preview.allowed) throw new Error(preview.reason);
+      cpuPreview = planCpuTransition(paths, catalog, environment);
+      if (!cpuPreview.allowed) throw new Error(cpuPreview.reason);
     }
     const pin =
       migration?.target ??
@@ -575,12 +578,12 @@ export async function installReleaseRuntime(
       environment,
       pin.components.postgres.major
     );
-    return { selected, cuda, policy, pin, migration };
+    return { selected, cuda, policy, pin, migration, cpuPreview };
   };
   const before = await withStoppedRuntime(paths, owner, async () => {
     await options.assertConfiguration?.();
     options.phase?.("checking");
-    const { selected, cuda, policy, pin, migration } = await plan();
+    const { selected, cuda, policy, pin, migration, cpuPreview } = await plan();
     if (!consent && selected && pin.target.platform === "macos")
       settleCpuPreference(paths);
     for (const name of ["core", "selections", ...(cuda ? ["cuda"] : [])]) {
@@ -633,9 +636,7 @@ export async function installReleaseRuntime(
       previousId: selected?.id ?? null,
       migration,
       pin,
-      cpuPreview: options.confirmCpuSwitch
-        ? previewCpuTransition(paths, catalog, environment)
-        : undefined,
+      cpuPreview,
       cuda
     };
   });
@@ -663,8 +664,9 @@ export async function installReleaseRuntime(
   const freshMlx = !before.previousId && !!targetModel;
   const upgradingMlx =
     !!targetModel && !!before.previousId && !before.migration;
+  const reviewed = before.migration ?? before.cpuPreview;
   const modelBytes =
-    before.migration?.modelBytes ??
+    reviewed?.modelBytes ??
     (freshMlx &&
     targetModel &&
     (await mlxBundleStatus(targetModel, signal)).state !== "installed"
@@ -674,6 +676,12 @@ export async function installReleaseRuntime(
     (n, a) => n + a.archiveBytes,
     modelBytes
   );
+  // The runtime cache may change between the audit and staging. Reserve
+  // the entire reviewed model cost even if the model has since appeared.
+  if (reviewed && downloadBytes > reviewed.downloadBytes)
+    throw new MigrationBlocked(
+      "This migration plan changed. Review your memories and model again."
+    );
   const required = missing.reduce(
     (n, a) => n + a.expandedBytes,
     reserve + downloadBytes
@@ -694,7 +702,7 @@ export async function installReleaseRuntime(
           options.progress?.({
             ...event,
             transferredBytes: downloaded + event.transferredBytes,
-            totalBytes: before.migration?.downloadBytes ?? downloadBytes
+            totalBytes: reviewed?.downloadBytes ?? downloadBytes
           })
         )
       );
@@ -717,16 +725,17 @@ export async function installReleaseRuntime(
           "The MLX checkpoint could not be installed."
         );
     }
-    const ggufModel =
-      options.confirmCpuSwitch || (consent && consent.target !== "mlx-metal")
-        ? await ensureCpuModel(paths, signal, (event) =>
-            options.progress?.({
-              ...event,
-              transferredBytes: downloaded + event.transferredBytes,
-              totalBytes: before.migration?.downloadBytes ?? event.totalBytes
-            })
-          )
-        : null;
+    const ggufTarget =
+      !!before.cpuPreview ||
+      (consent !== undefined && consent.target !== "mlx-metal");
+    if (ggufTarget && modelBytes === ggufModelBytes)
+      await ensureCpuModel(paths, signal, (event) =>
+        options.progress?.({
+          ...event,
+          transferredBytes: downloaded + event.transferredBytes,
+          totalBytes: reviewed?.downloadBytes ?? event.totalBytes
+        })
+      );
     return await withStoppedRuntime(paths, owner, async () => {
       await options.assertConfiguration?.();
       const {
@@ -784,9 +793,13 @@ export async function installReleaseRuntime(
           );
         }
       }
-      if (ggufModel) {
+      if (ggufTarget) {
         options.phase?.("inference");
-        const verifiedModel = await ensureCpuModel(paths, signal);
+        const verifiedModel = verifyCpuModel(paths);
+        if (!verifiedModel)
+          throw new MigrationBlocked(
+            "The GGUF model is missing. Review the download before switching."
+          );
         try {
           if (consent?.target === "gguf-metal")
             await validateMacGguf(next.root, verifiedModel, signal, "metal");
@@ -831,7 +844,7 @@ export async function installReleaseRuntime(
             "MLX eligibility changed. Check the runtime and retry setup."
           );
       }
-      if ((targetModel || ggufModel) && selected) {
+      if ((targetModel || ggufTarget) && selected) {
         await options.assertConfiguration?.();
         await plan(before.migration);
         signal.throwIfAborted();
@@ -862,7 +875,7 @@ export async function installReleaseRuntime(
             ? "Verified MLX on Metal. Existing GGUF memories are searchable without re-embedding. Run koed start when ready."
             : consent?.target === "gguf-metal"
               ? "Verified GGUF on Metal. Existing memories remain searchable. Run koed start when ready."
-              : ggufModel
+              : ggufTarget
                 ? "Verified llama-server and GGUF on CPU. Run koed start when ready."
                 : dropped
                   ? `CPU runtime selected. The prior CUDA add-on is incompatible; run ${releaseInstallCommand} --with-cuda for a compatible pair. Run koed start when ready.`
@@ -877,10 +890,7 @@ export async function installReleaseRuntime(
         cudaId: cuda?.recipeId ?? null,
         executionPolicy: options.confirmCpuSwitch ? "cpu" : policy,
         validation,
-        downloadedBytes:
-          before.migration?.downloadBytes ??
-          before.cpuPreview?.downloadBytes ??
-          downloadBytes,
+        downloadedBytes: reviewed?.downloadBytes ?? downloadBytes,
         expandedBytes: assets.reduce((n, a) => n + a.expandedBytes, 0),
         requiredFreeBytes: before.cpuPreview?.requiredFreeBytes ?? required,
         warning,

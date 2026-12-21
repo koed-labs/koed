@@ -33,17 +33,27 @@ export function previewCpuTransition(
   catalog: NativeRuntimeCatalog,
   environment: NodeJS.ProcessEnv
 ) {
+  const { allowed, downloadBytes, requiredFreeBytes, reason } =
+    planCpuTransition(paths, catalog, environment);
+  return { allowed, downloadBytes, requiredFreeBytes, reason };
+}
+
+export function planCpuTransition(
+  paths: KoedServerPaths,
+  catalog: NativeRuntimeCatalog,
+  environment: NodeJS.ProcessEnv
+) {
   const config = resolveKoedServerConfig(paths, environment, { strict: true });
   const core = catalog.core;
   const needsCore = !nativePathExists(payloadRoot(paths, core));
-  const needsModel = !nativePathExists(asset(paths));
-  const downloadBytes =
-    (needsCore ? core.archiveBytes : 0) + (needsModel ? ggufModelBytes : 0);
+  const modelBytes = nativePathExists(asset(paths)) ? 0 : ggufModelBytes;
+  const downloadBytes = (needsCore ? core.archiveBytes : 0) + modelBytes;
   const requiredFreeBytes =
     downloadBytes + (needsCore ? core.expandedBytes : 0) + 128 * 1024 * 1024;
   const disk = statfsSync(paths.koedHome);
   const blocked = (reason: string) => ({
     allowed: false,
+    modelBytes,
     downloadBytes,
     requiredFreeBytes,
     reason
@@ -93,11 +103,25 @@ export function previewCpuTransition(
     return blocked("Free more disk space before switching to CPU.");
   return {
     allowed: true,
+    modelBytes,
     downloadBytes,
     requiredFreeBytes,
     reason:
       "CPU uses llama-server and GGUF. No existing index will be converted. Returning to automatic processing keeps GGUF."
   };
+}
+
+function verifyGgufFile(file: string) {
+  if (nativeFileDigest(file, ggufModelBytes) !== gguf.defaultArtifactSha256)
+    throw new Error("GGUF checksum mismatch. The current selection was kept.");
+}
+
+export function verifyCpuModel(paths: KoedServerPaths) {
+  assertDirectoryChain(paths.koedHome, paths.modelsDir);
+  const path = asset(paths);
+  if (!nativePathExists(path)) return null;
+  verifyGgufFile(path);
+  return path;
 }
 
 export async function ensureCpuModel(
@@ -109,12 +133,6 @@ export async function ensureCpuModel(
   assertDirectoryChain(paths.koedHome, directory);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = asset(paths);
-  const verify = (file: string) => {
-    if (nativeFileDigest(file, ggufModelBytes) !== gguf.defaultArtifactSha256)
-      throw new Error(
-        "GGUF checksum mismatch. The current selection was kept."
-      );
-  };
   if (!nativePathExists(path)) {
     const staging = mkdtempSync(resolve(directory, ".cpu-"));
     const temp = resolve(staging, filename);
@@ -127,7 +145,7 @@ export async function ensureCpuModel(
         progress,
         false
       );
-      verify(temp);
+      verifyGgufFile(temp);
       signal.throwIfAborted();
       // Never replace a model published concurrently or a custom file.
       linkSync(temp, path);
@@ -135,6 +153,5 @@ export async function ensureCpuModel(
       rmSync(staging, { recursive: true, force: true });
     }
   }
-  verify(path);
-  return path;
+  verifyGgufFile(path);
 }

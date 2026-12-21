@@ -1901,8 +1901,10 @@ fails, choose **Go back**. After confirmation, Desktop stops running
 services again and checks any memories processed while you were deciding.
 The switch can proceed if all memories pass and the database, permissions,
 work claims, runtime, processing policy and download requirements still match.
-Otherwise, select **Check** to review the change again. Desktop checks the
-active backend on restart. A stopped installation or CLI switch requires
+If a cached model or runtime goes missing, Koed keeps the current selection
+and asks you to review any new download. Select **Check** to review the
+change again. Desktop checks the active backend on restart.
+A stopped installation or CLI switch requires
 the exact index you reviewed.
 
 An empty `EMBEDDING_MODEL_KEY` in the local profile lets the selected

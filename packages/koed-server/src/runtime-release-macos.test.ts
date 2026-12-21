@@ -1,5 +1,6 @@
 import * as shared from "@koed-labs/shared";
 import * as admission from "./native-payload-admission.js";
+import * as switching from "./embedding-switch.js";
 import {
   availableSwitchTargets,
   previewEmbeddingSwitch,
@@ -34,6 +35,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync
@@ -51,6 +53,7 @@ import * as catalogModule from "./native-runtime-catalog.js";
 import * as preferences from "./config.js";
 import {
   readNativeSelection,
+  payloadRoot,
   activateNativeSelection,
   currentNativeId
 } from "./native-selection.js";
@@ -422,7 +425,7 @@ describe("synthetic macOS release lifecycle", () => {
     const digest = admission.nativeFileDigest;
     vi.spyOn(admission, "nativeFileDigest").mockImplementation(
       (path, ...args) =>
-        path === model
+        path.endsWith("/Qwen3-Embedding-0.6B-Q8_0.gguf")
           ? shared.resolveSupportedEmbeddingModelConfig("qwen3-0.6b")
               .defaultArtifactSha256
           : digest(path, ...args)
@@ -433,7 +436,6 @@ describe("synthetic macOS release lifecycle", () => {
       state: "installed",
       message: "Verified"
     });
-    vi.spyOn(transition, "ensureCpuModel").mockResolvedValue(model);
     const cpu = vi.spyOn(validation, "validateMacCpu").mockResolvedValue();
     const metal = vi.spyOn(validation, "validateMacGguf").mockResolvedValue();
     const coverage = {
@@ -535,8 +537,64 @@ describe("synthetic macOS release lifecycle", () => {
       expect(selected().id).toBe(previous);
       generation--;
       if (choice === "gguf-metal") {
+        expect(plan.downloadBytes).toBe(0);
+        const fetcher = vi.mocked(download.fetchBounded);
+        const calls = fetcher.mock.calls.length;
+        const originalPlan = switching.embeddingSwitchPlan;
+        const check = vi.spyOn(switching, "embeddingSwitchPlan");
+        for (const cached of [model, payloadRoot(paths, catalog.core)]) {
+          check.mockImplementationOnce(async (...args) => {
+            const reviewed = await originalPlan(...args);
+            renameSync(cached, cached + ".away");
+            return reviewed;
+          });
+          try {
+            await expect(apply()).rejects.toThrow(/review/i);
+            expect(fetcher).toHaveBeenCalledTimes(calls);
+            expect(selected().id).toBe(previous);
+          } finally {
+            renameSync(cached + ".away", cached);
+          }
+        }
+        check.mockRestore();
+        for (const phase of ["verifying", "activating"] as const) {
+          try {
+            await expect(
+              installReleaseRuntime(paths, {
+                environment,
+                confirmEmbeddingSwitch: { target: choice, planId: plan.planId },
+                phase: (current) => {
+                  if (current === phase) rmSync(model);
+                }
+              })
+            ).rejects.toThrow(/review/i);
+            expect(fetcher).toHaveBeenCalledTimes(calls);
+            expect(selected().id).toBe(previous);
+          } finally {
+            writeFileSync(model, "fixture");
+          }
+        }
+        // Only fresh consent can stage the missing model. A failed probe
+        // leaves it cached for the next attempt without changing engines.
+        rmSync(model);
+        const refreshed = await preview(choice);
+        if (!refreshed.allowed) throw new Error(refreshed.reason);
+        expect(refreshed.modelCached).toBe(false);
+        expect(refreshed.downloadBytes).toBe(transition.ggufModelBytes);
+        await expect(apply()).rejects.toThrow(/review/i);
+        expect(fetcher).toHaveBeenCalledTimes(calls);
+        fetcher.mockImplementationOnce(async (_url, dest) => {
+          writeFileSync(dest, "fixture");
+        });
         metal.mockRejectedValueOnce(new Error("no Metal"));
-        await expect(apply()).rejects.toThrow("GGUF on Metal");
+        await expect(
+          installReleaseRuntime(paths, {
+            environment,
+            confirmEmbeddingSwitch: { target: choice, planId: refreshed.planId }
+          })
+        ).rejects.toThrow("GGUF on Metal");
+        expect(fetcher).toHaveBeenCalledTimes(calls + 1);
+        expect(fetcher.mock.calls.at(-1)?.[2]).toBe(transition.ggufModelBytes);
         expect(selected().id).toBe(previous);
       }
       const result = await management.install(
@@ -571,7 +629,7 @@ describe("synthetic macOS release lifecycle", () => {
       ).toBe(choice === "gguf-cpu" ? "cpu" : "auto");
       generation++;
     }
-    expect(metal).toHaveBeenCalledTimes(2);
+    expect(metal).toHaveBeenCalledTimes(3);
     expect(cpu).toHaveBeenCalledTimes(1);
     // Cached round trips can lose the process on either side of the pointer
     // commit. Reopen the selection from disk, with no in-memory operation.
@@ -1334,9 +1392,23 @@ describe("synthetic macOS release lifecycle", () => {
     );
     expect(fetcher).toHaveBeenCalledTimes(1);
     rmSync(resolve(paths.postgresDataDir, "PG_VERSION"));
+    // The empty-home CPU switch can need an archive but no model download.
+    const cached = resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf");
+    mkdirSync(paths.modelsDir, { recursive: true });
+    writeFileSync(cached, "fixture");
+    fetcher.mockImplementationOnce(async (_url, dest) => {
+      copyFileSync(gguf.archive, dest);
+      rmSync(cached);
+    });
+    await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
+      /review/i
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(currentNativeId(paths)).toBe(initial.selectionId);
     const model = vi
       .spyOn(transition, "ensureCpuModel")
-      .mockResolvedValue("model.gguf");
+      .mockResolvedValue(undefined);
+    vi.spyOn(transition, "verifyCpuModel").mockReturnValue("model.gguf");
     for (const failure of ["download cancelled", "download failed"]) {
       model.mockRejectedValueOnce(new Error(failure));
       await expect(installReleaseRuntime(paths, options)).rejects.toThrow(
