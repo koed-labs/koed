@@ -24445,7 +24445,10 @@ describeDb("memory repository visibility", () => {
     }
   });
 
-  it("bundles complete agent turns across projection limits in source order", async () => {
+  const checkCompletedTurn = async (
+    sourceAdapterVersion: string,
+    terminal: string
+  ) => {
     const alice = await repo.createUser({
       email: `alice-complete-turn-${randomUUID()}@example.com`
     });
@@ -24530,17 +24533,17 @@ describeDb("memory repository visibility", () => {
           {
             sessionId: session.id,
             sourceKind: "codex",
-            sourceAdapterVersion: "codex-transcript-v1",
+            sourceAdapterVersion,
             sourceTransport: "transcript",
             externalSessionId: session.externalSessionId ?? undefined,
             externalThreadId: session.externalSessionId ?? undefined,
             externalTurnId: "turn-limit-1",
             sourceRecordType: "event_msg",
-            sourceEventType: "task_complete",
+            sourceEventType: terminal,
             sourceSequence: 4,
             rawJson: {
               type: "event_msg",
-              payload: { type: "task_complete", turn_id: "turn-limit-1" }
+              payload: { type: terminal, turn_id: "turn-limit-1" }
             },
             sourceHash: `complete-stop-${randomUUID()}`,
             idempotencyKey: `complete-stop-${randomUUID()}`,
@@ -24600,7 +24603,16 @@ describeDb("memory repository visibility", () => {
     expect(statuses.rows).toEqual([
       { projection_status: "projected", count: "4" }
     ]);
-  });
+  };
+
+  it.each([
+    ["codex-transcript-v1", "task_complete"],
+    ["codex-transcript-v2", "task_complete"],
+    ["codex-transcript-v2", "turn_aborted"]
+  ])(
+    "bundles complete agent turns across projection limits in source order (%s, %s)",
+    checkCompletedTurn
+  );
 
   it("does not seal agent turns on boundary changes or batch end", async () => {
     const alice = await repo.createUser({
