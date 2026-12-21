@@ -1,7 +1,7 @@
 {
   "name": "@koed-labs/desktop",
   "productName": "Koed",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "Electron control surface for Koed local personal installs.",
   "author": "Koed",
   "private": true,
@@ -36,7 +36,7 @@
     "build:validation": "vite build --mode validation",
     "test:browser:v1": "vite build --mode v1-validation && electron scripts/validate-v1-ui.mjs && electron scripts/validate-onboarding.mjs && electron scripts/validate-acceleration-lifecycle.mjs && electron scripts/validate-desktop-update.mjs",
     "test:browser:account": "vite build --mode v1-validation && electron scripts/validate-account-menu.mjs",
-    "test:browser:floating-kin": "pnpm build:package && electron scripts/validate-floating-kin-zoom.mjs"
+    "test:browser:floating-kin": "pnpm build:package && electron scripts/validate-floating-kin-zoom.mjs && electron scripts/validate-floating-kin-update-quit.mjs"
   },
   "dependencies": {
     "@koed-labs/mcp-server": "workspace:*",

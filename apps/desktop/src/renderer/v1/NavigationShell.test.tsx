@@ -196,6 +196,11 @@ describe("Update action in the fixed rail", () => {
     expect(action().getAttribute("aria-label")).toBe(
       "Restart to update Koed 1.1.0"
     );
+    expect(action().title).toBe("Restart to update Koed 1.1.0");
+    expect(action().getAttribute("aria-description")).toBeNull();
+    expect(
+      action().parentElement?.querySelector('[role="status"]')?.textContent
+    ).toBe("Koed 1.1.0 is ready to install");
     expect(action().querySelector(".desktop-update-ring")).toBeNull();
     expect(action().getAttribute("data-update-phase")).toBe("ready");
     expect(api.installUpdate).not.toHaveBeenCalled();

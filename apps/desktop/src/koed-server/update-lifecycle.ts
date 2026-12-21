@@ -24,6 +24,11 @@ export class UpdateLifecycle {
   get open() {
     return this.#phase.kind === "open";
   }
+  get recoveringRuntime() {
+    return (
+      this.#phase.kind === "recovering" || this.#phase.kind === "restoring"
+    );
+  }
   get prepared() {
     return this.#phase.kind === "prepared";
   }

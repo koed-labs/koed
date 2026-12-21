@@ -1923,6 +1923,26 @@ describe("V1App launch integration", () => {
     }
   );
 
+  it("waits for the replacement to restore services without offering a competing start", async () => {
+    vi.useFakeTimers();
+    desktopStatus.status = homeStatus({
+      api: { state: "starting", url: "" },
+      updateRecoveryPending: true,
+      lifecycle: { state: "starting", message: "Restoring services" }
+    });
+    const render = await renderOwner();
+    await act(async () => vi.advanceTimersByTime(30_000));
+    expect(container!.textContent).toContain("Making room for your Projects");
+    expect(container!.textContent).not.toContain("needs a hand");
+    expect(container!.textContent).not.toContain("Start Koed");
+
+    desktopStatus.status = homeStatus({
+      lifecycle: { state: "stopped", message: "Stopped" }
+    });
+    await render();
+    expect(container!.textContent).toContain("Start Koed");
+  });
+
   it("reveals recovery after the initial grace and does not hide it on returning Home", async () => {
     vi.useFakeTimers();
     desktopStatus.status = homeStatus({

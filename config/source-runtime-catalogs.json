@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
-  "sourceRelease": "v1.9.0",
+  "sourceRelease": "v1.10.0",
   "provenance": {
-    "releaseId": 484284608,
-    "nativeCatalogAssetId": 889279329,
-    "nativeCatalogUrl": "https://github.com/koed-labs/koed/releases/download/v1.9.0/native-runtime-catalog.json",
-    "nativeCatalogSha256": "1977387f88378b5aa06e656bab6d05070011fc2c7c434b4dcc1d0dbcc646ab62"
+    "releaseId": 487674050,
+    "nativeCatalogAssetId": 900448490,
+    "nativeCatalogUrl": "https://github.com/koed-labs/koed/releases/download/v1.10.0/native-runtime-catalog.json",
+    "nativeCatalogSha256": "759cab75a5d4fb1efe094d04fb39b7919faed65268e23d141ef9e7a0286544f4"
   },
   "native": {
     "schemaVersion": 1,
@@ -13,7 +13,7 @@
     "core": {
       "recipeId": "ed0d66726be57d153f272f32b2917c151344b3feb19bc1e4e6acf232ec2f1e99",
       "runtimeVersion": "1.9.0",
-      "url": "https://github.com/koed-labs/koed/releases/download/v1.9.0/koed-native-core-ed0d66726be57d153f272f32b2917c151344b3feb19bc1e4e6acf232ec2f1e99-linux-x64.tar.gz",
+      "url": "https://github.com/koed-labs/koed/releases/download/v1.10.0/koed-native-core-ed0d66726be57d153f272f32b2917c151344b3feb19bc1e4e6acf232ec2f1e99-linux-x64.tar.gz",
       "sha256": "8439a98855ee0b316cc8e345ce8074f31cf13d23f2a944a3a0ad374e75efc791",
       "manifestSha256": "2bfef53dfeee737ef1b212b4de79f6ce2f049297b872639fcddd137c3a95a30c",
       "target": {
@@ -48,7 +48,7 @@
     "cuda": {
       "recipeId": "f2e7cb582a158cd0180a6881cb2576bd37009618d8d6d4cef6e1a34615b73d9c",
       "runtimeVersion": "1.9.0",
-      "url": "https://github.com/koed-labs/koed/releases/download/v1.9.0/koed-native-cuda-f2e7cb582a158cd0180a6881cb2576bd37009618d8d6d4cef6e1a34615b73d9c-linux-x64.tar.gz",
+      "url": "https://github.com/koed-labs/koed/releases/download/v1.10.0/koed-native-cuda-f2e7cb582a158cd0180a6881cb2576bd37009618d8d6d4cef6e1a34615b73d9c-linux-x64.tar.gz",
       "sha256": "47c99a4bc709e8848299cbf3ecf646bd26d6614341f4ee61618724224d3918e2",
       "manifestSha256": "e6ea3034485b2eb537956293485393e4085be746cbea76eb3904df3ee7dac082",
       "target": {

@@ -91,6 +91,7 @@ export const createFloatingKinWindow = ({
   let window: BrowserWindow | null = null;
   let size = initialSize;
   let enabled = false;
+  let suspended = false;
   let disposed = false;
   let focusRequested = false;
   let keyboardFocus = false;
@@ -218,7 +219,7 @@ export const createFloatingKinWindow = ({
   };
 
   const open = (requestFocus = false) => {
-    if (!enabled || disposed || !visible) return;
+    if (!enabled || suspended || disposed || !visible) return;
     const active = getWindow();
     if (active) {
       if (requestFocus && ready) {
@@ -296,6 +297,14 @@ export const createFloatingKinWindow = ({
       recover = true;
       if (value) open();
       else getWindow()?.destroy();
+    },
+    // Keep the preference and latest placement, but prevent any callback
+    // from recreating the panel while Electron is closing its window list.
+    setSuspended(value: boolean) {
+      if (disposed || suspended === value) return;
+      suspended = value;
+      if (value) getWindow()?.destroy();
+      else open();
     },
     completeExit: handoff.completeExit,
     setVisible(value: boolean, revision: number) {
