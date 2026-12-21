@@ -42,12 +42,13 @@ function fixture(environment: NodeJS.ProcessEnv = {}) {
   };
   const run = (
     operation: Parameters<typeof manageGrokBuild>[0],
-    selected: ("cli" | "desktop")[] = []
+    selected: ("cli" | "desktop")[] = [],
+    koedHome = home
   ) =>
     manageGrokBuild(
       operation,
       selected,
-      { ...environment, KOED_HOME: home },
+      { ...environment, KOED_HOME: koedHome },
       undefined,
       {
         runtime: async () => ({ ...files }),
@@ -423,3 +424,71 @@ it.each(["cli", "desktop"] as const)(
     }
   }
 );
+
+it("replaces both native Grok Build registrations from a previous home only on onboarding", async () => {
+  const environment: NodeJS.ProcessEnv = {};
+  const { run, root, home, profiles, files } = fixture(environment);
+  const previous = path.join(root, "old user's home");
+  const both = ["cli", "desktop"] as const;
+  const cli = path.join(profiles.cli, "config.toml");
+  const mcp = path.join(profiles.desktop, "mcp.json");
+  const hooks = path.join(profiles.desktop, "hooks.json");
+  const custom =
+    '# user settings\r\n[mcp_servers.other]\r\ncommand = "untouched"';
+  const unrelated = { command: "my-command", matcher: "Shell" };
+  writeFileSync(cli, custom);
+  writeFileSync(
+    mcp,
+    JSON.stringify({ mcpServers: { other: unrelated }, approvals: ["keep"] })
+  );
+  writeFileSync(
+    hooks,
+    JSON.stringify({
+      version: 1,
+      hooks: { stop: [unrelated], other: [unrelated] }
+    })
+  );
+  files.hook = "/old/mcp-server/dist/capture-hook.js";
+  files.mcp = "/old/mcp-server/dist/cli.js";
+  expect((await run("setup", [...both], previous)).ok).toBe(true);
+  const oldConnections = readAiClientConnections(previous);
+  files.hook = "/new/mcp-server/dist/capture-hook.js";
+  files.mcp = "/new/mcp-server/dist/cli.js";
+  expect(
+    (await run("check")).installations.every(
+      (row) => row.existingIntegration && !row.connected
+    )
+  ).toBe(true);
+  expect((await run("setup", [...both])).ok).toBe(false);
+  environment.KOED_ONBOARDING_DEFER_HISTORY = "1";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await run("setup", [...both]);
+    expect(result.ok).toBe(true);
+    for (const id of both) {
+      const spec = readOwnedGrokBuildSpec(home, id)!;
+      const native = grokBuildFiles(spec);
+      const server = readFileSync(native.mcp, "utf8");
+      const commands = readFileSync(native.hooks, "utf8");
+      expect(server).toContain(files.mcp);
+      expect(server).not.toContain(previous);
+      expect(commands).not.toContain(previous);
+      expect(commands.split(files.hook)).toHaveLength(id === "cli" ? 6 : 7);
+    }
+  }
+  expect(readFileSync(cli, "utf8").startsWith(custom)).toBe(true);
+  expect(readFileSync(cli, "utf8").split("[mcp_servers.koed]")).toHaveLength(2);
+  expect(JSON.parse(readFileSync(mcp, "utf8"))).toMatchObject({
+    mcpServers: { other: unrelated },
+    approvals: ["keep"]
+  });
+  expect(JSON.parse(readFileSync(hooks, "utf8"))).toMatchObject({
+    hooks: {
+      stop: [
+        unrelated,
+        { command: readOwnedGrokBuildSpec(home, "desktop")!.hookCommand }
+      ],
+      other: [unrelated]
+    }
+  });
+  expect(readAiClientConnections(previous)).toEqual(oldConnections);
+});

@@ -385,7 +385,9 @@ export function hasKoedInstallation(
   if (!status || status.diagnostic) return false;
   return providers.some((id) => {
     if (id === "grok-build")
-      return grokEntries(status).some((entry) => entry.configured);
+      return grokEntries(status).some(
+        (entry) => entry.configured || entry.existingIntegration
+      );
     if (id === "antigravity") {
       const integration = antigravityIntegrationStatus(status);
       return integration?.configured || integration?.details.needsRepair;

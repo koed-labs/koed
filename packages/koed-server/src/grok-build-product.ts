@@ -30,6 +30,7 @@ import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 import { resolveKoedServerPaths } from "./paths.js";
 import {
+  hasNativeGrokBuildEntry,
   installGrokBuildRegistrations,
   readGrokBuildRegistration,
   readOwnedGrokBuildSpec,
@@ -331,6 +332,11 @@ export async function manageGrokBuild(
         return {
           installation,
           installed: Boolean(installed),
+          ...(!configured &&
+          installed &&
+          hasNativeGrokBuildEntry(installation, installed.profile)
+            ? { existingIntegration: true }
+            : {}),
           version: installed?.version ?? null,
           profileKind: installed?.profileKind ?? null,
           connected,

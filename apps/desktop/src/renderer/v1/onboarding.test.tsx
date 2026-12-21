@@ -1230,6 +1230,17 @@ describe("desktop onboarding", () => {
       expect(text().split(replacementNotice)).toHaveLength(2);
     }
   );
+  it("shows the replacement notice for a previous Grok Build installation without a local grant", async () => {
+    const status = grokStatus(["cli", "desktop"]);
+    for (const entry of status.grokBuild!.installations) {
+      entry.connected = false;
+      entry.configured = false;
+      entry.existingIntegration = true;
+    }
+    const { click } = await render({ status });
+    await click("Next");
+    expect(text()).toContain(replacementNotice);
+  });
   it("shows one replacement notice for both Grok Build installations", async () => {
     const status = grokStatus(["cli", "desktop"]);
     for (const entry of status.grokBuild!.installations) {
