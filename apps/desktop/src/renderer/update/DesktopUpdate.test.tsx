@@ -324,6 +324,10 @@ describe("Desktop update notice", () => {
     );
     await act(async () => button("Retry download").click());
     expect(download).toHaveBeenCalledTimes(1);
+    await show({ phase: "ready", percent: 100 });
+    expect(container.textContent).toContain("Koed 0.11.0 is ready to install");
+    expect(container.querySelector('p[role="status"]')).toBeNull();
+    expect(button("Restart to update").disabled).toBe(false);
     await show({
       phase: "blocked",
       percent: 100,
@@ -355,6 +359,63 @@ describe("Desktop update notice", () => {
     );
     expect(button("Restart required").disabled).toBe(true);
     expect(button("Download installer manually")).toBeUndefined();
+  });
+
+  it("shows progress once and offers restart only when the download is verified", async () => {
+    const install = vi.fn();
+    const show = (transfer: NonNullable<DesktopUpdateState["transfer"]>) =>
+      act(async () =>
+        root.render(
+          <DesktopUpdateNotice
+            update={{
+              ...update({
+                ...currentState,
+                status: "available",
+                release: { version: "1.10.1", summary: "", inApp: true },
+                transfer
+              }),
+              install
+            }}
+          />
+        )
+      );
+    const percentage = new Intl.NumberFormat(undefined, { style: "percent" });
+    for (const percent of [0, 87, 99]) {
+      await show({ phase: "downloading", percent });
+      const bar = container.querySelector('[role="progressbar"]')!;
+      expect(bar.getAttribute("aria-valuenow")).toBe(String(percent));
+      const label = bar.querySelector('[data-slot="progress-label"]')!;
+      expect(label.textContent).toBe("Koed 1.10.1");
+      expect(bar.getAttribute("aria-labelledby")).toBe(label.id);
+      expect(container.textContent?.match(/Downloading/gu)).toHaveLength(1);
+      const displayed = percentage.format(percent / 100);
+      expect(
+        bar.querySelector('[data-slot="progress-value"]')?.textContent
+      ).toBe(displayed);
+      expect(container.textContent?.split(displayed)).toHaveLength(2);
+      expect(container.querySelector(".desktop-update-button")).toBeNull();
+    }
+
+    await show({ phase: "ready", percent: 100 });
+    expect(container.querySelector('[role="progressbar"]')).toBeNull();
+    expect(container.textContent).toContain("Koed 1.10.1 is ready to install");
+    expect(container.querySelector('p[role="status"]')).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+    const restart = container.querySelector<HTMLButtonElement>(
+      ".desktop-update-button"
+    )!;
+    expect(restart.textContent?.trim()).toBe("Restart to update");
+    await act(async () => restart.click());
+    expect(install).toHaveBeenCalledTimes(1);
+
+    await show({
+      phase: "blocked",
+      percent: 100,
+      message: "Finish the active operation and try again."
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Finish the active operation and try again."
+    );
   });
 
   it("shows a dismissible app-wide notice that stays dismissed for that version", async () => {

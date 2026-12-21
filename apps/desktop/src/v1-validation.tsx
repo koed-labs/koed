@@ -111,6 +111,9 @@ function Validation() {
   return (
     <NavigationShell
       update={update}
+      history={
+        window.koedDesktop?.updates && { status: null, onOpen: () => {} }
+      }
       projects={[]}
       route={{ kind: "home" }}
       scopeKey="v1-presentation-validation"
