@@ -340,7 +340,7 @@ describe("Floating Kin", () => {
       "Which checks are outstanding?",
       "Last Captured Reply",
       "Before this request",
-      "The typecheck passed."
+      "The typecheck passed…"
     ]) {
       expect(panel.textContent).toContain(text);
     }
@@ -422,15 +422,15 @@ describe("Floating Kin", () => {
       fresh.resolve({
         title: "Ready",
         projectName: null,
-        request: { text: "**Run** the tests", occurredAt: asOf },
-        reply: { text: "Running", occurredAt: asOf }
+        request: { text: "**Run** the tests...", occurredAt: asOf },
+        reply: { text: "Running…", occurredAt: asOf }
       })
     );
     expect(card.nextElementSibling).toBe(sections[0]);
     expect(sections[0]?.nextElementSibling).toBe(sections[1]);
     expect(
       sections.map((section) => section.querySelector("p")?.textContent)
-    ).toEqual(["Run the tests", "Running"]);
+    ).toEqual(["Run the tests…", "Running…"]);
     expect(panel.querySelector(".fk-preview-loading")).toBeNull();
     expect(panel.textContent).not.toContain("Before this request");
   });
@@ -466,7 +466,7 @@ describe("Floating Kin", () => {
     const snippets = [...panel.querySelectorAll(".fk-preview")];
     expect(
       snippets.map((section) => section.querySelector("p")?.textContent)
-    ).toEqual(["Which checks are outstanding?", "The typecheck passed."]);
+    ).toEqual(["Which checks are outstanding?…", "The typecheck passed…"]);
     expect(card.textContent).toContain(answered.captured);
     expect(card.textContent).toContain("1 item since summary");
     expect(
@@ -499,7 +499,7 @@ describe("Floating Kin", () => {
     });
     await render();
     await click("Conversation 1");
-    expect(mount.textContent).toContain("Old request");
+    expect(mount.textContent).toContain("Old request…");
     expect(mount.textContent).toContain("No reply captured yet.");
     expect(mount.querySelectorAll(".fk-preview-loading")).toHaveLength(1);
     expect(

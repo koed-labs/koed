@@ -117,7 +117,7 @@ function CapturedPreview({
           <small className="fk-note">Before this request</small>
         )}
         {excerpt ? (
-          <p>{excerpt}</p>
+          <p>{excerpt.replace(/[.…]+$/u, "")}…</p>
         ) : !snippet ? (
           <div className="fk-preview-loading">
             {preview && (
