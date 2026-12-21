@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   removeCodexIntegration,
   repairCodexIntegration,
@@ -1508,7 +1508,7 @@ describe("Codex setup wrapper", () => {
   });
 });
 
-it("onboarding replaces unmarked Codex tables and hooks and preserves other entries", async () => {
+function codexOnboardingFixture() {
   const root = tempDir();
   mkdirSync(resolve(root, "config"));
   writeFileSync(
@@ -1517,6 +1517,7 @@ it("onboarding replaces unmarked Codex tables and hooks and preserves other entr
   );
   writeMcpRuntimeArtifacts(root);
   const config = resolve(root, "config.toml");
+  const writes = vi.fn(writeFileSync);
   const repair = () =>
     repairCodexIntegration({
       environment: {
@@ -1526,6 +1527,7 @@ it("onboarding replaces unmarked Codex tables and hooks and preserves other entr
         CODEX_CONFIG_PATH: config,
         KOED_ONBOARDING_DEFER_HISTORY: "1"
       },
+      writeFileSync: writes,
       resolveCodexExecutable: () => process.execPath,
       registerAiClient: () => true
     });
@@ -1538,6 +1540,41 @@ it("onboarding replaces unmarked Codex tables and hooks and preserves other entr
   }).replace(/^# (>>>|<<<) koed$/gm, "");
   const other =
     '# keep this\n[mcp_servers.koed_tools]\ncommand = "unrelated"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "mine"\n';
+  return {
+    config,
+    instructions: resolve(root, "AGENTS.md"),
+    repair,
+    writes,
+    previous,
+    other
+  };
+}
+
+it.each([
+  'mcp_servers.koed.command = "unrelated"\nmcp_servers.koed.args = ["one"]',
+  '[mcp_servers]\nkoed = { command = "unrelated", args = ["one"] }',
+  'mcp_servers = { "koed" = { command = "unrelated" } }',
+  '[mcp_servers."koed"]\ncommand = "unrelated"',
+  "hooks = { Stop = [] }",
+  "invalid = ["
+])(
+  "rejects conflicting Codex TOML before writing either profile file: %s",
+  async (input) => {
+    const { config, instructions, repair, writes } = codexOnboardingFixture();
+    writeFileSync(config, input);
+    writeFileSync(instructions, "User instructions\n");
+    expect(await repair()).toMatchObject({
+      ok: false,
+      state: "needs_attention"
+    });
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+    expect(readFileSync(instructions, "utf8")).toBe("User instructions\n");
+  }
+);
+
+it("onboarding replaces unmarked Codex tables and hooks and preserves other entries", async () => {
+  const { config, repair, previous, other } = codexOnboardingFixture();
   writeFileSync(config, other + previous + '[other]\nfoo = "bar"\n');
   for (let attempt = 0; attempt < 2; attempt++) {
     expect((await repair()).ok).toBe(true);

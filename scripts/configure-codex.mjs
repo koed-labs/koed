@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import {
-  renderCodexBlock,
+  appendCodexBlock,
   stripReorderedCodexBlock,
   stripUnmarkedCodexBlock
 } from "../packages/koed-server/src/codex-config-block.mjs";
@@ -162,7 +162,6 @@ const withoutPrevious =
   mode === "configure" && process.env.KOED_ONBOARDING_DEFER_HISTORY === "1"
     ? stripUnmarkedCodexBlock(stripped, mcpName)
     : stripped;
-const koedBlock = renderCodexBlock(config);
 const existingInstructions = existsSync(codexInstructionsPath)
   ? readFileSync(codexInstructionsPath, "utf8")
   : "";
@@ -175,7 +174,7 @@ const nextInstructions =
 const nextConfig =
   mode === "remove"
     ? withoutPrevious
-    : `${withoutPrevious.trimEnd()}\n\n${koedBlock}`;
+    : appendCodexBlock(withoutPrevious, config);
 if (mode === "check") {
   if (existing !== nextConfig || existingInstructions !== nextInstructions) {
     console.error(

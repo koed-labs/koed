@@ -45,7 +45,9 @@ signal; it does not deliver recalled answers.
 Desktop onboarding can recover generated MCP Server tables and Capture Hooks
 when the Koed markers are missing. If an entry under the configured name
 cannot be identified safely, onboarding leaves the configuration intact
-and reports a conflict.
+and reports a conflict. Koed validates the proposed TOML before writing
+`config.toml` or `AGENTS.md`. This includes server names defined with dotted
+keys and inline tables.
 
 Re-running setup updates only Koed-owned configuration and replaces older
 Memory Answer delivery hooks with explicit MCP task collection. The legacy

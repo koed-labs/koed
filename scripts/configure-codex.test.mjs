@@ -452,3 +452,23 @@ test("onboarding recovers an unmarked custom Codex integration from another Koed
     await invoke(["--check"], options);
   });
 });
+
+test("Codex setup rejects a conflicting custom name before updating either file", async () => {
+  await withCodexFixture(async ({ config, instructions, invoke }) => {
+    const options = {
+      MEMORY_MCP_NAME: "memory-local",
+      KOED_ONBOARDING_DEFER_HISTORY: "1"
+    };
+    writeFileSync(instructions, "User instructions\n");
+    for (const input of [
+      'mcp_servers."memory-local".command = "user"',
+      '[mcp_servers]\nmemory-local = { command = "user" }',
+      "hooks = { Stop = [] }"
+    ]) {
+      writeFileSync(config, input);
+      await assert.rejects(invoke([], options), /Codex/);
+      assert.equal(readFileSync(config, "utf8"), input);
+      assert.equal(readFileSync(instructions, "utf8"), "User instructions\n");
+    }
+  });
+});

@@ -1,3 +1,4 @@
+import { parseTOML } from "toml-eslint-parser";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 /** @param {{ nodeCommand: string, mcpName: string, mcpCliPath: string, captureHookPath: string, koedHome: string }} config */
@@ -54,6 +55,27 @@ timeout = ${timeout}`
 export function renderCodexBlock(config) {
   const { tables, hooks } = codexConfigSections(config);
   return `# >>> koed\n${tables.join("\n\n")}\n\n${hooks}\n# <<< koed\n`;
+}
+
+/** @param {string} content */
+function parseCodexConfig(content) {
+  try {
+    return parseTOML(content).body[0].body;
+  } catch {
+    // Parser errors can contain private configuration values.
+    throw new Error(
+      "Cannot safely update the Codex configuration. Check config.toml for invalid TOML or conflicting server and hook entries."
+    );
+  }
+}
+
+// Parse the complete candidate before either file changes. TOML treats dotted
+// keys and inline tables as definitions even without a matching table header.
+/** @param {string} remaining @param {Parameters<typeof renderCodexBlock>[0]} config */
+export function appendCodexBlock(remaining, config) {
+  const next = `${remaining.trimEnd()}\n\n${renderCodexBlock(config)}`;
+  parseCodexConfig(next);
+  return next;
 }
 
 // Some Codex rewrites move MCP tables into name order, omit enabled=true, and
