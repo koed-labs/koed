@@ -34,6 +34,76 @@ afterEach(() => {
 });
 
 describe("Claude Code setup", () => {
+  it.each([false, true])(
+    "bounds the MCP handshake and protects the user profile if the lookup itself times out (%s)",
+    async (lookupTimesOut) => {
+      const root = mkdtempSync(resolve(tmpdir(), "koed-claude-probe-"));
+      temporaryDirectories.push(root);
+      const dist = resolve(root, "packages/mcp-server/dist");
+      const home = resolve(root, "koed");
+      const cli = resolve(dist, "cli.js");
+      const settings = resolve(root, ".claude/settings.json");
+      mkdirSync(dist, { recursive: true });
+      mkdirSync(resolve(root, ".claude"));
+      writeFileSync(cli, "");
+      writeFileSync(resolve(dist, "capture-hook.js"), "");
+      writeFileSync(settings, '{"theme":"dark"}');
+      const calls: string[] = [];
+      const result = await setupClaude(
+        {
+          HOME: root,
+          KOED_HOME: home,
+          KOED_REPO_ROOT: root,
+          KOED_CLAUDE_CODE_EXECUTABLE: "/bin/sh",
+          MCP_TIMEOUT: "60000",
+          KOED_ONBOARDING_DEFER_HISTORY: "1"
+        },
+        ((
+          _command: string,
+          args: string[],
+          options: { env: NodeJS.ProcessEnv; timeout: number }
+        ) => {
+          if (args[0] === "mcp") calls.push(args[1]!);
+          if (args[1] === "get") {
+            const handshake = Number(options.env.MCP_TIMEOUT);
+            expect(handshake).toBeGreaterThan(0);
+            expect(handshake).toBeLessThan(options.timeout);
+            if (lookupTimesOut)
+              return {
+                status: 143,
+                error: Object.assign(new Error("timed out"), {
+                  code: "ETIMEDOUT"
+                }),
+                stdout: "",
+                stderr: ""
+              };
+            return spawnResult(
+              `koed:\n  Status: Failed to connect\n  Issue: MCP server connection timed out after ${handshake}ms\n  Type: stdio\n  Command: node\n  Args: ${cli}\n  Environment:\n    KOED_HOME=${home}\n`
+            );
+          }
+          expect(options.env).not.toHaveProperty("MCP_TIMEOUT");
+          if (args[0] === "--version")
+            return spawnResult("2.1.267 (Claude Code)");
+          if (args[0] === "auth") return spawnResult('{"loggedIn":true}');
+          return spawnResult();
+        }) as never,
+        { desktopConsent: {} }
+      );
+      if (lookupTimesOut) {
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain("timed out");
+        expect(calls).toEqual(["get"]);
+        expect(readFileSync(settings, "utf8")).toBe('{"theme":"dark"}');
+      } else {
+        expect(result.ok).toBe(true);
+        expect(calls).toEqual(["get", "remove", "add"]);
+        expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({
+          theme: "dark"
+        });
+      }
+    }
+  );
+
   it("requires a successful explicit logged-in auth probe", async () => {
     expect(claudeAuthenticationState(spawnResult('{"loggedIn":true}', 1))).toBe(
       "unknown"

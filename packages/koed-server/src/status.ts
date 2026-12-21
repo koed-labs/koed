@@ -60,6 +60,7 @@ import {
   CLAUDE_HOOK_EVENTS,
   claudeAuthenticationState,
   claudeMcpEntryIsKoedOwned,
+  lookupClaudeMcp,
   claudeProcessEnvironment,
   hasClaudeKoedHook,
   isSupportedClaudeCodeVersion,
@@ -667,7 +668,13 @@ export const inspectClaudeCode = async (
     (eventName) =>
       !hasClaudeKoedHook(settings.hooks?.[eventName], runtime.captureHook)
   );
-  const mcp = runClaude(["mcp", "get", mcpName], 10_000);
+  const mcp = lookupClaudeMcp(
+    deps.spawnSync,
+    executable,
+    mcpName,
+    childEnvironment,
+    environment
+  );
   if (
     !mcp.error &&
     mcp.status === 0 &&

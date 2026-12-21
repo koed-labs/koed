@@ -164,6 +164,12 @@ Home and Settings still ask for confirmation before Repair replaces an entry.
 Desktop checks the name again before replacement. If a different conflict
 appears, refresh status before retrying.
 
+Claude Code tries to connect to an MCP Server before reporting its settings.
+For `claude mcp get`, Koed Desktop gives this connection attempt five seconds
+within a ten-second command timeout. This lets Claude Code report a configured
+entry even when its server is slow. If the command itself times out, Desktop
+leaves the entry in place. This limit only applies to the lookup.
+
 Standalone CLI setup and repair treat an existing user-scoped MCP entry under
 the configured name (`koed` by default, or `MEMORY_MCP_NAME`) as a reinstall and replace it with
 this Koed instance's adapter, even when it points to another installation or an
