@@ -17,16 +17,18 @@ class FakeLlamaServer implements LlamaEmbeddingClient {
     return Promise.resolve();
   }
 
+  pieces(text: string): string[] {
+    return text
+      .split(" ")
+      .map((piece, index) => (index === 0 ? piece : ` ${piece}`));
+  }
+
   async tokenize(text: string): Promise<TokenPiece[]> {
-    this.tokenTextById = new Map(
-      text
-        .split(" ")
-        .map((piece, index) => [index, index === 0 ? piece : ` ${piece}`])
-    );
-    return [...this.tokenTextById.entries()].map(([tokenId, piece]) => ({
-      tokenId,
-      text: piece
-    }));
+    return this.pieces(text).map((piece) => {
+      const tokenId = this.tokenTextById.size;
+      this.tokenTextById.set(tokenId, piece);
+      return { tokenId, text: piece };
+    });
   }
 
   async detokenize(tokenIds: number[]): Promise<string> {
@@ -150,6 +152,51 @@ describe("EmbeddingRuntime", () => {
         );
         expect(server.embedInputs.flat()).toEqual(texts);
         expect(result.chunks.map((chunk) => chunk.tokenCount)).toEqual(sizes);
+      }
+    }
+  );
+
+  it.each([4095, 4096])(
+    "recounts MLX input when trimming a %i-token slice increases its width",
+    async (width) => {
+      const server = new FakeLlamaServer();
+      // Qwen tokenizes " revolutionary" as one token and "revolutionary"
+      // as two. Model just that boundary without loading the checkpoint.
+      server.pieces = (text) =>
+        text.match(/hello| revolutionary|revol|utionary| a|[abcd]/g) ?? [];
+      const runtime = new EmbeddingRuntime(
+        testConfig({
+          runtime: { kind: "swift-mlx", binary: "/test" },
+          llamaNCtx: 8192,
+          llamaNBatch: 8192,
+          llamaNUbatch: 8192,
+          llamaBatchTokenHeadroom: 8,
+          embeddingMaxTokens: 4096
+        }),
+        testLogger()
+      );
+      runtime.embeddingServer = server;
+      const first = "hello" + " a".repeat(4095);
+      const text = first + " revolutionary" + " a".repeat(width - 1);
+      const result = await runtime.embedText(
+        [text, "b", "c", "d"],
+        "background"
+      );
+      expect(
+        result.chunks
+          .filter((c) => c.inputIndex === 0)
+          .map((c) => c.text)
+          .join(" ")
+      ).toBe(text);
+      expect(result.chunks.map((c) => c.tokenCount)).toEqual(
+        width === 4095 ? [4096, 4096, 1, 1, 1] : [4096, 4096, 1, 1, 1, 1]
+      );
+      for (const group of server.embedInputs) {
+        const lengths = group.map((row) => server.pieces(row).length + 1);
+        expect(lengths.reduce((sum, n) => sum + n, 0)).toBeLessThanOrEqual(
+          8192
+        );
+        expect(Math.max(...lengths) * group.length).toBeLessThanOrEqual(16384);
       }
     }
   );

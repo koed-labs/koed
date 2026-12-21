@@ -1258,6 +1258,9 @@ provenance manifest; ordinary CI and local setup do not compile CUDA.
 - `EMBEDDING_LLAMA_N_CTX`: llama.cpp context size for the embedding service. Default `8192`; values above `32768` are clamped by the embedding service. The default leaves headroom above the 4096-token embedding input limit without reserving an unused 32K accelerator context.
 - `EMBEDDING_LLAMA_N_BATCH`: llama-server logical execution batch capacity. This is a runtime throughput and capacity knob, not Koed's semantic chunk size; keep it large enough for `EMBEDDING_MAX_TOKENS` plus batching/headroom.
 - `EMBEDDING_LLAMA_N_UBATCH`: llama-server physical microbatch capacity. Current llama.cpp embedding servers reduce the effective logical batch to this value when it is lower than `EMBEDDING_LLAMA_N_BATCH`, so Koed uses the smaller capacity for chunking and batching. Switching between GGUF and MLX with an existing index requires the default of `512` for both this setting and its `LLAMA_N_UBATCH` alias.
+  For MLX, Koed counts tokens in the trimmed text of each split chunk.
+  Batches include one end token per row and must fit within 8,192 tokens
+  before padding and 16,384 tokens after padding.
 - `EMBEDDING_LLAMA_BATCH_TOKEN_HEADROOM`: token safety margin subtracted from `EMBEDDING_LLAMA_N_BATCH` when chunking and batching embedding texts. Default `8`; this avoids tokenizer boundary cases where a nominal 8192-token text becomes 8193 tokens at model execution time.
 
 For Swift MLX, Koed also limits each batch to 512 inputs, 8192 tokens

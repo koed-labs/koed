@@ -177,42 +177,62 @@ export class EmbeddingRuntime {
       ];
     } else {
       const chunkTexts: Array<{ text: string; tokenCount: number }> = [];
-      // A token can end partway through a UTF-8 character. Both servers
-      // decode partial characters as U+FFFD, which can also be literal input.
-      // Accept only exact source prefixes, backing off at most three bytes.
-      let offset = 0;
-      for (let start = 0; start < pieces.length;) {
-        const tokenIds = pieces
-          .slice(start, start + maxTokens)
-          .map((piece) => piece.tokenId);
-        let decoded = await server.detokenize(tokenIds);
-        for (
-          let retry = 0;
-          !decoded || !stripped.startsWith(decoded, offset);
-          retry++
-        ) {
-          if (
-            retry === 3 ||
-            tokenIds.length === 1 ||
-            !decoded.endsWith("\uFFFD")
+      const mlx = this.config.runtime.kind === "swift-mlx";
+      const appendSlices = async (
+        source: string,
+        tokens: TokenPiece[]
+      ): Promise<void> => {
+        // A token can end partway through a UTF-8 character. Both servers
+        // decode partial characters as U+FFFD, which can also be literal input.
+        // Accept only exact source prefixes, backing off at most three bytes.
+        let offset = 0;
+        for (let start = 0; start < tokens.length;) {
+          const tokenIds = tokens
+            .slice(start, start + maxTokens)
+            .map((piece) => piece.tokenId);
+          let decoded = await server.detokenize(tokenIds);
+          for (
+            let retry = 0;
+            !decoded || !source.startsWith(decoded, offset);
+            retry++
           ) {
-            throw new Error(
-              "Embedding tokens do not reconstruct the source text"
-            );
+            if (
+              retry === 3 ||
+              tokenIds.length === 1 ||
+              !decoded.endsWith("\uFFFD")
+            ) {
+              throw new Error(
+                "Embedding tokens do not reconstruct the source text"
+              );
+            }
+            tokenIds.pop();
+            decoded = await server.detokenize(tokenIds);
           }
-          tokenIds.pop();
-          decoded = await server.detokenize(tokenIds);
+          offset += decoded.length;
+          start += tokenIds.length;
+          const chunk = decoded.trim();
+          if (!chunk) continue;
+          // Swift encodes each trimmed row independently. A leading space can
+          // be part of a token, so even a shorter string can cost more tokens.
+          const row = mlx ? await server.tokenize(chunk) : undefined;
+          if (row && row.length > maxTokens) {
+            if (chunk.length >= source.length)
+              throw new Error("Embedding chunk cannot fit the token limit");
+            await appendSlices(chunk, row);
+          } else {
+            chunkTexts.push({
+              text: chunk,
+              tokenCount: row?.length ?? tokenIds.length
+            });
+          }
         }
-        offset += decoded.length;
-        start += tokenIds.length;
-        const chunk = decoded.trim();
-        if (chunk) {
-          chunkTexts.push({ text: chunk, tokenCount: tokenIds.length });
+        if (offset !== source.length) {
+          throw new Error(
+            "Embedding tokens do not reconstruct the source text"
+          );
         }
-      }
-      if (offset !== stripped.length) {
-        throw new Error("Embedding tokens do not reconstruct the source text");
-      }
+      };
+      await appendSlices(stripped, pieces);
       chunks = chunkTexts.map((chunk, index) => ({
         inputIndex,
         chunkIndex: index,
