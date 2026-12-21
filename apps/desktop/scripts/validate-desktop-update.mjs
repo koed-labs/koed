@@ -168,8 +168,24 @@ async function run() {
     assert.equal(downloads, 0);
     const availableColor = await evaluate(`getComputedStyle(${btn}).color`);
     await capture("available");
+    const historyTop = () =>
+      evaluate(
+        'document.querySelector(".sidebar-history").getBoundingClientRect().top'
+      );
+    const initialTop = await historyTop();
+    assert.ok(
+      (await evaluate(
+        'document.querySelector(".desktop-update-notice").getBoundingClientRect().bottom'
+      )) <= initialTop,
+      "The update notice leaves the history control visible"
+    );
     await pointerClick(".desktop-update-notice-close");
     await waitFor('!document.querySelector(".desktop-update-notice")');
+    assert.equal(
+      await historyTop(),
+      initialTop,
+      "Dismissing the update notice must not move the history control"
+    );
     await pointerClick('button[aria-label="Toggle sidebar"]');
     await waitFor(
       'document.querySelector("[data-slot=sidebar-trigger]").getAttribute("aria-expanded") === "false"'

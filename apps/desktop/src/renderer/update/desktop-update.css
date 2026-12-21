@@ -11,15 +11,25 @@
   pointer-events: none;
 }
 
-/* Sidebar notice, shown app-wide while an update is available. */
+/* Float over the lists, leaving the history control and any inline tour in place. */
+.v1-navigation-sidebar .v1-nav-scroll {
+  anchor-name: --desktop-update-lists;
+}
 .desktop-update-notice {
+  position: absolute;
+  position-anchor: --desktop-update-lists;
+  inset: auto 0 anchor(bottom, 0px);
+  z-index: 2;
   margin: 8px;
+  max-height: calc(anchor-size(height, 100%) - 16px);
+  overflow: auto;
   padding: 12px;
   display: grid;
   gap: 8px;
   border: 1px solid var(--v1-border);
   border-radius: 12px;
   background: var(--v1-card);
+  box-shadow: var(--v1-shadow);
   font-size: 13px;
   color: var(--v1-muted);
 }
