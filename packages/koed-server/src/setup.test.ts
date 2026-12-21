@@ -1650,3 +1650,93 @@ it.each(["edited timeout", "extra command"])(
     expect(readFileSync(config, "utf8")).toBe(input);
   }
 );
+
+it.each(["alone", "with unrelated entries"])(
+  "onboarding recovers after codex mcp remove leaves the hooks and closing marker: %s",
+  async (scenario) => {
+    const { config, repair, other } = codexOnboardingFixture();
+    const kept = scenario === "alone" ? "" : other;
+    writeFileSync(config, kept);
+    expect((await repair()).ok).toBe(true);
+    const installed = readFileSync(config, "utf8");
+    // Codex removes the server tables together with the opening marker.
+    const removed =
+      kept + installed.slice(installed.indexOf("[[hooks.PreToolUse]]"));
+    expect(removed).not.toContain("# >>> koed");
+    writeFileSync(config, removed);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await repair()).ok).toBe(true);
+      const result = readFileSync(config, "utf8");
+      expect(result).toContain(kept);
+      expect(result.split("[mcp_servers.koed]")).toHaveLength(2);
+      expect(result.split("# >>> koed")).toHaveLength(2);
+      expect(result.split("# <<< koed")).toHaveLength(2);
+      expect(result.split("capture-hook.js")).toHaveLength(8);
+    }
+
+    // Removal must work from the same state.
+    writeFileSync(config, removed);
+    const root = resolve(config, "..");
+    expect(
+      removeCodexIntegration({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          CODEX_HOME: root,
+          CODEX_CONFIG_PATH: config
+        }
+      }).ok
+    ).toBe(true);
+    expect(readFileSync(config, "utf8").trim()).toBe(kept.trim());
+  }
+);
+
+it.each(["missing hook", "edited hook", "unrelated server", "second marker"])(
+  "onboarding rejects an ambiguous orphaned closing marker: %s",
+  async (scenario) => {
+    const { config, repair, previous, writes } = codexOnboardingFixture();
+    const hooks = previous.slice(previous.indexOf("[[hooks.")).trimEnd();
+    const input =
+      {
+        "missing hook": hooks.slice(hooks.indexOf("[[hooks.SessionStart]]")),
+        "edited hook": hooks.replace("timeout = 10", "timeout = 17"),
+        "unrelated server": `mcp_servers.koed.command = "unrelated"\n${hooks}`,
+        "second marker": `# <<< koed\n${hooks}`
+      }[scenario] + "\n# <<< koed\n";
+    writeFileSync(config, input);
+    expect((await repair()).ok).toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+  }
+);
+
+it.each(["event table", "hooks table", "marked profile"])(
+  "onboarding reports an inline Koed hook instead of adding a duplicate: %s",
+  async (scenario) => {
+    const { config, repair, previous, writes } = codexOnboardingFixture();
+    const command = /^command = (.*capture-hook.*)$/m.exec(previous)![1];
+    const inline = `hooks = [{type = "command", command = ${command}, timeout = 30}]`;
+    let input = `[[hooks.Stop]]\n${inline}\n`;
+    if (scenario === "hooks table") input = `[hooks]\nStop = [{${inline}}]\n`;
+    if (scenario === "marked profile") {
+      expect((await repair()).ok).toBe(true);
+      input += readFileSync(config, "utf8");
+      writes.mockClear();
+    }
+    writeFileSync(config, input);
+    const result = await repair();
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain("Codex Capture Hook");
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+  }
+);
+
+it("onboarding keeps unrelated inline hooks", async () => {
+  const { config, repair } = codexOnboardingFixture();
+  const input =
+    '[[hooks.Stop]]\nhooks = [{type = "command", command = "mine"}]\n';
+  writeFileSync(config, input);
+  expect((await repair()).ok).toBe(true);
+  expect(readFileSync(config, "utf8")).toContain(input);
+});

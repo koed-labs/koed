@@ -1,5 +1,15 @@
-import { parseTOML } from "toml-eslint-parser";
+import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
 import { basename, dirname, isAbsolute, join } from "node:path";
+
+const codexHookEvents = [
+  ["PreToolUse", 10],
+  ["SessionStart", 10],
+  ["UserPromptSubmit", 10],
+  ["PostToolUse", 10],
+  ["Stop", 30],
+  ["SubagentStart", 10],
+  ["SubagentStop", 30]
+];
 
 /** @param {{ nodeCommand: string, mcpName: string, captureHookPath: string, koedHome: string }} config */
 function codexHookPairs({ nodeCommand, mcpName, captureHookPath, koedHome }) {
@@ -13,16 +23,7 @@ function codexHookPairs({ nodeCommand, mcpName, captureHookPath, koedHome }) {
   ]
     .map((value) => JSON.stringify(value))
     .join(" ");
-  const hookEvents = [
-    ["PreToolUse", 10],
-    ["SessionStart", 10],
-    ["UserPromptSubmit", 10],
-    ["PostToolUse", 10],
-    ["Stop", 30],
-    ["SubagentStart", 10],
-    ["SubagentStop", 30]
-  ];
-  return hookEvents.map(
+  return codexHookEvents.map(
     ([eventName, timeout]) => `[[hooks.${eventName}]]
 ${eventName === "PreToolUse" ? `matcher = ${JSON.stringify(`mcp__${mcpName}__memory_answer`)}\n` : ""}[[hooks.${eventName}.hooks]]
 type = "command"
@@ -67,8 +68,13 @@ export function renderCodexBlock(config) {
 
 /** @param {string} content */
 function parseCodexConfig(content) {
+  return parseCodexProgram(content).body[0].body;
+}
+
+/** @param {string} content */
+function parseCodexProgram(content) {
   try {
-    return parseTOML(content).body[0].body;
+    return parseTOML(content);
   } catch {
     // Parser errors can contain private configuration values.
     throw new Error(
@@ -91,19 +97,51 @@ export function appendCodexBlock(remaining, config) {
 // Returning the original text lets the existing marker check reject ambiguous edits.
 /** @param {string} content @param {Parameters<typeof renderCodexBlock>[0]} config */
 export function stripReorderedCodexBlock(content, config) {
-  if (
-    !content.trimEnd().endsWith("# <<< koed") ||
-    /^\s*# >>> koed\s*$/m.test(content)
-  )
-    return content;
-  if (
-    (content.match(/^[\t ]*# <<< koed[\t ]*\r?$/gm) ?? []).length !== 1 ||
-    /"""|'''/.test(content)
-  )
-    return content;
+  if (!hasOnlyTrailingEndMarker(content)) return content;
+  const withoutHooks = stripOrphanedCodexHooks(content, config.mcpName);
+  if (withoutHooks !== content) return withoutHooks;
   return (
     stripGenerated(content, config.mcpName, false, config.koedHome) ?? content
   );
+}
+
+/** @param {string} content */
+function hasOnlyTrailingEndMarker(content) {
+  return (
+    content.trimEnd().endsWith("# <<< koed") &&
+    !/^\s*# >>> koed\s*$/m.test(content) &&
+    (content.match(/^[\t ]*# <<< koed[\t ]*\r?$/gm) ?? []).length === 1 &&
+    !/"""|'''/.test(content)
+  );
+}
+
+// `codex mcp remove` deletes the server and our opening marker, but leaves
+// the generated hooks and closing marker. Only recover the complete hook set.
+/** @param {string} content @param {string} mcpName */
+export function stripOrphanedCodexHooks(content, mcpName) {
+  if (!hasOnlyTrailingEndMarker(content)) return content;
+  try {
+    const program = parseCodexProgram(content);
+    const servers = getStaticTOMLValue(program).mcp_servers;
+    if (servers && Object.hasOwn(servers, mcpName)) return content;
+    const { remaining, removed } = stripGeneratedHooks(
+      content,
+      program.body[0].body.filter((node) => node.type === "TOMLTable"),
+      mcpName
+    );
+    const events = new Set(removed.map(({ event }) => event));
+    const commands = new Set(removed.map(({ command }) => command));
+    if (
+      removed.length !== codexHookEvents.length ||
+      events.size !== codexHookEvents.length ||
+      commands.size !== 1
+    )
+      return content;
+    return remaining.trimEnd().slice(0, -"# <<< koed".length);
+  } catch {
+    // The caller's marker check reports the conflict and leaves files intact.
+    return content;
+  }
 }
 
 // Each unmarked hook must match an entire generated pair, even if its
@@ -152,6 +190,7 @@ function stripGeneratedHooks(content, tables, mcpName) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(table);
   }
+  const removed = [];
   let result = "";
   let offset = 0;
   for (const group of groups.values()) {
@@ -160,9 +199,7 @@ function stripGeneratedHooks(content, tables, mcpName) {
       .find(
         ({ key, value }) =>
           (key.keys[0].name ?? key.keys[0].value) === "command" &&
-          typeof value.value === "string" &&
-          value.value.includes("capture-hook.js") &&
-          value.value.includes(`mcp__${mcpName}__memory_answer`)
+          isKoedHookCommand(value.value, mcpName)
       )?.value.value;
     if (!command) continue;
     const start = group[0].range[0];
@@ -175,14 +212,42 @@ function stripGeneratedHooks(content, tables, mcpName) {
         content.slice(start, end).replaceAll("\r\n", "\n")
       )
     ) {
-      throw new Error(
-        "Cannot safely replace the existing Codex Capture Hook. Check the Koed hooks in config.toml."
-      );
+      throw hookConflict();
     }
+    removed.push({ event: group[0].resolvedKey[1], command });
     result += content.slice(offset, start);
     offset = end;
   }
-  return result + content.slice(offset);
+  const remaining = result + content.slice(offset);
+  // Hooks can also be inline arrays or tables. Report any Koed command left
+  // in one of those forms instead of appending a second hook for its event.
+  if (
+    hasKoedHook(getStaticTOMLValue(parseCodexProgram(remaining)).hooks, mcpName)
+  )
+    throw hookConflict();
+  return { remaining, removed };
+}
+
+function hookConflict() {
+  return new Error(
+    "Cannot safely replace the existing Codex Capture Hook. Check the Koed hooks in config.toml."
+  );
+}
+
+function isKoedHookCommand(command, mcpName) {
+  return (
+    typeof command === "string" &&
+    command.includes("capture-hook.js") &&
+    command.includes(`mcp__${mcpName}__memory_answer`)
+  );
+}
+
+function hasKoedHook(value, mcpName) {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    isKoedHookCommand(value.command, mcpName) ||
+    Object.values(value).some((entry) => hasKoedHook(entry, mcpName))
+  );
 }
 
 /** @param {string} content @param {string} mcpName */
@@ -190,7 +255,7 @@ export function stripUnmarkedCodexBlock(content, mcpName) {
   const tables = parseCodexConfig(content).filter(
     (node) => node.type === "TOMLTable"
   );
-  content = stripGeneratedHooks(content, tables, mcpName);
+  content = stripGeneratedHooks(content, tables, mcpName).remaining;
   const isServer = (node) =>
     node.resolvedKey?.[0] === "mcp_servers" && node.resolvedKey[1] === mcpName;
   if (!tables.some(isServer)) return content;

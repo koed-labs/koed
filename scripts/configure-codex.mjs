@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 
 import {
   appendCodexBlock,
+  stripOrphanedCodexHooks,
   stripReorderedCodexBlock,
   stripUnmarkedCodexBlock
 } from "../packages/koed-server/src/codex-config-block.mjs";
@@ -156,7 +157,9 @@ const existing = existsSync(codexConfigPath)
   : "";
 const config = { nodeCommand, mcpName, mcpCliPath, captureHookPath, koedHome };
 const stripped = stripOwnedBlock(
-  mode === "remove" ? existing : stripReorderedCodexBlock(existing, config)
+  mode === "remove"
+    ? stripOrphanedCodexHooks(existing, mcpName)
+    : stripReorderedCodexBlock(existing, config)
 );
 const withoutPrevious =
   mode === "configure" && process.env.KOED_ONBOARDING_DEFER_HISTORY === "1"

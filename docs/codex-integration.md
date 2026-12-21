@@ -52,7 +52,11 @@ keys and inline tables.
 Onboarding checks each unmarked Capture Hook separately from the MCP Server.
 It replaces complete generated hook pairs even if the server was removed or
 now uses a different runtime. It keeps unrelated hooks and stops if a Koed
-hook was edited or shares its event entry with another command.
+hook was edited or shares its event entry with another command. It also stops
+if a Koed hook is defined in an inline array or table.
+
+If `codex mcp remove` leaves the generated hooks and the closing Koed marker,
+setup and removal recover when all seven hooks are present and unedited.
 
 Re-running setup updates only Koed-owned configuration and replaces older
 Memory Answer delivery hooks with explicit MCP task collection. The legacy

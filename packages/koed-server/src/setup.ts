@@ -1,5 +1,6 @@
 import {
   appendCodexBlock,
+  stripOrphanedCodexHooks,
   stripReorderedCodexBlock,
   stripUnmarkedCodexBlock
 } from "./codex-config-block.mjs";
@@ -328,7 +329,11 @@ export const removeCodexIntegration = ({
     );
     let nextConfig = configSnapshot.content;
     if (configSnapshot.content !== null) {
-      const parsed = parseCodexOwnershipBlock(configSnapshot.content);
+      const content = stripOrphanedCodexHooks(
+        configSnapshot.content,
+        environment.MEMORY_MCP_NAME ?? "koed"
+      );
+      const parsed = parseCodexOwnershipBlock(content);
       if (parsed.kind === "malformed") throw new Error(parsed.reason);
       if (
         parsed.kind === "valid" &&
@@ -338,7 +343,7 @@ export const removeCodexIntegration = ({
           "Codex Koed ownership block does not contain expected MCP and Supported Capture Hook configuration."
         );
       }
-      const withoutKoed = stripCodexOwnershipBlock(configSnapshot.content);
+      const withoutKoed = stripCodexOwnershipBlock(content);
       if (withoutKoed !== configSnapshot.content) {
         nextConfig = withoutKoed.trimEnd() + "\n";
       }

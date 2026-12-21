@@ -472,3 +472,29 @@ test("Codex setup rejects a conflicting custom name before updating either file"
     }
   });
 });
+
+test("setup and removal recover after codex mcp remove leaves hooks and the closing marker", async () => {
+  await withCodexFixture(async ({ config, invoke }) => {
+    const userServer = '[mcp_servers.personal]\ncommand = "my-server"\n\n';
+    await invoke();
+    const generated = readFileSync(config, "utf8").trim();
+    const orphaned =
+      userServer + generated.slice(generated.indexOf("[[hooks.")) + "\n";
+    writeFileSync(config, orphaned);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await invoke();
+      assert.equal(readFileSync(config, "utf8"), userServer + generated + "\n");
+    }
+    await invoke(["--check"]);
+    writeFileSync(config, orphaned);
+    await invoke(["--remove"]);
+    assert.equal(readFileSync(config, "utf8").trim(), userServer.trim());
+
+    const ambiguous = orphaned.replace("timeout = 30", "timeout = 90");
+    writeFileSync(config, ambiguous);
+    for (const args of [[], ["--remove"]]) {
+      await assert.rejects(invoke(args), /duplicated or incomplete/);
+      assert.equal(readFileSync(config, "utf8"), ambiguous);
+    }
+  });
+});
