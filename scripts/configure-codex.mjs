@@ -5,7 +5,8 @@ import { dirname, join, resolve } from "node:path";
 
 import {
   renderCodexBlock,
-  stripReorderedCodexBlock
+  stripReorderedCodexBlock,
+  stripUnmarkedCodexBlock
 } from "../packages/koed-server/src/codex-config-block.mjs";
 
 const repoRoot = process.cwd();
@@ -154,9 +155,13 @@ const existing = existsSync(codexConfigPath)
   ? readFileSync(codexConfigPath, "utf8")
   : "";
 const config = { nodeCommand, mcpName, mcpCliPath, captureHookPath, koedHome };
-const withoutPrevious = stripOwnedBlock(
+const stripped = stripOwnedBlock(
   mode === "remove" ? existing : stripReorderedCodexBlock(existing, config)
 );
+const withoutPrevious =
+  mode === "configure" && process.env.KOED_ONBOARDING_DEFER_HISTORY === "1"
+    ? stripUnmarkedCodexBlock(stripped, mcpName)
+    : stripped;
 const koedBlock = renderCodexBlock(config);
 const existingInstructions = existsSync(codexInstructionsPath)
   ? readFileSync(codexInstructionsPath, "utf8")

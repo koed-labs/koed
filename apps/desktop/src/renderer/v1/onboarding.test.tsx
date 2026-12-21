@@ -1230,6 +1230,25 @@ describe("desktop onboarding", () => {
       expect(text().split(replacementNotice)).toHaveLength(2);
     }
   );
+  it.each(["codex"] as const)(
+    "repairs stale %s registrations even with healthy credentials",
+    async (id) => {
+      const status = serverStatus([id], [id]);
+      status[id]!.configured = false;
+      status[id]!.details = {
+        ...status[id]!.details,
+        existingIntegration: true
+      };
+      const { click, invoke } = await render({ status });
+      await click("Next");
+      expect(text()).toContain(replacementNotice);
+      await click("Connect");
+      expect(invoke).toHaveBeenCalledWith(`repair_${id}`, {
+        operatorConsented: true,
+        deferHistory: true
+      });
+    }
+  );
   it("shows the replacement notice for a previous Grok Build installation without a local grant", async () => {
     const status = grokStatus(["cli", "desktop"]);
     for (const entry of status.grokBuild!.installations) {

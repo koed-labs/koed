@@ -1,6 +1,7 @@
 import {
   renderCodexBlock,
-  stripReorderedCodexBlock
+  stripReorderedCodexBlock,
+  stripUnmarkedCodexBlock
 } from "./codex-config-block.mjs";
 import {
   spawnSync as nodeSpawnSync,
@@ -230,9 +231,13 @@ const configureCodexIntegration = ({
     captureHookPath: runtime.captureHook,
     koedHome: paths.koedHome
   };
-  const withoutPrevious = stripCodexOwnershipBlock(
+  const stripped = stripCodexOwnershipBlock(
     stripReorderedCodexBlock(existing, config)
   );
+  const withoutPrevious =
+    environment.KOED_ONBOARDING_DEFER_HISTORY === "1"
+      ? stripUnmarkedCodexBlock(stripped, mcpName)
+      : stripped;
   const koedBlock = renderCodexBlock(config);
   mkdirSync(dirname(codexConfigPath), { recursive: true, mode: 0o700 });
   writeFileSync(

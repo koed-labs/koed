@@ -30,6 +30,7 @@ import {
 } from "./app-runtime.js";
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
+import { stripUnmarkedCodexBlock } from "./codex-config-block.mjs";
 import { parseCodexOwnershipBlock } from "./codex-ownership-marker.js";
 import { collectLocalEmbeddingRuntimeStatus } from "./local-embedding-runtime.js";
 import {
@@ -1342,13 +1343,26 @@ export const inspectCodex = async (
   const mcpEnvBlock = tomlSection(ownedBlock, `mcp_servers.${mcpName}.env`);
   const configured = ownership.kind === "valid" && Boolean(mcpBlock);
   if (!configured) {
+    let existingIntegration = false;
+    try {
+      existingIntegration =
+        ownership.kind === "absent" &&
+        /^[A-Za-z0-9_-]+$/.test(mcpName) &&
+        stripUnmarkedCodexBlock(content, mcpName) !== content;
+    } catch {
+      // An unrelated server with this name is not a Koed installation.
+    }
     try {
       const installation = inspectCodexInstallation(environment, deps);
       return {
         ...notConfigured(
           "Codex is installed but Koed is not configured in Codex.",
           "Run the Codex-specific setup action.",
-          { ...installation, codexConfigPath }
+          {
+            ...installation,
+            codexConfigPath,
+            ...(existingIntegration ? { existingIntegration } : {})
+          }
         ),
         configured: false,
         detected: true

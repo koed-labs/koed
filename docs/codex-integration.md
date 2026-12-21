@@ -42,6 +42,11 @@ approval rules for Memory Answer submission, result collection, cancellation,
 and workspace discovery. The `Stop` Capture Hook remains a content-free capture
 signal; it does not deliver recalled answers.
 
+Desktop onboarding can recover generated MCP Server tables and Capture Hooks
+when the Koed markers are missing. If an entry under the configured name
+cannot be identified safely, onboarding leaves the configuration intact
+and reports a conflict.
+
 Re-running setup updates only Koed-owned configuration and replaces older
 Memory Answer delivery hooks with explicit MCP task collection. The legacy
 `--deferred-recall` and `--blocking-recall` flags remain accepted but are

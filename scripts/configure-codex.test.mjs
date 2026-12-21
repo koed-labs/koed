@@ -432,3 +432,23 @@ test("codex configure preserves User-owned whitespace across enable and disable"
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+test("onboarding recovers an unmarked custom Codex integration from another Koed home", async () => {
+  await withCodexFixture(async ({ config, invoke, dir }) => {
+    const options = { MEMORY_MCP_NAME: "memory-local" };
+    await invoke([], { ...options, KOED_HOME: path.join(dir, "previous") });
+    const unmarked = readFileSync(config, "utf8").replace(
+      /^# (>>>|<<<) koed$/gm,
+      ""
+    );
+    const custom = '[mcp_servers.koed]\ncommand = "custom"\n';
+    writeFileSync(config, unmarked + custom);
+    await invoke([], { ...options, KOED_ONBOARDING_DEFER_HISTORY: "1" });
+    const result = readFileSync(config, "utf8");
+    assert.ok(result.includes(custom));
+    assert.ok(!result.includes("previous"));
+    assert.equal(result.split("[mcp_servers.memory-local]").length, 2);
+    assert.equal(result.split("capture-hook.js").length, 8);
+    await invoke(["--check"], options);
+  });
+});

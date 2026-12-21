@@ -1,3 +1,4 @@
+import { renderCodexBlock } from "./codex-config-block.mjs";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -1505,4 +1506,54 @@ describe("Codex setup wrapper", () => {
       "http://localhost:43300"
     );
   });
+});
+
+it("onboarding replaces unmarked Codex tables and hooks and preserves other entries", async () => {
+  const root = tempDir();
+  mkdirSync(resolve(root, "config"));
+  writeFileSync(
+    resolve(root, "config/local-app-credential.json"),
+    JSON.stringify({ apiToken: "local" })
+  );
+  writeMcpRuntimeArtifacts(root);
+  const config = resolve(root, "config.toml");
+  const repair = () =>
+    repairCodexIntegration({
+      environment: {
+        KOED_HOME: root,
+        KOED_REPO_ROOT: root,
+        CODEX_HOME: root,
+        CODEX_CONFIG_PATH: config,
+        KOED_ONBOARDING_DEFER_HISTORY: "1"
+      },
+      resolveCodexExecutable: () => process.execPath,
+      registerAiClient: () => true
+    });
+  const previous = renderCodexBlock({
+    nodeCommand: "node",
+    mcpName: "koed",
+    mcpCliPath: resolve(root, "old/mcp-server/dist/cli.js"),
+    captureHookPath: resolve(root, "old/mcp-server/dist/capture-hook.js"),
+    koedHome: resolve(root, "old")
+  }).replace(/^# (>>>|<<<) koed$/gm, "");
+  const other =
+    '# keep this\n[mcp_servers.koed_tools]\ncommand = "unrelated"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "mine"\n';
+  writeFileSync(config, other + previous + '[other]\nfoo = "bar"\n');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await repair()).ok).toBe(true);
+    const result = readFileSync(config, "utf8");
+    expect(result).toContain(other);
+    expect(result).toContain('[other]\nfoo = "bar"');
+    expect(result).not.toContain("old/mcp-server");
+    expect(result.split("[mcp_servers.koed]")).toHaveLength(2);
+    expect(result.split("capture-hook.js")).toHaveLength(8);
+  }
+  for (const collision of [
+    '[mcp_servers.koed]\ncommand = "unrelated"\n',
+    previous.replace("enabled = true", "enabled = false")
+  ]) {
+    writeFileSync(config, other + collision);
+    expect((await repair()).ok).toBe(false);
+    expect(readFileSync(config, "utf8")).toBe(other + collision);
+  }
 });
