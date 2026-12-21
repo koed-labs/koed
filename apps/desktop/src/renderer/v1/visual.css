@@ -1,6 +1,8 @@
 @import "./fonts.css";
 
 .v1-app {
+  --v1-footer-height: 83px;
+  --v1-footer-inset: 12px;
   /* AI Client colours for the Home keycaps. */
   --v1-client-codex: #2f8f6b;
   --v1-client-claude: #d97757;

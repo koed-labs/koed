@@ -1072,35 +1072,49 @@ button.v1-home-pill[data-repair]:hover {
   text-align: center;
 }
 
+.v1-home:has(.v1-home-inspector) {
+  margin-block-end: var(--v1-footer-inset);
+  padding-block-end: 0;
+  scroll-padding-block-end: var(--v1-footer-height);
+}
+
 /* useStageBox measures the caption to place the Kin and coins. Keep that
    measurement independent of selection, even as a summary loads. */
 .v1-home-stage:has(> .v1-home-inspector) {
   container-type: inline-size;
-  --v1-home-today-height: 56px;
-  --v1-home-inspector-max-height: 83px;
-  --v1-home-floor-inset: calc(var(--v1-home-inspector-max-height) + 17px);
+  overflow: clip;
+  --v1-home-floor-inset: calc(var(--v1-footer-height) + 17px);
 }
 .v1-home-caption:has(+ .v1-home-inspector) {
   /* useStageBox already adds the 44px caption inset. */
   padding-block-end: calc(var(--v1-home-floor-inset) - 44px);
 }
+/* Anchor the inspector to the scrollport without adding to the measured
+   stage height. Extend it across the stage padding. */
 .v1-home-inspector {
-  position: absolute;
-  inset-inline: 0;
+  position: sticky;
   inset-block-end: 0;
   z-index: 4;
-  max-height: var(--v1-home-inspector-max-height);
+  flex: none;
+  align-self: stretch;
+  height: var(--v1-footer-height);
+  margin: calc(28px - var(--v1-footer-height)) -24px -28px;
+  align-content: safe center;
   overflow: auto;
+  border-block-start: 1px solid var(--v1-border);
   background: var(--v1-rail);
+}
+.v1-home-inspector > :first-child {
+  border-block-start: 0;
 }
 /* Keep the repacking controls in view beside a selected item. */
 .v1-home-inspector:has(> :first-child + .v1-project-roll-up) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  border-block-start: 1px solid var(--v1-border);
+  align-content: normal;
 }
 .v1-home-inspector:has(> :first-child + .v1-project-roll-up) > :first-child {
-  border-block-start: 0;
+  align-content: safe center;
   overflow: auto;
 }
 .v1-home-inspector .v1-project-roll-up:not(:first-child) {
@@ -1110,7 +1124,6 @@ button.v1-home-pill[data-repair]:hover {
   padding: 6px 16px 6px 0;
 }
 .v1-home-inspector .v1-project-roll-up:first-child {
-  border-block-start: 1px solid var(--v1-border);
   padding-block-start: 0.75rem;
 }
 .v1-home-roll {
@@ -1171,9 +1184,7 @@ button.v1-home-pill[data-repair]:hover {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 4.5rem;
   padding: 10px 18px;
-  border-block-start: 1px solid var(--v1-border);
   color: var(--v1-muted);
   font-size: 0.8125rem;
   line-height: 1.55;
@@ -1206,7 +1217,6 @@ button.v1-home-pill[data-repair]:hover {
   font-size: inherit;
 }
 .v1-home-today {
-  min-height: var(--v1-home-today-height);
   padding: 4px 20px;
   flex-wrap: wrap;
   row-gap: 2px;
