@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import pg from "pg";
 import {
   canonicalizePdsJson,
+  queuedSourceContentHashSql,
   verifyPdsArtifactRecord,
   pdsArtifactCompatibilityHash,
   pdsEmbeddingPair,
@@ -27,10 +28,7 @@ import {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   TOKEN_COUNTER_CONTRACT_VERSION
 } from "@koed-labs/core";
-import {
-  localEmbeddingMatchSql,
-  queuedSourceContentHashSql
-} from "./embedding-provenance-sql.js";
+import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
 import {
   embeddingTableForDimensions,
   nodeEmbeddingTextSql,

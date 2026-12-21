@@ -9,7 +9,7 @@ import { embeddingWorkFence } from "./embedding-work-fence.js";
 import {
   localEmbeddingMatchSql,
   matchingQueuedSourceSql,
-  currentDirectEmbeddingSql,
+  matchingRecallSourceSql,
   mixedLocalRecall
 } from "./embedding-provenance-sql.js";
 import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
@@ -12123,7 +12123,7 @@ export const createMemorySourceRepository = (
                     when me.memory_node_id is not null then mn.summary_embedding_revision
                     else null
                   end as source_generation,
-                  ${checkCoverage ? `case when ${match} and ${currentDirectEmbeddingSql} then 1 - (v.embedding <=> $3::vector) end` : "1 - (v.embedding <=> $3::vector)"} as score,
+                  ${checkCoverage ? `case when ${match} and ${matchingRecallSourceSql} then 1 - (v.embedding <=> $3::vector) end` : "1 - (v.embedding <=> $3::vector)"} as score,
                   coalesce(
                     case
                       when me.memory_node_id is not null then (
@@ -12175,6 +12175,7 @@ export const createMemorySourceRepository = (
                  and cma.status = 'current'
                  and cma.suppressed_at is null
                  and (cma.expires_at is null or cma.expires_at > now())
+                ${checkCoverage ? "left join curated_memory_topics cmt on cmt.id=cma.topic_id" : ""}
                 ${candidates.contextJoin}
                 left join sessions ev_session on ev_session.id = ev.session_id
                 left join sessions msg_session on msg_session.id = msg.session_id

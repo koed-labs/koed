@@ -427,6 +427,18 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
             version: target.key
           });
         const before = await backlog();
+        const setContentHash = (hash: string) =>
+          pool.query(
+            "update memory_embeddings set embedding_source_content_hash=$2 where id=$1",
+            [original.ids[0], hash]
+          );
+        await setContentHash("A".repeat(43));
+        expect(await search()).toEqual(["Pending memory"]);
+        expect((await recall()).metadata.semanticRetrievalComplete).toBe(false);
+        await setContentHash(
+          createHash("sha256").update(first.text).digest("base64url")
+        );
+        expect((await recall()).metadata.semanticRetrievalComplete).toBe(true);
         // Damage after preflight must not make a zero vector a top result
         // (cosine distance is NaN), or satisfy another runtime's work.
         const setOriginalVector = (values: number[]) =>

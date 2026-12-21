@@ -1,5 +1,7 @@
 import {
   mlxModelConfig as mlx,
+  canonicalEmbeddingSourceHashSql,
+  queuedSourceContentHashSql,
   localGgufEpoch,
   pdsEmbeddingPair,
   localReceiptDatabase,
@@ -109,17 +111,6 @@ export function mixedLocalRecall() {
   );
 }
 
-// Keep the queue's plaintext source check in step with lcmSummaryEmbeddingText.
-// A matching revision alone cannot prove the canonical input of another model.
-export const queuedSourceContentHashSql = `translate(encode(sha256(convert_to(
-    s.text || case when s.source_type='memory_node'
-       and jsonb_typeof(s.summary_structured_json->'lexical_anchors')='array'
-      then coalesce(chr(10)||chr(10)||'Lexical anchors:'||chr(10)||(
-        select string_agg('- '||anchor,chr(10) order by position)
-        from jsonb_array_elements_text(s.summary_structured_json->'lexical_anchors')
-          with ordinality as anchors(anchor,position)), '')
-      else '' end,'UTF8')),'base64'),'+/=','-_')`;
-
 export const matchingQueuedSourceSql = `(me.embedding_model=$1 or (
   me.owner_user_id=s.owner_user_id and
   me.embedding_source_content_hash=${queuedSourceContentHashSql}
@@ -128,7 +119,7 @@ export const matchingQueuedSourceSql = `(me.embedding_model=$1 or (
 // The summary query already checks the published node revision. Direct
 // candidates must also belong to the current source, including after a
 // producer change that preserved the earlier result for offline use.
-export const currentDirectEmbeddingSql = `(me.memory_node_id is not null or
+const currentDirectEmbeddingSql = `(me.memory_node_id is not null or
   me.source_hash = case
     when ev.id is not null then coalesce(ev.source_hash,
       encode(sha256(convert_to('memory_event:' || ev.id::text || ':' ||
@@ -137,9 +128,12 @@ export const currentDirectEmbeddingSql = `(me.memory_node_id is not null or
       encode(sha256(convert_to('message:' || msg.id::text || ':' || msg.content,'UTF8')),'hex'))
     when cma.id is not null then encode(sha256(convert_to(
       cma.id::text || ':curated-memory-embedding-v1:' ||
-      extract(epoch from greatest(cma.updated_at,(select topic.updated_at from curated_memory_topics topic
-          where topic.id=cma.topic_id)))::text,'UTF8')),'hex')
+      extract(epoch from greatest(cma.updated_at,cmt.updated_at))::text,'UTF8')),'hex')
   end)`;
+
+// Keep a mismatched row in the coverage calculation, but never score it.
+export const matchingRecallSourceSql = `(${currentDirectEmbeddingSql}
+  and (me.embedding_model=$5 or me.embedding_source_content_hash=${canonicalEmbeddingSourceHashSql}))`;
 
 // Imported evidence stays separate from local processing stamps. Verify
 // the retained group, producer and source closure on every use, including

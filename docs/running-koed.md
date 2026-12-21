@@ -1821,7 +1821,9 @@ cross-runtime imports.
 A separately verified local switch receipt applies only to its own database.
 
 When a verified local selection permits mixed Recall, Koed checks coverage
-within the authorised search scope. A memory with no usable vector makes
+within the authorised search scope. Before scoring a vector from another
+engine, Koed checks its content hash against the full current embedding
+input, including any summary anchors. A memory with no usable vector makes
 the semantic search incomplete. Other eligible results remain available.
 Replicas of the same source and revision share a result slot. A local
 selection grants no permission to import or forward an artifact.

@@ -210,10 +210,20 @@ it.skipIf(!url)(
             [...ids].sort()
           );
         }
-        await pool.query(
-          "update memory_embeddings set embedding_source_content_hash=repeat('A',43) where memory_event_id=$1",
-          [ids[0]]
-        );
+        const vectorOnly = () =>
+          repo.searchMemoryNodes(actor, {
+            query: "unrelated",
+            scope: "personal",
+            searchDomain: "global",
+            retrievalStage: "raw_fallback_search",
+            limit: 10
+          });
+        const setHash = (hash: string) =>
+          pool.query(
+            "update memory_embeddings set embedding_source_content_hash=$2 where memory_event_id=$1",
+            [ids[0], hash]
+          );
+        await setHash("A".repeat(43));
         expect(
           (await repo.listSourcesNeedingEmbeddings()).map((row) => row.sourceId)
         ).toEqual([ids[0]]);
@@ -222,12 +232,24 @@ it.skipIf(!url)(
           blockedOnDeviceClaim: 0,
           pendingMemoryEvents: 1
         });
+        // The source revision and chunk hash still match. Only the full
+        // canonical content hash is damaged, and no lexical hit can mask it.
+        const damaged = await vectorOnly();
+        expect(
+          damaged.results.map((hit) => hit.citation.sourceId).sort()
+        ).toEqual(ids.slice(1).sort());
+        expect(damaged.metadata.semanticRetrievalComplete).toBe(false);
+        await setHash(
+          createHash("sha256").update("Fixture event 0").digest("base64url")
+        );
+        const repaired = await vectorOnly();
+        expect(repaired.results).toHaveLength(4);
+        expect(repaired.metadata.semanticRetrievalComplete).toBe(true);
         await pool.query(
           "update memory_events set source_hash='different-revision-'||id::text where id=any($1::uuid[])",
           [ids.slice(0, 2)]
         );
-        // The first event already had a damaged input. The second is an
-        // intact exact-model vector for a superseded source revision.
+        // Both producers now have an intact vector for a superseded revision.
         expect(await backlog()).toMatchObject({
           completedSources: 2,
           blockedOnDeviceClaim: 0,

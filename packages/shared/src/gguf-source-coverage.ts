@@ -23,6 +23,36 @@ const sha = (expr: string) =>
 const inputHash = (expr: string) =>
   `translate(encode(sha256(convert_to(${expr},'UTF8')),'base64'),'+/=','-_')`;
 
+// The stopped audit and live Recall join the same source aliases. Hash the
+// complete Worker input, including anchors, independently of chunk boundaries.
+const lexicalAnchorsSql = (
+  alias: "mn" | "s"
+) => `coalesce(chr(10)||chr(10)||'Lexical anchors:'||chr(10)||(
+      select string_agg('- '||anchor,chr(10) order by position)
+      from jsonb_array_elements_text(${alias}.summary_structured_json->'lexical_anchors')
+        with ordinality as anchors(anchor,position)), '')`;
+
+const canonicalSourceTextSql = `case
+   when ev.id is not null then coalesce(ev.payload #>> '{metadata,embeddingContent}',ev.payload->>'content')
+   when msg.id is not null then msg.content
+   when cma.id is not null then concat_ws(chr(10),nullif(cma.assertion_text,''),
+    case when cmt.title<>'' then 'Topic: ' || cmt.title end,
+    case when cardinality(cma.tags)>0 then 'Tags: ' || array_to_string(cma.tags,', ') end)
+   when mn.id is not null and (
+     (mn.summary_model is null and mn.summary_structured_json is null)
+     or jsonb_typeof(mn.summary_structured_json->'lexical_anchors')='array'
+   ) then
+    (case when mn.body_text is null or btrim(mn.body_text) in ('',btrim(mn.summary_text))
+      then btrim(mn.summary_text) else btrim(mn.summary_text || ' ' || mn.body_text) end)
+    || ${lexicalAnchorsSql("mn")}
+  end`;
+export const canonicalEmbeddingSourceHashSql = inputHash(
+  canonicalSourceTextSql
+);
+export const queuedSourceContentHashSql = inputHash(`s.text || case
+  when s.source_type='memory_node' and jsonb_typeof(s.summary_structured_json->'lexical_anchors')='array'
+  then ${lexicalAnchorsSql("s")} else '' end`);
+
 // Match String.trim() explicitly. PostgreSQL's locale and the launcher's
 // whitespace normalization must not alter the set of accepted separators.
 const trimCharacters =
@@ -90,45 +120,29 @@ export function ggufSourceSetsSql(
    when m.memory_event_id is not null then coalesce(ev.source_hash,
     ${sha("'memory_event:' || ev.id::text || ':' || coalesce(ev.payload #>> '{metadata,embeddingContent}',ev.payload->>'content')")})
    when m.memory_node_id is not null then
-    ${sha("coalesce(n.source_hash,n.id::text) || ':lcm-summary-embedding-anchors-v1:' || n.summary_embedding_revision::text")}
+    ${sha("coalesce(mn.source_hash,mn.id::text) || ':lcm-summary-embedding-anchors-v1:' || mn.summary_embedding_revision::text")}
    when m.message_id is not null then coalesce(msg.source_hash,
     ${sha("'message:' || msg.id::text || ':' || msg.content")})
    when m.curated_memory_assertion_id is not null then
-    ${sha("a.id::text || ':curated-memory-embedding-v1:' || extract(epoch from greatest(a.updated_at,coalesce(t.updated_at,a.updated_at)))::text")}
+    ${sha("cma.id::text || ':curated-memory-embedding-v1:' || extract(epoch from greatest(cma.updated_at,coalesce(cmt.updated_at,cma.updated_at)))::text")}
   end as current_hash,
-  n.summary_model as node_summary_model,
-  case
-   when ev.id is not null then coalesce(ev.payload #>> '{metadata,embeddingContent}',ev.payload->>'content')
-   when msg.id is not null then msg.content
-   when a.id is not null then concat_ws(chr(10),nullif(a.assertion_text,''),
-    case when t.title<>'' then 'Topic: ' || t.title end,
-    case when cardinality(a.tags)>0 then 'Tags: ' || array_to_string(a.tags,', ') end)
-   when n.id is not null and (
-     (n.summary_model is null and n.summary_structured_json is null)
-     or jsonb_typeof(n.summary_structured_json->'lexical_anchors')='array'
-   ) then
-    (case when n.body_text is null or btrim(n.body_text) in ('',btrim(n.summary_text))
-      then btrim(n.summary_text) else btrim(n.summary_text || ' ' || n.body_text) end)
-    || coalesce(chr(10)||chr(10)||'Lexical anchors:'||chr(10)||(
-      select string_agg('- '||anchor,chr(10) order by position)
-      from jsonb_array_elements_text(n.summary_structured_json->'lexical_anchors')
-        with ordinality as anchors(anchor,position)), '')
-  end as current_text
+  mn.summary_model as node_summary_model,
+  ${canonicalSourceTextSql} as current_text
  from public.memory_embeddings m
  left join public.memory_embeddings_1024 v on v.memory_embedding_id=m.id
  left join public.memory_events ev on ev.id=m.memory_event_id
   and ev.owner_user_id=m.owner_user_id and ev.invalidated_at is null and ev.personal_deleted_at is null
   and ev.include_in_embedding and ev.visibility='personal'
   and public.pds_session_recall_ready(ev.session_id) and ${semanticMemoryEventEligibleSql("ev")}
- left join public.memory_nodes n on n.id=m.memory_node_id and n.owner_user_id=m.owner_user_id
-  and n.invalidated_at is null and n.personal_deleted_at is null and n.visibility='personal'
+ left join public.memory_nodes mn on mn.id=m.memory_node_id and mn.owner_user_id=m.owner_user_id
+  and mn.invalidated_at is null and mn.personal_deleted_at is null and mn.visibility='personal'
  left join public.messages msg on msg.id=m.message_id and msg.owner_user_id=m.owner_user_id
   and msg.invalidated_at is null and msg.visibility='personal'
- left join public.curated_memory_assertions a on a.id=m.curated_memory_assertion_id
-  and a.owner_user_id=m.owner_user_id and a.status='current' and a.suppressed_at is null
-  and a.visibility='personal' and (a.expires_at is null or a.expires_at>now())
-  and ${activeCuratedMemoryEvidencePredicate("a")}
- left join public.curated_memory_topics t on t.id=a.topic_id
+ left join public.curated_memory_assertions cma on cma.id=m.curated_memory_assertion_id
+  and cma.owner_user_id=m.owner_user_id and cma.status='current' and cma.suppressed_at is null
+  and cma.visibility='personal' and (cma.expires_at is null or cma.expires_at>now())
+  and ${activeCuratedMemoryEvidencePredicate("cma")}
+ left join public.curated_memory_topics cmt on cmt.id=cma.topic_id
  where m.invalidated_at is null and m.personal_deleted_at is null
  ${historicalOnly ? `and m.embedding_model='${gguf.key}'` : ""}
 ), checked as materialized (
