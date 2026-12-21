@@ -1551,9 +1551,26 @@ const sourceKey = (item: unknown): string => {
       "complete_summary"
     ]);
   }
-  return [sourceType || "unknown", sourceId, chunkIndex]
-    .map(stringPart)
-    .join(":");
+  // A source ID and excerpt position are local to a visibility boundary
+  // and published revision. Never graft an earlier citation or full Personal
+  // event onto a Team excerpt when independently retrieved IDs coincide.
+  const citation = recordFromUnknown(record.citation);
+  return JSON.stringify([
+    sourceType || "unknown",
+    sourceId,
+    chunkIndex,
+    record.visibility ?? citation.visibility ?? null,
+    record.sourceRevision ??
+      record.source_revision ??
+      citation.sourceRevision ??
+      citation.source_revision ??
+      null,
+    record.sourceGeneration ??
+      record.source_generation ??
+      citation.sourceGeneration ??
+      citation.source_generation ??
+      null
+  ]);
 };
 
 const normalizeCandidateIdentity = (
@@ -2196,10 +2213,7 @@ export const evidenceSelectedByAnswer = (
     // Exact duplicates are one source; differing visibility stays ambiguous.
     const distinct = [
       ...new Map(
-        matches.map((candidate) => [
-          `${sourceKey(candidate)}|${stringField(recordFromUnknown(candidate), ["visibility"]) ?? ""}`,
-          candidate
-        ])
+        matches.map((candidate) => [sourceKey(candidate), candidate])
       ).values()
     ];
     if (distinct.length !== 1) {

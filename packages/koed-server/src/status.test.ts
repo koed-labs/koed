@@ -3542,7 +3542,7 @@ describe("status and doctor JSON contracts", () => {
           String(filePath).endsWith("llama-server"),
         fetch: async (url) =>
           String(url).endsWith(":3800/health")
-            ? response(true, 200, { status: "ok" })
+            ? Response.json({ status: "ok" })
             : response(false, 503, {}),
         spawnSync: () => spawnResult("", 0),
         now: () => new Date("2026-01-01T00:00:00.000Z")

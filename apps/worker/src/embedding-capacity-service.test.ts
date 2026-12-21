@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EmbeddingCapacityRepository } from "@koed-labs/db";
 import { createEmbeddingCapacityService } from "./embedding-capacity-service.js";
+import { mlxModelConfig } from "@koed-labs/shared";
 import { resolveWorkerEnv } from "./env-config.js";
 
 const env = resolveWorkerEnv({
@@ -128,6 +129,90 @@ describe("embedding capacity service", () => {
     service.stop();
   });
 
+  it("reuses a calibrated MLX profile across restart and invalidates it for GGUF on the same Metal device", async () => {
+    const repository = createRepository();
+    const mlxEnv = resolveWorkerEnv({
+      NODE_ENV: "test",
+      DATABASE_URL: "postgres://test",
+      EMBEDDING_MODEL: mlxModelConfig.key,
+      EMBEDDING_SERVICE_URL: "http://embedding.test",
+      EMBEDDING_SERVICE_TOKEN: "internal-secret"
+    });
+    const metal = {
+      ...identity,
+      backendClass: "metal",
+      acceleratorFingerprint: "e".repeat(64)
+    };
+    const embed = vi.fn(async () => {
+      const original = await successfulFetch("http://embedding.test/embed");
+      return jsonResponse({
+        ...(await original.json()),
+        model: mlxModelConfig.key,
+        artifactHash: mlxModelConfig.defaultArtifactSha256
+      });
+    });
+    const createMlx = () =>
+      createEmbeddingCapacityService({
+        env: mlxEnv,
+        repository,
+        logger,
+        fetchFn: async (input) =>
+          String(input).endsWith("/capacity/identity")
+            ? jsonResponse({
+                ...metal,
+                modelKey: mlxModelConfig.key,
+                runtimeKind: "swift-mlx"
+              })
+            : embed()
+      });
+    const first = createMlx();
+    const calibrated = await first.calibrate("quick");
+    first.stop();
+    expect(calibrated).toMatchObject({
+      runtimeKind: "swift-mlx",
+      backendClass: "metal",
+      state: "usable"
+    });
+    const saved = await vi.mocked(repository.replaceActiveProfile).mock
+      .results[0]!.value;
+    vi.mocked(repository.getActiveProfile).mockImplementation(async (key) =>
+      key === calibrated.profileKey ? saved : null
+    );
+    const restarted = createMlx();
+    try {
+      restarted.start();
+      await vi.waitFor(() =>
+        expect(repository.heartbeatProfile).toHaveBeenCalledWith(
+          calibrated.profileKey
+        )
+      );
+      expect(embed).toHaveBeenCalledTimes(4);
+      expect(repository.tryAcquireCalibrationLease).not.toHaveBeenCalled();
+    } finally {
+      restarted.stop();
+    }
+    const gguf = createEmbeddingCapacityService({
+      env,
+      repository,
+      logger,
+      fetchFn: async (input) =>
+        String(input).endsWith("/capacity/identity")
+          ? jsonResponse(metal)
+          : successfulFetch(input)
+    });
+    try {
+      expect(await gguf.hasUsableProfile()).toBe(false);
+      const replacement = await gguf.calibrate("quick");
+      expect(repository.invalidateProfilesExcept).toHaveBeenLastCalledWith(
+        "default",
+        replacement.profileKey,
+        "capacity_identity_changed"
+      );
+    } finally {
+      gguf.stop();
+    }
+  });
+
   it("calibrates from chunk token counts when usage metadata is absent", async () => {
     const repository = createRepository();
     const fetchFn = vi
@@ -193,6 +278,7 @@ describe("embedding capacity service", () => {
   it.each([
     ["hardware", { hardwareFingerprint: "d".repeat(64) }],
     ["runtime settings", { settingsFingerprint: "e".repeat(64) }],
+    ["runtime kind on the same accelerator", { runtimeKind: "swift-mlx" }],
     ["runtime version", { runtimeVersion: "changed-runtime" }]
   ])("changes profile identity when %s changes", async (_label, change) => {
     const firstRepository = createRepository();

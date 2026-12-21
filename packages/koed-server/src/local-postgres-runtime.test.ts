@@ -170,6 +170,35 @@ describe("local Postgres runtime", () => {
     expect(status.action).toContain("KOED_POSTGRES_BIN_DIR");
   });
 
+  it.each([false, true])(
+    "refuses to recreate a missing or replaced migration database (cluster present=%s)",
+    (present) => {
+      const root = tempDir();
+      const calls: string[] = [];
+      if (present) {
+        mkdirSync(paths(root).postgresDataDir, { recursive: true });
+        writeFileSync(resolve(paths(root).postgresDataDir, "PG_VERSION"), "17");
+      }
+      const result = startLocalPostgresRuntime(
+        paths(root),
+        {},
+        {
+          migrationDatabase: "a".repeat(64),
+          existsSync: (path) => present || !String(path).endsWith("PG_VERSION"),
+          spawnSync: (_command, args) => {
+            calls.push(args.join(" "));
+            return spawnResult();
+          }
+        }
+      );
+      expect(result.ok).toBe(false);
+      expect(result.status.message).toContain("verified for the MLX switch");
+      expect(calls.join(" ")).not.toContain("CREATE DATABASE");
+      if (present) expect(calls.join(" ")).toContain("pg_control_system");
+      else expect(calls).toEqual([]);
+    }
+  );
+
   it("initializes, starts, creates database, and enables pgvector", () => {
     const root = tempDir();
     const bin = resolve(root, "bin");

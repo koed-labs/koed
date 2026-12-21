@@ -5,14 +5,7 @@ import {
   INTERACTIVE_PRIORITY,
   normalizeEmbeddingPriority
 } from "./priority-scheduler.js";
-
-const deferred = () => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
+import { deferred } from "./test-helpers.js";
 
 const waitForSnapshot = async (
   scheduler: EmbeddingPriorityScheduler,

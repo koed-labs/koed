@@ -6,6 +6,7 @@ export interface ProbeContext {
   cwd: string;
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
+  timeoutMs?: number;
 }
 
 interface Probe {
@@ -83,7 +84,10 @@ export async function nativeCommand(
   args: string[],
   context: ProbeContext
 ): Promise<string> {
-  const signal = AbortSignal.any([context.signal, AbortSignal.timeout(10_000)]);
+  const signal = AbortSignal.any([
+    context.signal,
+    AbortSignal.timeout(context.timeoutMs ?? 10_000)
+  ]);
   return withNativeProbe(
     binary,
     args,

@@ -112,6 +112,7 @@ export const nativeKind = (pin: NativePin) =>
   "components" in pin ? "core" : "cuda";
 export const compatibleCuda = (core: NativeCorePin, cuda: NativeCudaPin) =>
   core.target.platform === "linux" &&
+  "llamaCpp" in core.components &&
   "revision" in core.components.llamaCpp &&
   core.components.llamaCpp.revision === cuda.llamaCpp.revision &&
   core.components.llamaCpp.version === cuda.llamaCpp.version &&
@@ -149,30 +150,50 @@ const catalog = z
     "Pinned native core is below the compiled minimum runtime version."
   );
 
-const macCorePin = z
+const macComponents = z
   .object({
-    ...corePin.shape,
-    target: z
+    postgres: z
+      .object({ major: z.literal(17), version: z.string().regex(/^17\.\d+$/) })
+      .strict(),
+    pgvector: z.object({ version: z.literal("0.8.3") }).strict()
+  })
+  .strict();
+const macTarget = z
+  .object({
+    platform: z.literal("macos"),
+    architecture: z.literal("arm64"),
+    minimumVersion: z.literal("14.0")
+  })
+  .strict();
+const macCorePin = z
+  .union([
+    z
       .object({
-        platform: z.literal("macos"),
-        architecture: z.literal("arm64"),
-        minimumVersion: z.literal("14.0")
+        ...corePin.shape,
+        target: macTarget,
+        components: macComponents.extend({
+          llamaCpp: z.object({ version: z.string().regex(/^b\d+$/) }).strict()
+        })
       })
       .strict(),
-    components: z
+    z
       .object({
-        postgres: z
-          .object({
-            major: z.literal(17),
-            version: z.string().regex(/^17\.\d+$/)
-          })
-          .strict(),
-        pgvector: z.object({ version: z.literal("0.8.3") }).strict(),
-        llamaCpp: z.object({ version: z.string().regex(/^b\d+$/) }).strict()
+        ...corePin.shape,
+        archiveBytes: size(250_000_000),
+        expandedBytes: size(500_000_000),
+        target: macTarget.extend({ minimumVersion: z.literal("26.0") }),
+        components: macComponents.extend({
+          swiftMlx: z
+            .object({
+              version: z.literal("0.33.0"),
+              embedders: z.literal("3.33.0"),
+              shaderSha256: digest
+            })
+            .strict()
+        })
       })
       .strict()
-  })
-  .strict()
+  ])
   .refine((pin) => {
     const prefix = "https://github.com/koed-labs/koed/releases/download/";
     const [tag, archive, ...extra] = pin.url.slice(prefix.length).split("/");
@@ -185,14 +206,104 @@ const macCorePin = z
     );
   }, "Native macOS core URL does not identify the retained recipe release.");
 
+// This policy is compiled into the same reviewed catalog as the payload.
+// Missing policy means no new MLX installs. An exclusion matches all fields supplied.
+const freshMlxInstall = z
+  .object({
+    enabled: z.boolean(),
+    exclusions: z
+      .array(
+        z
+          .object({
+            cpu: z
+              .string()
+              .regex(/^Apple [A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/)
+              .max(100)
+              .optional(),
+            darwin: version.optional()
+          })
+          .strict()
+          .refine(
+            ({ cpu, darwin }) => !!cpu || !!darwin,
+            "Specify a CPU or Darwin release to exclude."
+          )
+      )
+      .max(128)
+  })
+  .strict();
+
 const macCatalog = z
   .object({
     schemaVersion: z.literal(1),
     minimumCoreVersion: version,
     core: macCorePin,
+    mlx: z
+      .object({
+        core: macCorePin,
+        freshInstall: freshMlxInstall.optional(),
+        // Optional restrictions for older or limited catalogs. Without a
+        // list the paired cores use the compiled local compatibility policy.
+        switches: z
+          .array(
+            z
+              .object({
+                cpu: z.string().regex(/^Apple M[0-9]+(?: (?:Pro|Max|Ultra))?$/),
+                darwin: z.string().regex(/^\d+\.\d+\.\d+$/),
+                sourceRecipeId: digest,
+                targetRecipeId: digest,
+                target: z.enum(["mlx-metal", "gguf-metal", "gguf-cpu"]),
+                rule: digest
+              })
+              .strict()
+          )
+          .max(384)
+          .optional(),
+        // Legacy one-way migration grants only. Never use these host pairs
+        // as authority for fresh installation or bidirectional switching.
+        qualifiedHosts: z
+          .array(
+            z
+              .object({
+                cpu: z.string().regex(/^Apple M[0-9]+(?: (?:Pro|Max|Ultra))?$/),
+                darwin: z.string().regex(/^\d+\.\d+\.\d+$/),
+                // Separate sign-off for this precise source and directional rule.
+                migration: z
+                  .object({ sourceRecipeId: digest, rule: digest })
+                  .strict()
+                  .optional()
+              })
+              .strict()
+          )
+          .max(128)
+      })
+      .strict()
+      .optional(),
     cuda: z.null()
   })
   .strict()
+  .refine(
+    ({ core, mlx, minimumCoreVersion }) =>
+      !mlx ||
+      ("llamaCpp" in core.components &&
+        "swiftMlx" in mlx.core.components &&
+        core.recipeId !== mlx.core.recipeId &&
+        compareNativeVersions(mlx.core.runtimeVersion, minimumCoreVersion) >=
+          0 &&
+        core.components.postgres.version ===
+          mlx.core.components.postgres.version &&
+        (mlx.switches ?? []).every(
+          (entry) =>
+            Number(entry.darwin.split(".")[0]) >= 25 &&
+            entry.sourceRecipeId ===
+              (entry.target === "mlx-metal" ? core : mlx.core).recipeId &&
+            entry.targetRecipeId ===
+              (entry.target === "mlx-metal" ? mlx.core : core).recipeId
+        ) &&
+        mlx.qualifiedHosts.every(
+          (host) => Number(host.darwin.split(".")[0]) >= 25
+        )),
+    "Swift MLX requires a distinct, compatible GGUF core and supported Apple silicon hosts."
+  )
   .refine(
     (value) =>
       compareNativeVersions(

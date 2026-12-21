@@ -295,6 +295,45 @@ test("compiled release catalog requires valid Linux CUDA and macOS core pins", (
     () => createCompiledNativeCatalog({ ...linux, cuda: null }, macos),
     /required/
   );
+  const swift = structuredClone(macos.core);
+  swift.target.minimumVersion = "26.0";
+  delete swift.components.llamaCpp;
+  swift.components.swiftMlx = {
+    version: "0.33.0",
+    embedders: "3.33.0",
+    shaderSha256: hash("metallib")
+  };
+  const swiftRecipe = hash("swift");
+  swift.url = swift.url.replaceAll(swift.recipeId, swiftRecipe);
+  swift.recipeId = swiftRecipe;
+  assert.throws(
+    () => createCompiledNativeCatalog(linux, { ...macos, core: swift }),
+    /required/
+  );
+  const mlx = {
+    core: swift,
+    freshInstall: {
+      enabled: true,
+      exclusions: [{ cpu: "Apple M3 Pro", darwin: "25.0.1" }]
+    },
+    qualifiedHosts: [{ cpu: "Apple M2", darwin: "25.6.0" }]
+  };
+  assert.deepEqual(
+    createCompiledNativeCatalog(linux, { ...macos, mlx }).macos.mlx,
+    mlx
+  );
+  assert.throws(() =>
+    createCompiledNativeCatalog(linux, {
+      ...macos,
+      mlx: { ...mlx, core: macos.core }
+    })
+  );
+  assert.throws(() =>
+    createCompiledNativeCatalog(linux, {
+      ...macos,
+      mlx: { ...mlx, qualifiedHosts: [{ cpu: "*", darwin: "25.6.0" }] }
+    })
+  );
   const wrong = structuredClone(macos);
   wrong.core.url = linux.core.url;
   assert.throws(
@@ -389,33 +428,97 @@ test("candidate binds schema 2 macOS and Linux pins to reviewed release bytes", 
       resolve(macDir, "koed-runtime/native-core-manifest.json"),
       macBytes
     );
-    const assemble = () =>
+    const assemble = (...extra) =>
       spawnSync(
         process.execPath,
         [
           "scripts/native-runtime/assemble-release-catalog.mjs",
           f.expected.version,
           macDir,
-          linuxDir
+          linuxDir,
+          ...extra
         ],
         {
           env: { ...process.env, LINUX_CATALOG: JSON.stringify(linux) },
           encoding: "utf8"
         }
       );
-    const assembled = assemble();
-    assert.equal(assembled.status, 0, assembled.stderr);
-    assert.deepEqual(
-      JSON.parse(
-        readFileSync(resolve(linuxDir, "native-runtime-catalog.json"))
-      ),
-      catalog
+    const missingMlx = assemble();
+    assert.notEqual(missingMlx.status, 0);
+    assert.match(missingMlx.stderr, /<MLX candidate directory>/);
+    const swiftDir = resolve(f.root, "assembly-swift");
+    mkdirSync(resolve(swiftDir, "koed-runtime"), { recursive: true });
+    const recipe = { fixture: "mlx" };
+    const recipeId = hash(canonicalArtifactJson(recipe));
+    const swift = {
+      ...JSON.parse(macBytes),
+      recipeId,
+      recipe,
+      target: { ...macCore.target, minimumVersion: "26.0" },
+      components: {
+        postgres: macCore.components.postgres,
+        pgvector: macCore.components.pgvector,
+        swiftMlx: {
+          version: "0.33.0",
+          embedders: "3.33.0",
+          shaderSha256: hash("shader")
+        }
+      },
+      inventory: []
+    };
+    const manifest = Buffer.from(canonicalArtifactJson(swift));
+    const archive = `koed-native-core-${recipeId}-macos-arm64.tar.gz`;
+    const payload = Buffer.from("synthetic Swift archive");
+    writeFileSync(resolve(swiftDir, archive), payload);
+    writeFileSync(
+      resolve(swiftDir, "koed-runtime/native-core-manifest.json"),
+      manifest
     );
+    writeFileSync(
+      resolve(swiftDir, "core-candidate.json"),
+      JSON.stringify({
+        ...reportPin,
+        schemaVersion: 1,
+        kind: "core",
+        archive,
+        components: swift.components,
+        target: swift.target,
+        recipeId,
+        archiveBytes: payload.length,
+        expandedBytes: manifest.length,
+        sha256: hash(payload),
+        manifestSha256: hash(manifest)
+      })
+    );
+    const dual = assemble(swiftDir);
+    assert.equal(dual.status, 0, dual.stderr);
+    const paired = JSON.parse(
+      readFileSync(resolve(linuxDir, "native-runtime-catalog.json"))
+    );
+    assert.deepEqual(paired.linux, catalog.linux);
+    assert.deepEqual(paired.macos.core, macCore);
+    assert.equal(paired.macos.mlx.freshInstall.enabled, true);
+    assert.deepEqual(paired.macos.mlx.qualifiedHosts, []);
+    assert.deepEqual(
+      paired.macos.mlx.freshInstall,
+      JSON.parse(readFileSync(resolve("config/mlx-fresh-install.json"), "utf8"))
+    );
+    assert.equal(paired.macos.mlx.core.recipeId, recipeId);
+    for (const pin of [paired.macos.core, paired.macos.mlx.core]) {
+      const name = pin.url.split("/").at(-1);
+      assert.equal(
+        readFileSync(resolve(linuxDir, name + ".sha256"), "utf8"),
+        pin.sha256 + "  " + name + "\n"
+      );
+    }
+    writeFileSync(resolve(swiftDir, archive), "corrupt");
+    assert.notEqual(assemble(swiftDir).status, 0);
+    writeFileSync(resolve(swiftDir, archive), payload);
     writeFileSync(
       resolve(macDir, "koed-runtime/native-core-manifest.json"),
       "altered"
     );
-    assert.notEqual(assemble().status, 0);
+    assert.notEqual(assemble(swiftDir).status, 0);
     f.contents.set(
       "native-runtime-catalog.json",
       Buffer.from(JSON.stringify(catalog))

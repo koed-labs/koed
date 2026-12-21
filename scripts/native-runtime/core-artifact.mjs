@@ -72,6 +72,7 @@ const macPostgresExecutables = new Set([
   "vacuumlo"
 ]);
 const macBinaryLocation = (path) =>
+  path === "mlx/koed-mlx-server" ||
   (path.startsWith("postgres/bin/") &&
     macPostgresExecutables.has(path.slice("postgres/bin/".length))) ||
   (path.startsWith("postgres/lib/") && /\.(?:so|dylib)$/i.test(path)) ||
@@ -116,6 +117,8 @@ const macDataPath = (path, magic) => {
       "runtime-asset-manifest.json",
       "provenance.json",
       "README.koed-native-runtime.txt",
+      "mlx/koed-mlx-server",
+      "mlx/mlx.metallib",
       "llama.cpp/llama-server"
     ].includes(path)
   )
@@ -187,6 +190,8 @@ const validateMacFile = (entry, path, mode) => {
   if (!macDataPath(path, magic))
     throw new Error(`Unexpected macOS payload file: ${path}`);
   if (
+    (path === "mlx/koed-mlx-server" && (!fileTypeValid || mode !== 0o755)) ||
+    (path === "mlx/mlx.metallib" && (magic !== "4d544c42" || mode !== 0o644)) ||
     foreign ||
     (macho && (!fileTypeValid || !macBinaryLocation(path))) ||
     (isLibrary && !fileTypeValid) ||
@@ -220,6 +225,8 @@ export const coreInventory = (
     const path = entry.relativePath.replace(/\/$/, "");
     if (
       !(
+        (platform === "macos" &&
+          ["mlx", "mlx/koed-mlx-server", "mlx/mlx.metallib"].includes(path)) ||
         path === "postgres" ||
         path.startsWith("postgres/") ||
         path === "llama.cpp" ||
@@ -293,12 +300,44 @@ export const coreInventory = (
   });
 };
 
+// Additional notices for code linked into the Swift executable. Keep assembly
+// and frozen-inventory admission on the same list, including vendored sources.
+export const mlxThirdPartyNotices = {
+  "mlx-swift/NOTICE.md": "mlx-swift/ACKNOWLEDGMENTS.md",
+  "mlx/NOTICE.md": "mlx-swift/Source/Cmlx/mlx/ACKNOWLEDGMENTS.md",
+  "mlx/LICENSE": "mlx-swift/Source/Cmlx/mlx/LICENSE",
+  "mlx-c/LICENSE": "mlx-swift/Source/Cmlx/mlx-c/LICENSE",
+  "metal-cpp/LICENSE.txt": "mlx-swift/Source/Cmlx/metal-cpp/LICENSE.txt",
+  "fmt/LICENSE": "mlx-swift/Source/Cmlx/fmt/LICENSE",
+  "json/LICENSE.MIT": "mlx-swift/Source/Cmlx/json/LICENSE.MIT",
+  "swift-nio/NOTICE.txt": "swift-nio/NOTICE.txt",
+  "llhttp/LICENSE": "swift-nio/Sources/CNIOLLHTTP/LICENSE"
+};
+
 export const assertMacLicenses = (runtimeRoot, inventory) => {
   for (const path of [
     "third-party-licenses/openssl/LICENSE.txt",
     "third-party-licenses/postgres/COPYRIGHT",
     "third-party-licenses/pgvector/LICENSE",
-    "llama.cpp/metal/LICENSE"
+    ...(inventory.some((item) => item.path === "mlx")
+      ? [
+          "mlx-swift",
+          "mlx-swift-lm",
+          "swift-nio",
+          "swift-system",
+          "swift-atomics",
+          "swift-collections",
+          "swift-numerics",
+          "swift-syntax"
+        ]
+          .map((name) => `third-party-licenses/${name}/LICENSE`)
+          .concat(
+            "third-party-licenses/mlx/NOTICE.txt",
+            Object.keys(mlxThirdPartyNotices).map(
+              (name) => `third-party-licenses/${name}`
+            )
+          )
+      : ["llama.cpp/metal/LICENSE"])
   ]) {
     const entry = inventory.find((item) => item.path === path);
     if (
@@ -311,6 +350,7 @@ export const assertMacLicenses = (runtimeRoot, inventory) => {
 };
 
 const assertCoreMetadata = (metadata) => {
+  const mlx = metadata?.components?.swiftMlx;
   if (
     metadata?.schemaVersion !== 1 ||
     metadata.kind !== "core" ||
@@ -323,7 +363,7 @@ const assertCoreMetadata = (metadata) => {
         metadata.target.libc.minimumVersion === "2.35"
       : metadata.target?.platform === "macos" &&
         metadata.target.architecture === "arm64" &&
-        metadata.target.minimumVersion === "14.0" &&
+        metadata.target.minimumVersion === (mlx ? "26.0" : "14.0") &&
         !Object.hasOwn(metadata.target, "libc")) ||
     metadata.contracts?.layout !== 1 ||
     metadata.contracts.postgres !== 1 ||
@@ -353,11 +393,21 @@ const assertCoreMetadata = (metadata) => {
     metadata.components.postgres.major !== 17 ||
     recipe.sources?.pgvector?.version !==
       metadata.components.pgvector.version ||
-    recipe.sources?.llamaCpp?.version !==
-      metadata.components.llamaCpp.version ||
+    (mlx
+      ? metadata.target.platform !== "macos" ||
+        metadata.components.llamaCpp ||
+        mlx.version !== "0.33.0" ||
+        mlx.embedders !== "3.33.0" ||
+        recipe.sources?.swiftMlx?.version !== mlx.version ||
+        recipe.sources?.swiftMlx?.shaderSha256 !== mlx.shaderSha256 ||
+        !/^[0-9a-f]{64}$/.test(mlx.shaderSha256)
+      : recipe.sources?.llamaCpp?.version !==
+        metadata.components.llamaCpp.version) ||
     Object.keys(recipe.sources).sort().join(",") !==
       (metadata.target.platform === "macos"
-        ? "llamaCpp,openssl,pgvector,postgres"
+        ? mlx
+          ? "openssl,pgvector,postgres,swiftMlx"
+          : "llamaCpp,openssl,pgvector,postgres"
         : "llamaCpp,pgvector,postgres")
   )
     throw new Error("Native core metadata does not match its recipe.");
@@ -380,12 +430,22 @@ export const freezeCore = ({ runtimeRoot, configuration, recipe }) => {
     components: {
       postgres: { version: recipe.sources.postgres.version, major: 17 },
       pgvector: { version: recipe.sources.pgvector.version },
-      llamaCpp: {
-        version: recipe.sources.llamaCpp.version,
-        ...(configuration.target.platform === "linux"
-          ? { revision: configuration.llamaCppRevision }
-          : {})
-      }
+      ...(recipe.sources.swiftMlx
+        ? {
+            swiftMlx: {
+              version: recipe.sources.swiftMlx.version,
+              embedders: recipe.sources.swiftMlx.embedders,
+              shaderSha256: recipe.sources.swiftMlx.shaderSha256
+            }
+          }
+        : {
+            llamaCpp: {
+              version: recipe.sources.llamaCpp.version,
+              ...(configuration.target.platform === "linux"
+                ? { revision: configuration.llamaCppRevision }
+                : {})
+            }
+          })
     },
     recipeId: coreRecipeId(recipe),
     recipe,
@@ -469,6 +529,18 @@ export const verifyFrozenCore = (runtimeRoot) => {
     );
   if (manifest.target.platform === "macos")
     assertMacLicenses(runtimeRoot, manifest.inventory);
+  const mlx = manifest.components.swiftMlx;
+  if (
+    manifest.target.platform === "macos" &&
+    manifest.inventory.some((item) => item.path === (mlx ? "llama.cpp" : "mlx"))
+  )
+    throw new Error("Unexpected second embedding runtime.");
+  if (
+    mlx &&
+    manifest.inventory.find((item) => item.path === "mlx/mlx.metallib")
+      ?.sha256 !== mlx.shaderSha256
+  )
+    throw new Error("Mismatched MLX shader.");
   for (const path of [
     "postgres/bin/postgres",
     "postgres/bin/initdb",
@@ -478,8 +550,12 @@ export const verifyFrozenCore = (runtimeRoot) => {
     "postgres/bin/pg_restore",
     "postgres/lib/vector.so",
     "postgres/lib/pgcrypto.so",
-    "llama.cpp/llama-server",
-    `llama.cpp/${manifest.target.platform === "macos" ? "metal" : "cpu"}/llama-server`
+    ...(mlx
+      ? ["mlx/koed-mlx-server", "mlx/mlx.metallib"]
+      : [
+          "llama.cpp/llama-server",
+          `llama.cpp/${manifest.target.platform === "macos" ? "metal" : "cpu"}/llama-server`
+        ])
   ]) {
     const entry = manifest.inventory.find((entry) => entry.path === path);
     if (
@@ -497,10 +573,17 @@ export const verifyFrozenCore = (runtimeRoot) => {
 export const packageFrozenCore = ({
   runtimeRoot,
   outDir,
-  maxArchiveBytes = sizePolicy.nativeCoreArchiveMaximum,
-  maxExpandedBytes = sizePolicy.nativeCoreExpandedMaximum
+  maxArchiveBytes,
+  maxExpandedBytes
 }) => {
   const manifest = verifyFrozenCore(runtimeRoot);
+  const mlx = manifest.components.swiftMlx;
+  maxArchiveBytes ??= mlx
+    ? sizePolicy.nativeMlxArchiveMaximum
+    : sizePolicy.nativeCoreArchiveMaximum;
+  maxExpandedBytes ??= mlx
+    ? sizePolicy.nativeMlxExpandedMaximum
+    : sizePolicy.nativeCoreExpandedMaximum;
   const expandedBytes =
     manifest.inventory
       .filter((entry) => entry.type === "file")

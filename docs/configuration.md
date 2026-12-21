@@ -13,8 +13,16 @@ Native runtime versions must meet compatibility requirements. They do not need
 to match the product version. Optional component downloads use
 `config/source-component-catalog.json` and require an exact product-version match.
 See the [Version Koed workflow](release-versioning.md#source-runtime-pin-updates)
-for catalog updates and [source CPU/CUDA testing](running-koed.md#test-source-setup-with-a-fresh-home)
+for catalog updates and [source runtime testing](running-koed.md#test-source-setup-with-a-fresh-home)
 for setup tests.
+
+On Apple silicon, source setup treats the unchanged pair of
+`EMBEDDING_MODEL_KEY=qwen3-0.6b` and
+`EMBEDDING_LLAMA_SERVER_BINARY=/opt/llama.cpp/llama-server` inside the
+generated section of the checkout's `.env` as app defaults. They do not
+force GGUF. To pin GGUF explicitly, set the model key in the shell or
+outside the generated section, or select a profile with `KOED_ENV_PATH`.
+Explicit profiles retain all their settings.
 
 For an AI Client connected to an existing backend without local backend
 dependencies, see [Headless Remote MCP](headless-remote-mcp.md). That opt-in path
@@ -98,6 +106,12 @@ file in place of their app-local `.env` files, with the same strict syntax as
 Koed Server. Koed Server resolves a relative path from the directory where you
 run `koed start`, `koed start --daemon`, or `koed restart`. Values from the
 process environment take precedence over values in the selected file.
+
+The API, Worker and Embedding Service ignore `KOED_LOCAL_GGUF_EPOCH`,
+`KOED_LOCAL_MLX_EPOCH`, `KOED_LOCAL_EMBEDDING_SELECTION` and
+`KOED_LOCAL_MLX_SELECTION` in both kinds of environment file. Koed Server
+sets these values after checking the installed runtime and any approved
+embedding switch.
 
 Effective requirements default queue to `local` for `bundled-local` and
 `bullmq` for `external`. An explicit process-environment
@@ -1051,12 +1065,25 @@ policy, or full URLs containing customer content.
 - `EMBEDDING_SERVICE_URL`: explicit Embedding Service URL consumed by `koed-server`, API, and Worker in external dependency mode. For the Docker Compose starter, use `http://localhost:${EMBEDDING_SERVICE_HOST_PORT}`.
 - `KOED_MODELS_DIR`: optional shared model directory for bundled-local model install and Docker Compose model mounts. Defaults to `KOED_HOME/models`.
 - `KOED_EMBEDDING_MODEL_URL` / `KOED_EMBEDDING_MODEL_SHA256`: optional custom artifact URL and expected SHA-256 used by `koed models install --kind embedding`. When unset, Koed installs the default pinned Qwen embedding model. Install writes to `KOED_MODELS_DIR`/`KOED_HOME/models` unless `KOED_EMBEDDING_MODEL_PATH` overrides the destination.
+  The installer, Embedding Service and worker use the first non-empty checksum
+  from `MODEL_ARTIFACT_SHA256`, `EMBEDDING_MODEL_ARTIFACT_SHA256` and
+  `KOED_EMBEDDING_MODEL_SHA256`, in that order. They accept 64 hexadecimal
+  characters and store the checksum in lowercase. Setting a checksum override
+  disables automatic MLX selection.
 - `KOED_BUNDLED_POSTGRES_MODE`: deprecated. Bundled-local Postgres is native-only; `compose` is ignored and missing native binaries report setup guidance.
 - `KOED_POSTGRES_BIN_DIR`: directory containing native `initdb`, `pg_ctl`, `psql`, `pg_dump`, and `pg_restore` binaries for bundled-local Postgres. Defaults to `KOED_HOME/runtime/postgres/bin`, then packaged Desktop resources when running packaged Desktop, with source-checkout `vendor/postgres/bin` only as a development fallback. Individual startup binary overrides are also available with `KOED_POSTGRES_INITDB_BIN`, `KOED_POSTGRES_PG_CTL_BIN`, and `KOED_POSTGRES_PSQL_BIN`; hosted backup commands may use `PSQL_BIN`, `PG_DUMP_BIN`, and `PG_RESTORE_BIN` for external database operators.
 - `KOED_POSTGRES_DATA_DIR`, `KOED_POSTGRES_RUN_DIR`, `KOED_POSTGRES_LOG_PATH`: optional native bundled-local Postgres data, socket/runtime, and log paths. Defaults live under `KOED_HOME`.
 - `KOED_BUNDLED_EMBEDDING_MODE`: deprecated. Bundled-local Embedding Service is native-only; `compose` is ignored and missing native assets report setup guidance.
 - `KOED_EMBEDDING_LLAMA_SERVER_BIN`: llama-server executable for the native bundled-local Embedding Service. Defaults to `KOED_HOME/runtime/llama.cpp/llama-server`, then packaged Desktop resources when running packaged Desktop, with source-checkout `vendor/llama.cpp/llama-server` only as a development fallback; the Docker default `EMBEDDING_LLAMA_SERVER_BINARY=/opt/llama.cpp/llama-server` is ignored for native auto-detection unless overridden with this setting.
 - `KOED_EMBEDDING_ACCELERATION`: embedding acceleration policy: `auto`, `cpu`, `metal`, or `cuda`. Native bundled-local runs default to `auto`; CPU Docker Compose defaults to `cpu`. `auto` prefers Metal on Apple Silicon and CUDA on Linux/WSL when the selected llama-server reports a compatible device, then falls back visibly to CPU. Explicit GPU policies fail instead of falling back.
+  The next stable release defaults to [Swift MLX](swift-mlx-qualification.md)
+  for fresh bundled-local homes on native Apple silicon with macOS 26 or later
+  when Metal and inference checks pass and no release exclusion applies.
+  See [Mac setup](running-koed.md#swift-mlx-release-candidates).
+  An existing native receipt takes priority over new-install defaults.
+  MLX requires the pinned directory and Metal. A failed launch keeps that
+  selection. To use the CPU with an existing MLX database,
+  [review a switch to GGUF on CPU](running-koed.md#review-a-switch-between-gguf-and-mlx).
 - `KOED_HARDWARE_ACCELERATION`: persisted local inference preference used by Koed Desktop. `auto` enables compatible local acceleration and `cpu` disables it. Service-specific `KOED_EMBEDDING_ACCELERATION` or `PRIVACY_RUNTIME_PROVIDER` environment values remain Operator overrides and make the Desktop control read-only.
   Desktop saves its preference in the local server configuration; an environment
   value remains authoritative. Generated root environment files leave these
@@ -1072,7 +1099,7 @@ policy, or full URLs containing customer content.
   External services and another installation's runtime remain read-only. Changing
   the preference neither installs Privacy Filter nor removes CUDA assets.
 - `KOED_EMBEDDING_DEVICE`: optional exact llama-server device identifier, such as `CUDA0`. The device must match the requested backend.
-- `KOED_EMBEDDING_GPU_IDLE_UNLOAD_SECONDS`: seconds of accelerator inactivity before llama-server unloads the embedding model from memory. Defaults to `300`; `0` keeps it resident. CPU execution does not use this policy.
+- `KOED_EMBEDDING_GPU_IDLE_UNLOAD_SECONDS`: seconds of accelerator inactivity before llama-server unloads the embedding model or Koed stops the Swift MLX child. Defaults to `300`; `0` keeps it resident. CPU execution does not use this policy.
 - `EMBEDDING_LLAMA_N_THREADS`: llama-server CPU threads for generation and batch work (`--threads` and `--threads-batch`). Defaults to half the logical CPUs, at least `1`. On machines with two hardware threads per core, this is the physical core count. On Apple Silicon base chips, it is the performance core count. Raise it for faster CPU-only embedding when Koed has the machine to itself.
 - `EMBEDDING_LLAMA_N_CTX`, `EMBEDDING_LLAMA_N_BATCH`, and `EMBEDDING_LLAMA_N_UBATCH`: context, logical batch, and physical microbatch sizes. The defaults are 8192, 8192, and 512. The bounded context and microbatch avoid allocating accelerator buffers for unused 32K context or the entire logical batch while preserving the 4096-token embedding input contract.
 - `KOED_PACKAGED_DESKTOP=1`: selects packaged Desktop resolver behavior. Packaged Desktop does not use source-checkout fallbacks. For packaged standalone `koed-server`, `KOED_JS_RUNTIME_ROOT`, `KOED_REPO_ROOT`, `KOED_PACKAGED_RESOURCES_PATH`, and `KOED_ALLOW_PACKAGED_SOURCE_FALLBACK` cannot select service code; startup and MCP setup require a compatible authenticated runtime generation. `resolveKoedAppRuntime` maps an already-selected generation to paths but does not authenticate or pin it. `status --json` and `doctor --json` report runtime artifact source diagnostics without launching service code from the current directory or checkout.
@@ -1230,8 +1257,16 @@ provenance manifest; ordinary CI and local setup do not compile CUDA.
 - `EMBEDDING_MAX_REQUEST_CHARS`: transport and abuse guard for the maximum total characters the Worker sends, and the Embedding Service accepts, in one embedding request before model processing. It is not a semantic chunking limit.
 - `EMBEDDING_LLAMA_N_CTX`: llama.cpp context size for the embedding service. Default `8192`; values above `32768` are clamped by the embedding service. The default leaves headroom above the 4096-token embedding input limit without reserving an unused 32K accelerator context.
 - `EMBEDDING_LLAMA_N_BATCH`: llama-server logical execution batch capacity. This is a runtime throughput and capacity knob, not Koed's semantic chunk size; keep it large enough for `EMBEDDING_MAX_TOKENS` plus batching/headroom.
-- `EMBEDDING_LLAMA_N_UBATCH`: llama-server physical microbatch capacity. Current llama.cpp embedding servers reduce the effective logical batch to this value when it is lower than `EMBEDDING_LLAMA_N_BATCH`, so Koed uses the smaller capacity for chunking and batching. Default `512`.
+- `EMBEDDING_LLAMA_N_UBATCH`: llama-server physical microbatch capacity. Current llama.cpp embedding servers reduce the effective logical batch to this value when it is lower than `EMBEDDING_LLAMA_N_BATCH`, so Koed uses the smaller capacity for chunking and batching. Switching between GGUF and MLX with an existing index requires the default of `512` for both this setting and its `LLAMA_N_UBATCH` alias.
+  For MLX, Koed counts tokens in the trimmed text of each split chunk.
+  Batches include one end token per row and must fit within 8,192 tokens
+  before padding and 16,384 tokens after padding.
 - `EMBEDDING_LLAMA_BATCH_TOKEN_HEADROOM`: token safety margin subtracted from `EMBEDDING_LLAMA_N_BATCH` when chunking and batching embedding texts. Default `8`; this avoids tokenizer boundary cases where a nominal 8192-token text becomes 8193 tokens at model execution time.
+
+For Swift MLX, Koed also limits each batch to 512 inputs, 8192 tokens
+including one end token per input, and 16384 tokens after padding every
+input to the longest one. Koed sends smaller batches when needed and
+keeps the inputs in order.
 
 ## Transcript Watcher Values
 

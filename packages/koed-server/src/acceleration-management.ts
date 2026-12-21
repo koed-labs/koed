@@ -1,6 +1,15 @@
+import {
+  availableSwitchTargets,
+  previewEmbeddingSwitch,
+  type SwitchTarget
+} from "./embedding-switch.js";
+import { previewMlxTransition } from "./mlx-migration.js";
 import { z } from "zod";
 import { resolveKoedRuntimeOwner } from "./app-runtime.js";
-import { createAccelerationInspector } from "./acceleration-inspection.js";
+import {
+  createAccelerationInspector,
+  resolveAccelerationEnvironment
+} from "./acceleration-inspection.js";
 import { resolveKoedServerConfig, writeKoedServerConfig } from "./config.js";
 import { resolveDesktopRuntimeOwner } from "./desktop-runtime-capability.js";
 import { withStoppedRuntime } from "./generation-lifecycle.js";
@@ -20,12 +29,77 @@ export function createAccelerationManagement(
   options: Parameters<typeof createAccelerationInspector>[0]
 ) {
   const inspector = createAccelerationInspector(options);
+  // Routine status polling must not start standalone PostgreSQL. A manual
+  // recheck or lifecycle change refreshes the preview. Install always rechecks.
+  let menu: { key: string; targets: SwitchTarget[] } | undefined;
+  let preview:
+    | { key: string; value: ReturnType<typeof previewMlxTransition> }
+    | undefined;
   const owner = options.capability
     ? resolveDesktopRuntimeOwner(options.capability, options.paths.koedHome)
     : resolveKoedRuntimeOwner();
   return {
-    ...createAccelerationInstaller(options, inspector),
-    inspect: inspector.inspect,
+    ...createAccelerationInstaller(
+      {
+        ...options,
+        environment: () => resolveAccelerationEnvironment(options)
+      },
+      inspector
+    ),
+    async previewSwitch(target: SwitchTarget) {
+      return previewEmbeddingSwitch(
+        options.paths,
+        resolveAccelerationEnvironment(options),
+        owner,
+        target,
+        { desktopReview: true }
+      );
+    },
+    async inspect(refresh = false) {
+      const snapshot = await inspector.inspect(refresh);
+      const key = snapshot.revision + ":" + snapshot.runtimeEpoch;
+      // Reading a selection verifies the native payload. Cache only the menu
+      // during status polling. Review and installation recheck independently.
+      if (refresh || menu?.key !== key) {
+        menu = {
+          key,
+          targets:
+            !snapshot.readOnlyReason &&
+            snapshot.model.present &&
+            snapshot.model.runtimeKind
+              ? availableSwitchTargets(
+                  options.paths,
+                  snapshot.hardware.backend === "metal" &&
+                    snapshot.hardware.state === "available"
+                )
+              : []
+        };
+      }
+      const { targets } = menu;
+      if (targets.length) snapshot.switchTargets = targets;
+      if (
+        !targets.length &&
+        snapshot.hardware.backend === "metal" &&
+        snapshot.hardware.state === "available" &&
+        snapshot.model.runtimeKind === "llama-server" &&
+        snapshot.model.present &&
+        !snapshot.readOnlyReason
+      ) {
+        if (refresh || preview?.key !== key)
+          preview = {
+            key,
+            value: previewMlxTransition(
+              options.paths,
+              resolveAccelerationEnvironment(options),
+              owner
+            )
+          };
+        snapshot.mlxTransition = await preview.value;
+      } else {
+        preview = undefined;
+      }
+      return snapshot;
+    },
     async save(input: unknown) {
       const choice = accelerationSaveSchema.parse(input);
       return withStoppedRuntime(options.paths, owner, async () => {
@@ -34,6 +108,13 @@ export function createAccelerationManagement(
         if (current.revision !== choice.expectedRevision)
           throw new Error(
             "Processing configuration changed. Check again before applying your choice."
+          );
+        if (
+          choice.preference === "cpu" &&
+          current.model.runtimeKind === "swift-mlx"
+        )
+          throw new Error(
+            "CPU requires llama-server, GGUF and a compatible index. The current MLX installation was kept."
           );
         if (choice.preference === "auto" && current.preference !== "auto") {
           if (current.hardware.state !== "available")
@@ -79,6 +160,15 @@ const requestSchema = z.discriminatedUnion("action", [
       requestId: z.string().uuid(),
       action: z.literal("save"),
       ...accelerationSaveSchema.shape
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("koed.desktop.acceleration.request"),
+      nonce: z.string(),
+      requestId: z.string().uuid(),
+      action: z.literal("preview-switch"),
+      target: z.enum(["mlx-metal", "gguf-metal", "gguf-cpu"])
     })
     .strict(),
   z
@@ -140,7 +230,16 @@ export function createDesktopAccelerationRpcHandler(options: {
       installs.set(request.requestId, controller);
       task = options.manager
         .install(
-          { mode: request.mode, expectedRevision: request.expectedRevision },
+          {
+            mode: request.mode,
+            expectedRevision: request.expectedRevision,
+            ...(request.confirmEmbeddingSwitch
+              ? { confirmEmbeddingSwitch: request.confirmEmbeddingSwitch }
+              : {}),
+            ...(request.confirmMlxSwitch
+              ? { confirmMlxSwitch: request.confirmMlxSwitch }
+              : {})
+          },
           controller.signal,
           (progress) =>
             send({
@@ -150,6 +249,8 @@ export function createDesktopAccelerationRpcHandler(options: {
             })
         )
         .finally(() => installs.delete(request.requestId));
+    } else if (request.action === "preview-switch") {
+      task = options.manager.previewSwitch(request.target);
     } else if (request.action === "cancel") {
       installs.get(request.targetRequestId)?.abort();
       task = Promise.resolve({

@@ -110,6 +110,7 @@ export function permitsNativeEntry(
     return (
       path === "postgres" ||
       path.startsWith("postgres/") ||
+      path === "mlx" ||
       path === "llama.cpp" ||
       path === "llama.cpp/metal" ||
       path === "third-party-licenses" ||
@@ -185,6 +186,10 @@ export function verifyNativePayload(
       );
   };
   let expanded = raw.length;
+  const mlx =
+    "components" in pin && "swiftMlx" in pin.components
+      ? pin.components.swiftMlx
+      : null;
   const required = new Set([
     "postgres/bin/postgres",
     "postgres/bin/initdb",
@@ -194,8 +199,9 @@ export function verifyNativePayload(
     "postgres/bin/pg_restore",
     "postgres/lib/vector.so",
     "postgres/lib/pgcrypto.so",
-    "llama.cpp/llama-server",
-    "llama.cpp/metal/llama-server"
+    ...(mlx
+      ? ["mlx/koed-mlx-server", "mlx/mlx.metallib"]
+      : ["llama.cpp/llama-server", "llama.cpp/metal/llama-server"])
   ]);
   const walk = (directory: string): number => {
     let files = 0;
@@ -208,6 +214,8 @@ export function verifyNativePayload(
       if (pin.target.platform === "macos" && (mode & 0o7000) !== 0)
         throw new Error(`Invalid macOS native special permission bits: ${key}`);
       if (
+        (key === "mlx" && !mlx) ||
+        (key === "llama.cpp" && !!mlx) ||
         !permitsNativeEntry(kind, key, stat.isDirectory(), pin.target.platform)
       )
         throw new Error(`Unexpected native ${kind} entry: ${key}`);
@@ -231,12 +239,15 @@ export function verifyNativePayload(
         expanded += stat.size;
         if (expanded > pin.expandedBytes)
           throw new Error("Native inventory exceeds its pinned size.");
+        const sha256 = nativeFileDigest(path, stat.size, durable);
+        if (key === "mlx/mlx.metallib" && sha256 !== mlx?.shaderSha256)
+          throw new Error("MLX Metal library does not match the runtime pin.");
         check({
           path: key,
           type: "file",
           mode,
           bytes: stat.size,
-          sha256: nativeFileDigest(path, stat.size, durable)
+          sha256
         });
       } else if (stat.isSymbolicLink()) {
         const target = readlinkSync(path),

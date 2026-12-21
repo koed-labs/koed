@@ -38,6 +38,7 @@ export async function fetchBounded(
   signal: AbortSignal | undefined,
   progress?: DownloadProgress,
   collectBytes = true,
+  fetcher: typeof fetch = globalThis.fetch,
   attempt = 0
 ): Promise<Buffer | undefined> {
   let url: URL;
@@ -64,7 +65,7 @@ export async function fetchBounded(
       timeout = setTimeout(() => timeoutController.abort(), REQUEST_TIMEOUT_MS);
     };
     try {
-      response = await fetch(url, {
+      response = await fetcher(url, {
         redirect: "manual",
         signal: requestSignal
       });
@@ -82,6 +83,7 @@ export async function fetchBounded(
           signal,
           progress,
           collectBytes,
+          fetcher,
           attempt + 1
         );
       }
@@ -101,6 +103,7 @@ export async function fetchBounded(
         signal,
         progress,
         collectBytes,
+        fetcher,
         attempt + 1
       );
     }
@@ -127,7 +130,11 @@ export async function fetchBounded(
       await cancelBody(response);
       continue;
     }
-    if (!response.ok || !response.body) {
+    if (
+      !response.ok ||
+      !response.body ||
+      (response.url && !response.url.startsWith("https://"))
+    ) {
       await cancelBody(response);
       throw new Error(`component download failed with HTTP ${response.status}`);
     }
@@ -183,6 +190,7 @@ export async function fetchBounded(
           signal,
           progress,
           collectBytes,
+          fetcher,
           attempt + 1
         );
       }

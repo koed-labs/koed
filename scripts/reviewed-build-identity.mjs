@@ -25,7 +25,6 @@ const sourceNames = [
   "koed-macos-native-packages",
   "koed-release-metadata"
 ];
-const privateSourceNames = ["koed-private-frozen-macos-native-runtime"];
 
 export const collectReviewedAssets = (root) => {
   const found = new Map();
@@ -85,6 +84,16 @@ export const createReviewedBuildIdentity = ({
   runAttempt,
   version
 }) => {
+  const assets = collectPublicReleaseAssets(root);
+  const privateSourceNames = ["koed-private-frozen-macos-native-runtime"];
+  // The candidate verifier also checks that the compiled catalog binds the
+  // exact manifest. Keep the independent freeze evidence out of public assets.
+  if (
+    assets.some(
+      ({ name }) => name === "native-core-manifest-mlx-macos-arm64.json"
+    )
+  )
+    privateSourceNames.push("koed-private-frozen-macos-mlx-native-runtime");
   const selected = [...sourceNames, ...privateSourceNames].map((name) => {
     const matches = artifacts.filter(
       (artifact) =>
@@ -98,7 +107,6 @@ export const createReviewedBuildIdentity = ({
     const { id, digest } = matches[0];
     return { id, name, digest };
   });
-  const assets = collectPublicReleaseAssets(root);
   const find = (name) => {
     if (!assets.some((asset) => asset.name === name))
       throw new Error(`Missing reviewed output: ${name}`);

@@ -7,6 +7,8 @@
   "nativeRuntimeGrowthMaximum": 0.05,
   "nativeCoreArchiveMaximum": 50000000,
   "nativeCoreExpandedMaximum": 100000000,
+  "nativeMlxArchiveMaximum": 250000000,
+  "nativeMlxExpandedMaximum": 500000000,
   "nativeCudaArchiveMaximum": 750000000,
   "nativeCudaExpandedMaximum": 1600000000
 }

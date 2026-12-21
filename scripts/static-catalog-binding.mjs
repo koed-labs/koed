@@ -116,9 +116,9 @@ export const assertStaticCatalogBinding = (source, symbol) => {
   });
 };
 
-export const assertPackagedCatalogConsumer = (sourceText) => {
+const parseConsumer = (file, sourceText) => {
   const source = ts.createSourceFile(
-    "component-store.js",
+    file,
     sourceText,
     ts.ScriptTarget.Latest,
     false,
@@ -141,6 +141,77 @@ export const assertPackagedCatalogConsumer = (sourceText) => {
         binding.name.text
       );
   }
+  return { source, imported };
+};
+
+export const assertPackagedNativeCatalogConsumer = (sourceText) => {
+  const { source, imported } = parseConsumer(
+    "native-runtime-catalog.js",
+    sourceText
+  );
+  const catalog = imported.get(
+    "./native-runtime-catalog-data.mjs:productionNativeRuntimeCatalog"
+  );
+  if (catalog) assertStaticCatalogBinding(source, catalog);
+  for (const statement of source.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !statement.modifiers?.some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
+      )
+    )
+      continue;
+    for (const declaration of statement.declarationList.declarations) {
+      const getter = declaration.initializer;
+      if (
+        !ts.isIdentifier(declaration.name) ||
+        declaration.name.text !== "getNativeRuntimeCatalog" ||
+        !getter ||
+        !ts.isArrowFunction(getter) ||
+        !ts.isBlock(getter.body)
+      )
+        continue;
+      // The generated getter only guards a missing pin and returns the host
+      // selection. A call after an early return is not the active selection.
+      const [guard, result] = getter.body.statements;
+      if (
+        getter.parameters.length !== 0 ||
+        getter.body.statements.length !== 2 ||
+        !ts.isIfStatement(guard) ||
+        guard.elseStatement ||
+        !ts.isThrowStatement(guard.thenStatement) ||
+        !ts.isBinaryExpression(guard.expression) ||
+        guard.expression.operatorToken.kind !==
+          ts.SyntaxKind.EqualsEqualsEqualsToken ||
+        !ts.isIdentifier(guard.expression.left) ||
+        guard.expression.left.text !== catalog ||
+        guard.expression.right.kind !== ts.SyntaxKind.NullKeyword ||
+        !ts.isReturnStatement(result)
+      )
+        continue;
+      const call = result.expression;
+      if (
+        catalog &&
+        call &&
+        ts.isCallExpression(call) &&
+        ts.isIdentifier(call.expression) &&
+        call.expression.text === "selectNativeRuntimeCatalog" &&
+        call.arguments.length === 3 &&
+        ts.isIdentifier(call.arguments[0]) &&
+        call.arguments[0].text === catalog &&
+        call.arguments[1].getText(source) === "process.platform" &&
+        call.arguments[2].getText(source) === "process.arch"
+      )
+        return;
+    }
+  }
+  throw new Error(
+    "Packaged Desktop does not select the imported native catalog for this host."
+  );
+};
+
+export const assertPackagedCatalogConsumer = (sourceText) => {
+  const { source, imported } = parseConsumer("component-store.js", sourceText);
   const catalog = imported.get(
     "./component-manifest-catalog-data.js:productionComponentManifestCatalog"
   );

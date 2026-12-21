@@ -79,6 +79,7 @@ export async function inspectAccelerationHardware(
   dependencies: {
     platform?: NodeJS.Platform;
     arch?: string;
+    metalAvailable?: boolean;
     libc?: string;
     resolveNvidiaSmi?: typeof resolveNvidiaSmi;
     command?: typeof nativeCommand;
@@ -88,7 +89,11 @@ export async function inspectAccelerationHardware(
 ): Promise<AccelerationHardware> {
   const platform = dependencies.platform ?? process.platform;
   const arch = dependencies.arch ?? process.arch;
-  if (platform === "darwin" && arch === "arm64")
+  if (platform === "darwin" && arch === "arm64") {
+    if (dependencies.metalAvailable === false)
+      return unavailable(
+        "Koed couldn’t verify Metal on this Mac. Check again or choose CPU processing."
+      );
     return {
       state: "available",
       backend: "metal",
@@ -97,6 +102,7 @@ export async function inspectAccelerationHardware(
       reason: "Metal is available on this Mac.",
       verification: "host"
     };
+  }
   if (platform !== "linux" || arch !== "x64")
     return unavailable(
       "This device uses CPU processing. GPU acceleration is supported on Apple Silicon and compatible Linux NVIDIA devices.",

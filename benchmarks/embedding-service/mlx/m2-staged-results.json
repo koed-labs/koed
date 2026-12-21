@@ -1,0 +1,520 @@
+{
+  "date": "2026-12-18",
+  "staged": {
+    "version": "1.9.0",
+    "baseArchiveSha256": "b535209de4feacc07254d7d74b1cd570a791493b50ed63e56bfb53be3c255118",
+    "baseManifestSha256": "3268dea67cb9e98facd5d693327c8967bd7e395eb12c7066dd50c533872f7a84",
+    "swift": {
+      "recipeId": "3ef540891474d750cdb6f21f0cf617cef2a75753c2220accd352c34fd4118b6a",
+      "archiveSha256": "956053a0559c7c304090349cc433aa4f3504dee88a1d0f05c07f84e92b82a6f9",
+      "manifestSha256": "4315a23d966f51b55106081f933c7a3fa0b191561a0f0587d7a0464d30823731"
+    },
+    "gguf": {
+      "recipeId": "1c2b2b34d2c8f0689378c2d55435c33be5d5014a6b32377ab4d147acbca726c4",
+      "archiveSha256": "4b3db5fdabc6cbd9225d0b903d8b16e60da7f75d4a0dcd6bb63590e7fe975159",
+      "manifestSha256": "b8ff59f1439407d4bbbd517cd3b281c33e3545ca594d95389d0d6cab22c5b4ca"
+    }
+  },
+  "llamaLauncherSha256": "113ea57b6f382857ebd3794e4f2acf36a3074a5ffa28314921cd1b98cc3de634",
+  "ggufSha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+  "mlxImplementation": "swift",
+  "swiftSha256": "c5f0f8d87344bdfe1400142e49f743669e6d34196352f12d070d70a898d88010",
+  "shaderSha256": "da8b40573bcb7d8520861208958edce7d5a7b69cbcb10691c5ceaaa5d7d43e2c",
+  "checkpoint": "6d23a30d0397710cf9cd3ee1b087ffd5b7dcd58630e4fdba372152a79a5a2d29",
+  "revision": "407ad2329cd30702720aafe83f74a1ba30fdfbca",
+  "macOS": "26.6.2",
+  "device": "Apple M2",
+  "llama": "version: 0.1.2-dev (build 10514, commit 7221e24f5)\nbuilt with AppleClang 21.0.0.21000101 for Darwin arm64",
+  "dataset": "2e2871daf5822ef9a0751768e51bbb03dc27541db2b7c4f02b4758d4a78e01e8",
+  "threads": 4,
+  "ubatch": 512,
+  "retrieval": {
+    "tokenization": {
+      "total": 58,
+      "matches": 58,
+      "roundTrips": [58, 58],
+      "chunks": 2,
+      "sameChunks": true
+    },
+    "documents": {
+      "count": 40,
+      "min": 0.9994000651250515,
+      "median": 0.99954183861874,
+      "mean": 0.9995315537951743,
+      "below099": 0
+    },
+    "queries": {
+      "count": 12,
+      "min": 0.9991094247227643,
+      "median": 0.9993945878398702,
+      "mean": 0.9993978820184938,
+      "below099": 0
+    },
+    "batchVsSingle": {
+      "gguf": {
+        "count": 4,
+        "min": 0.9999995552864315,
+        "median": 1,
+        "mean": 0.999999888821608,
+        "below099": 0
+      },
+      "mlx": {
+        "count": 4,
+        "min": 0.9999970013924274,
+        "median": 0.9999971664146806,
+        "mean": 0.9999973693287019,
+        "below099": 0
+      }
+    },
+    "uniqueDocuments": 36,
+    "queryVsIndex": {
+      "ggufVsGguf": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 1,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "mlxVsGguf": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 1,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "ggufVsMlx": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 0.9833333333333334,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "mlxVsMlx": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 0.9833333333333334,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "mlxVsMixed": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 0.9833333333333334,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "ggufVsMixed": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 1,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "mlxVsReversedMixed": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 0.9833333333333334,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "ggufVsReversedMixed": {
+        "queries": 12,
+        "top1Matches": 12,
+        "top5Overlap": 1,
+        "labelled": 11,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      }
+    },
+    "preference": {
+      "gguf": {
+        "slots": 120,
+        "ownHits": 60,
+        "ownMinusOtherCosine": {
+          "pairs": 432,
+          "mean": -0.0009521102408465079,
+          "p05": -0.0040639560211155334,
+          "median": -0.0010649506348790472,
+          "p95": 0.0023254217899478236
+        }
+      },
+      "mlx": {
+        "slots": 120,
+        "ownHits": 60,
+        "ownMinusOtherCosine": {
+          "pairs": 432,
+          "mean": 0.0014620865630684359,
+          "p05": -0.0018228015458213453,
+          "median": 0.0015821858408109901,
+          "p95": 0.004604329019138542
+        }
+      }
+    },
+    "mixedBounds": {
+      "gguf": {
+        "queries": 12,
+        "stableTop1": 12,
+        "sharedTop5Slots": 59,
+        "labelled": 11,
+        "lostRelevantFirst": 0,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      },
+      "mlx": {
+        "queries": 12,
+        "stableTop1": 12,
+        "sharedTop5Slots": 59,
+        "labelled": 11,
+        "lostRelevantFirst": 0,
+        "hitsAt5": 11,
+        "mrr": 0.8863636363636364
+      }
+    }
+  },
+  "databaseChecks": {
+    "servers": [
+      {
+        "postgres": "17.6",
+        "pgvector": "0.8.3"
+      },
+      {
+        "postgres": "17.10 (Homebrew)",
+        "pgvector": "0.8.4"
+      }
+    ],
+    "efSearch": 64,
+    "excludedQueryCopies": 24,
+    "modes": ["allExact", "allHnsw", "filteredExact", "filteredHnsw"],
+    "comparisonsPerServer": 32,
+    "allScoresMatchRetrievalQueryVsIndex": true,
+    "allOwnHitsMatchRetrievalPreference": true,
+    "excludedHits": 0,
+    "boundedSearch": {
+      "efSearch": 16,
+      "comparisonsPerServer": 24,
+      "searchesPerModePerServer": 96,
+      "sameResultsOnBothServers": true,
+      "excludedHits": 0,
+      "allLimitedHnsw": {
+        "returnedRange": [16, 16],
+        "underfilled": 0,
+        "topFiveMatchesVsExact": 480
+      },
+      "filteredLimitedHnsw": {
+        "returnedRange": [4, 12],
+        "underfilled": 8,
+        "missingSlots": 8,
+        "topFiveMatchesVsExact": 472,
+        "minimumTopFiveMatchesVsGgufOutOf60": 58,
+        "ownHitsPerProducer": 59,
+        "returnedMixedSlotsPerProducer": 118
+      },
+      "filteredIterativeHnsw": {
+        "iterativeScan": "strict_order",
+        "limit": 5,
+        "underfilled": 0,
+        "topFiveMatchesVsExact": 480,
+        "minimumTopFiveMatchesVsGgufOutOf60": 59,
+        "ownHitsPerProducer": 60,
+        "returnedMixedSlotsPerProducer": 120
+      }
+    }
+  },
+  "timing": {
+    "runs": [
+      {
+        "kind": "gguf",
+        "startupMs": 590.6439169999999,
+        "coldMs": 53.77404200000001,
+        "endRssMiB": 1655.84375,
+        "query": {
+          "requests": 318,
+          "elapsedMs": 11008.555415000015,
+          "tokens": 12802,
+          "p50": 34.52812499999982,
+          "p95": 37.257666000001336,
+          "tokensPerSecond": 1162.9137082378925
+        },
+        "batch": {
+          "requests": 46,
+          "elapsedMs": 11159.266212000002,
+          "tokens": 12190,
+          "p50": 243.04249999999956,
+          "p95": 246.59620899999936,
+          "tokensPerSecond": 1092.3657316187698
+        }
+      },
+      {
+        "kind": "mlx",
+        "startupMs": 1123.4127079999998,
+        "coldMs": 61.48908300000039,
+        "endRssMiB": 735.90625,
+        "query": {
+          "requests": 272,
+          "elapsedMs": 11005.753882000052,
+          "tokens": 10950,
+          "p50": 40.572917000001326,
+          "p95": 42.29216699999961,
+          "tokensPerSecond": 994.934115136698
+        },
+        "batch": {
+          "requests": 64,
+          "elapsedMs": 11150.825084000026,
+          "tokens": 16960,
+          "p50": 176.94087500000023,
+          "p95": 181.62933299999713,
+          "tokensPerSecond": 1520.963684053782
+        }
+      },
+      {
+        "kind": "mlx",
+        "startupMs": 1176.6150840000046,
+        "coldMs": 73.0380839999998,
+        "endRssMiB": 735.734375,
+        "query": {
+          "requests": 271,
+          "elapsedMs": 10999.450623000033,
+          "tokens": 10910,
+          "p50": 40.38341699999728,
+          "p95": 44.77900000000227,
+          "tokensPerSecond": 991.8677190283494
+        },
+        "batch": {
+          "requests": 62,
+          "elapsedMs": 11034.93279099992,
+          "tokens": 16430,
+          "p50": 173.90816600000107,
+          "p95": 188.52729199999885,
+          "tokensPerSecond": 1488.908026100557
+        }
+      },
+      {
+        "kind": "gguf",
+        "startupMs": 500.66241699999955,
+        "coldMs": 59.36254099999496,
+        "endRssMiB": 1655.84375,
+        "query": {
+          "requests": 304,
+          "elapsedMs": 10994.817211000074,
+          "tokens": 12232,
+          "p50": 36.888833000004524,
+          "p95": 39.93145899999945,
+          "tokensPerSecond": 1112.5241798255774
+        },
+        "batch": {
+          "requests": 44,
+          "elapsedMs": 11219.269419999924,
+          "tokens": 11660,
+          "p50": 255.94029199999932,
+          "p95": 263.7497500000027,
+          "tokensPerSecond": 1039.283358256324
+        }
+      }
+    ],
+    "summary": {
+      "gguf": {
+        "query": {
+          "requests": 622,
+          "elapsedMs": 22003.37262600009,
+          "tokens": 25034,
+          "p50": 35.6153749999994,
+          "p95": 39.429375000006985,
+          "tokensPerSecond": 1137.734674838838
+        },
+        "batch": {
+          "requests": 90,
+          "elapsedMs": 22378.535631999926,
+          "tokens": 23850,
+          "p50": 244.93437500000073,
+          "p95": 263.30408299999544,
+          "tokensPerSecond": 1065.7533804801762
+        }
+      },
+      "mlx": {
+        "query": {
+          "requests": 543,
+          "elapsedMs": 22005.204505000085,
+          "tokens": 21860,
+          "p50": 40.523457999999664,
+          "p95": 43.833499999993364,
+          "tokensPerSecond": 993.4013562579211
+        },
+        "batch": {
+          "requests": 126,
+          "elapsedMs": 22185.757874999945,
+          "tokens": 33390,
+          "p50": 176.57541599999968,
+          "p95": 188.46833299999707,
+          "tokensPerSecond": 1505.019580044438
+        }
+      }
+    },
+    "screen": {
+      "batchFasterInBothOrders": true,
+      "queryP95BelowDouble": true,
+      "childRssLowerInBothOrders": true
+    }
+  },
+  "extendedCheck": {
+    "date": "2026-12-19",
+    "fixture": "near-ties",
+    "dataset": "7c1e6f88cde840f318d5831649d578f088c66d96d8bb0d6117abb6db94fae203",
+    "retrieval": {
+      "tokenization": {
+        "total": 54,
+        "matches": 54,
+        "roundTrips": [54, 54],
+        "chunks": 2,
+        "sameChunks": true
+      },
+      "documents": {
+        "count": 36,
+        "min": 0.9991370511707695,
+        "median": 0.9994641624626659,
+        "mean": 0.9994627256630323,
+        "below099": 0
+      },
+      "queries": {
+        "count": 12,
+        "min": 0.9992717393391067,
+        "median": 0.9994593146077707,
+        "mean": 0.9994512523975523,
+        "below099": 0
+      },
+      "batchVsSingle": {
+        "gguf": {
+          "count": 4,
+          "min": 0.9999996428265591,
+          "median": 1,
+          "mean": 0.9999999107066397,
+          "below099": 0
+        },
+        "mlx": {
+          "count": 4,
+          "min": 0.999996621034797,
+          "median": 0.9999974508237948,
+          "mean": 0.9999973948755556,
+          "below099": 0
+        }
+      },
+      "uniqueDocuments": 36,
+      "queryVsIndex": {
+        "ggufVsGguf": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsGguf": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "ggufVsMlx": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsMlx": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "ggufVsMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlxVsReversedMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 1,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "ggufVsReversedMixed": {
+          "queries": 12,
+          "top1Matches": 12,
+          "top5Overlap": 0.9833333333333334,
+          "labelled": 12,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        }
+      },
+      "preference": {
+        "gguf": {
+          "slots": 120,
+          "ownHits": 59,
+          "ownMinusOtherCosine": {
+            "pairs": 432,
+            "mean": -0.00038535523811438773,
+            "p05": -0.0033446388333882027,
+            "median": -0.0004809548204156022,
+            "p95": 0.0029483585519292366
+          }
+        },
+        "mlx": {
+          "slots": 120,
+          "ownHits": 60,
+          "ownMinusOtherCosine": {
+            "pairs": 432,
+            "mean": 0.0008969121595655222,
+            "p05": -0.0024250145825941427,
+            "median": 0.0010011467539401409,
+            "p95": 0.0038665723673595997
+          }
+        }
+      },
+      "mixedBounds": {
+        "gguf": {
+          "queries": 12,
+          "stableTop1": 12,
+          "sharedTop5Slots": 59,
+          "labelled": 12,
+          "lostRelevantFirst": 0,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        },
+        "mlx": {
+          "queries": 12,
+          "stableTop1": 12,
+          "sharedTop5Slots": 60,
+          "labelled": 12,
+          "lostRelevantFirst": 0,
+          "hitsAt5": 12,
+          "mrr": 0.9583333333333334
+        }
+      }
+    }
+  }
+}

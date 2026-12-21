@@ -1,3 +1,9 @@
+import type {
+  SwitchTarget,
+  SwitchConsent,
+  SwitchPreview
+} from "./embedding-switch.js";
+
 // Renderer-safe observations. Package presence, host capability and live execution
 // are intentionally independent: none of them implies the other two.
 export type AccelerationPreference = "auto" | "cpu";
@@ -29,6 +35,17 @@ export interface AccelerationCudaPackage {
   reason: string;
 }
 
+export type MlxTransition =
+  // A qualified pair with insufficient space can still show the download
+  // and a recovery message in Desktop. Only an allowed plan carries consent.
+  | { allowed: false; reason: string; downloadBytes?: number }
+  | {
+      allowed: true;
+      planId: string;
+      downloadBytes: number;
+      requiredFreeBytes: number;
+    };
+
 export interface AccelerationSnapshot {
   observedAt: string;
   // Changes when configuration, authority or selected assets change. A restored
@@ -47,8 +64,29 @@ export interface AccelerationSnapshot {
   runtimeReadOnlyReason: string | null;
   hardware: AccelerationHardware;
   cuda: AccelerationCudaPackage;
-  model: { key: string; label: string; filename: string; present: boolean };
+  // Present only when both choices are admitted for a new Mac installation.
+  // These are full runtime and model download sizes, not installed assets.
+  freshMacSetup?: {
+    mlxDownloadBytes: number;
+    cpuDownloadBytes: number;
+  };
+  switchTargets?: SwitchTarget[];
+  mlxTransition?: MlxTransition;
+  cpuTransition?: {
+    allowed: boolean;
+    downloadBytes: number;
+    requiredFreeBytes: number;
+    reason: string;
+  };
+  model: {
+    runtimeKind?: "llama-server" | "swift-mlx";
+    key: string;
+    label: string;
+    filename: string;
+    present: boolean;
+  };
   embedding: {
+    runtimeKind?: "llama-server" | "swift-mlx";
     state: "stopped" | "starting" | "ready" | "unavailable";
     backend: EmbeddingBackend | null;
     fallbackReason: string | null;
@@ -63,6 +101,9 @@ export interface AccelerationSnapshot {
 export interface AccelerationChoice {
   preference: AccelerationPreference;
   installCuda: boolean;
+  confirmCpuSwitch?: boolean;
+  confirmMlxSwitch?: string;
+  confirmEmbeddingSwitch?: SwitchConsent;
   expectedRevision: string;
 }
 
@@ -93,6 +134,11 @@ export interface DesktopAccelerationState {
 
 export interface DesktopAccelerationApi {
   inspect: (refresh?: boolean) => Promise<DesktopAccelerationState>;
+  previewSwitch?: (
+    target: SwitchTarget,
+    expectedRevision: string,
+    runtimeEpoch: string
+  ) => Promise<SwitchPreview>;
   apply: (choice: AccelerationChoice) => Promise<DesktopAccelerationState>;
   cancel: (operationId: string) => Promise<DesktopAccelerationState>;
 }

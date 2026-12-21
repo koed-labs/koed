@@ -335,6 +335,54 @@ describe("trusted acceleration mutations", () => {
         );
     }
   );
+  it("passes a reviewed switch through the private supervisor without widening its scope", async () => {
+    const { manager } = fixture();
+    const preview = vi.spyOn(manager, "previewSwitch").mockResolvedValue({
+      allowed: false,
+      destination: "gguf-metal",
+      reason: "Unavailable"
+    });
+    const install = vi
+      .spyOn(manager, "install")
+      .mockRejectedValue(new Error("Plan changed"));
+    const send = vi.fn();
+    const handle = createDesktopAccelerationRpcHandler({
+      manager,
+      nonce: "n",
+      send
+    });
+    const request = {
+      type: "koed.desktop.acceleration.request",
+      nonce: "n",
+      requestId: "d6abf730-0f02-4adc-a7e6-4ddf98f30905",
+      action: "preview-switch",
+      target: "gguf-metal"
+    };
+    expect(handle({ ...request, nonce: "wrong" })).toBe(false);
+    expect(handle({ ...request, target: "cuda" })).toBe(false);
+    expect(handle(request)).toBe(true);
+    expect(preview).toHaveBeenCalledWith("gguf-metal");
+    const input = {
+      mode: "switch-embedding",
+      expectedRevision: "e".repeat(64),
+      confirmEmbeddingSwitch: { target: "gguf-metal", planId: "a".repeat(64) }
+    };
+    expect(
+      handle({
+        type: request.type,
+        nonce: "n",
+        requestId: "e6abf730-0f02-4adc-a7e6-4ddf98f30906",
+        action: "install",
+        ...input
+      })
+    ).toBe(true);
+    expect(install).toHaveBeenCalledWith(
+      input,
+      expect.any(AbortSignal),
+      expect.any(Function)
+    );
+    await handle.close();
+  });
   it("deduplicates pending install IDs and waits for cancellation cleanup on disconnect", async () => {
     const f = fixture();
     let finish!: () => void;

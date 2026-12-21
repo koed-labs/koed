@@ -107,6 +107,44 @@ caller-supplied success flag substitutes for either approval or verification.
 Component authentication is pin-only; missing pins fail closed. Actual native
 and signed Desktop acceptance remains required independently of source cleanup.
 
+### Swift MLX candidates for Apple silicon
+
+Every stable release build from `main` requires both the GGUF and Swift
+MLX cores for macOS. Record redistribution approval for the runtime and
+model delivery before starting the release draft.
+
+The protected `desktop-release` job verifies the frozen
+GGUF inventory and reuses its PostgreSQL files. It builds the pinned Swift
+executable, checks the Metal library, signs the executable with the
+[Desktop Developer ID](desktop-notarization.md) and verifies the team.
+It freezes the signed tree and its inventory in the private artifact
+`koed-private-frozen-macos-mlx-native-runtime`. The reviewed build
+identity requires both private artifacts from the same run and commit.
+
+The staging job compares the downloaded MLX inventory with the signed
+tree and the digest from the freeze job. It supplies the staged MLX core
+as the fourth argument to `scripts/native-runtime/assemble-release-catalog.mjs`.
+The draft gains a second recipe-addressed archive, its SHA-256 checksum
+and `native-core-manifest-mlx-macos-arm64.json`. Both Mac cores require
+matching checksums. The private inventories stay out of the release.
+
+The CLI and Desktop builds check their embedded catalog against the same
+workflow output. Complete [package qualification](swift-mlx-qualification.md),
+including notarization and clean-host acceptance, before production approval.
+
+The assembler embeds the enabled [fresh-install policy](../config/mlx-fresh-install.json)
+in `macos.mlx.freshInstall`. On fresh Apple silicon installations running
+macOS 26 or later, the installer defaults to MLX after verifying Metal,
+the model and inference. Existing homes keep their selected runtime.
+Exclusions use exact values from the CPU model and Darwin
+release. For example, `{"cpu":"Apple M2","darwin":"25.6.0"}` excludes
+only that combination. Omit either field to exclude every match of the
+remaining field. Disable the policy to withdraw the default for future
+installs. Retain both pins for existing homes. Paired builds support
+[local switching](running-koed.md#review-a-switch-between-gguf-and-mlx)
+in both directions by default. Switching uses the compiled compatibility
+policy independently of the fresh-install setting.
+
 ## Production protection and authorization
 
 Before enabling publication, repository owner must configure the `production` GitHub environment with required reviewers, prevent self-review, disable administrator bypass, and restrict deployment branches to protected `main`. Restrict repository write access, release creation, workflow changes, environment administration, npm publishers, and npm dist-tag changes to trusted maintainers. Configure npm trusted publishing for this repository, `.github/workflows/release.yml`, and the `production` environment; enable both publish and dist-tag permissions (the latter is separately opt-in). The publication job pins npm 11.21.0, which supports OIDC dist-tag operations. Remove unnecessary npm publishing tokens and other trusted publishers only after the owner verifies the trusted-publisher configuration. Set `KOED_NPM_PUBLICATION_AUTHORIZED=true` separately to confirm npm authorization. These external settings are mandatory and cannot be established by this repository; environment creation alone does not protect publication.

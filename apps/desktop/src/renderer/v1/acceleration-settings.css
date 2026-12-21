@@ -1,5 +1,6 @@
 .v1-settings-popup .acceleration-settings {
   margin-top: 22px;
+  container-type: inline-size;
 }
 .v1-settings-popup .acceleration-settings + .group-block {
   margin-top: 22px;
@@ -8,6 +9,9 @@
   width: 126px;
   min-width: 126px;
   flex: none;
+}
+.acceleration-settings .acceleration-select[data-engines] {
+  width: 154px;
 }
 .acceleration-model {
   display: flex;
@@ -95,36 +99,42 @@
   font-size: inherit;
 }
 .acceleration-download {
-  padding: 0 15px;
+  display: grid;
+  gap: 3px;
+  text-align: right;
   font-size: 12px;
-  color: var(--v1-muted);
-}
-.acceleration-download p {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 12px 0;
   color: var(--v1-fg2);
 }
 .acceleration-download small {
-  margin-left: auto;
   font-size: 11px;
   color: var(--v1-muted);
 }
-@media (max-width: 750px) {
+@container (width < 500px) {
   .acceleration-model {
     align-items: start;
     flex-direction: column;
     gap: 7px;
   }
-  .acceleration-download p {
-    flex-wrap: wrap;
-  }
-  .acceleration-download small {
-    margin-left: 0;
+  .acceleration-download {
+    text-align: left;
   }
 }
 
-.v1-settings-popup .acceleration-settings .acceleration-download {
-  border-bottom: 0;
+.acceleration-switch {
+  display: grid;
+  gap: 6px;
+  padding: 12px 15px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.acceleration-switch > span {
+  color: var(--v1-muted);
+  overflow-wrap: anywhere;
+}
+.acceleration-switch > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-top: 6px;
+  gap: 8px;
 }

@@ -19,8 +19,7 @@ const policy = JSON.parse(
 );
 const MAX_ENTRIES = 200000;
 const MAX_PAX = 1024 * 1024;
-const MAX_TAR =
-  policy.nativeCoreExpandedMaximum + MAX_ENTRIES * 1024 + MAX_PAX + 1024;
+const maxTar = (limit) => limit + MAX_ENTRIES * 1024 + MAX_PAX + 1024;
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const text = (bytes) => decoder.decode(bytes);
@@ -81,14 +80,15 @@ const paxRecords = (bytes) => {
   if (!Object.keys(records).length) throw new Error("Empty PAX record.");
   return records;
 };
-async function* blocks(stream) {
+async function* blocks(stream, limit) {
   let pending = Buffer.alloc(0),
     total = 0;
   for await (const chunk of stream) {
     pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
     while (pending.length >= 512) {
       total += 512;
-      if (total > MAX_TAR) throw new Error("Tar expanded size limit exceeded.");
+      if (total > maxTar(limit))
+        throw new Error("Tar expanded size limit exceeded.");
       yield pending.subarray(0, 512);
       pending = pending.subarray(512);
     }
@@ -133,8 +133,8 @@ async function readEntry(iterator, size, collect) {
     bytes: collect ? Buffer.concat(data) : undefined
   };
 }
-async function verifyTar(stream, expected, manifestBytes) {
-  const iterator = blocks(stream),
+async function verifyTar(stream, expected, manifestBytes, limit) {
+  const iterator = blocks(stream, limit),
     seen = new Set();
   let ended = false,
     zeros = 0,
@@ -150,8 +150,7 @@ async function verifyTar(stream, expected, manifestBytes) {
       throw new Error("Invalid tar terminator or trailing data.");
     if (++entries > MAX_ENTRIES) throw new Error("Too many tar entries.");
     const item = headerInfo(header);
-    if (item.size > policy.nativeCoreExpandedMaximum)
-      throw new Error("Tar entry exceeds limit.");
+    if (item.size > limit) throw new Error("Tar entry exceeds limit.");
     if (item.type === "x") {
       if (pendingPax || item.size > MAX_PAX)
         throw new Error("Invalid PAX extension.");
@@ -198,10 +197,7 @@ async function verifyTar(stream, expected, manifestBytes) {
       throw new Error("Unexpected tar link target.");
     if (item.type === "0") {
       expanded += item.size;
-      if (
-        expanded > policy.nativeCoreExpandedMaximum ||
-        item.size !== wanted.bytes
-      )
+      if (expanded > limit || item.size !== wanted.bytes)
         throw new Error("Tar file size mismatch or limit exceeded.");
       const result = await readEntry(
         iterator,
@@ -228,6 +224,37 @@ export async function verifyApprovedMacosCore({
   pin
 }) {
   const projected = verifyApprovedMacosInventory(fullInventory, approvedSha256);
+  const mlx = pin?.components?.swiftMlx;
+  const runtime = projected.filter(
+    ({ path }) => path === "mlx" || path.startsWith("mlx/")
+  );
+  // The independent inventory and the catalog must authorize the same
+  // runtime. A different shader must fail even if the archive is self-consistent.
+  if (mlx || runtime.length) {
+    const server = runtime.find(({ path }) => path === "mlx/koed-mlx-server");
+    const shader = runtime.find(({ path }) => path === "mlx/mlx.metallib");
+    if (
+      !mlx ||
+      runtime.length !== 3 ||
+      server?.type !== "file" ||
+      server.mode !== 0o755 ||
+      shader?.type !== "file" ||
+      shader.mode !== 0o644 ||
+      shader.sha256 !== mlx.shaderSha256 ||
+      projected.some(
+        ({ path }) => path === "llama.cpp" || path.startsWith("llama.cpp/")
+      )
+    )
+      throw new Error(
+        "MLX executable or shader differs from the approved runtime."
+      );
+  }
+  const expandedLimit = mlx
+    ? policy.nativeMlxExpandedMaximum
+    : policy.nativeCoreExpandedMaximum;
+  const archiveLimit = mlx
+    ? policy.nativeMlxArchiveMaximum
+    : policy.nativeCoreArchiveMaximum;
   if (
     !pin ||
     !/^[a-f0-9]{64}$/.test(pin.sha256 ?? "") ||
@@ -235,10 +262,10 @@ export async function verifyApprovedMacosCore({
     !/^[a-f0-9]{64}$/.test(pin.recipeId ?? "") ||
     !Number.isSafeInteger(pin.expandedBytes) ||
     pin.expandedBytes <= 0 ||
-    pin.expandedBytes > policy.nativeCoreExpandedMaximum ||
+    pin.expandedBytes > expandedLimit ||
     !Number.isSafeInteger(pin.archiveBytes) ||
     pin.archiveBytes <= 0 ||
-    pin.archiveBytes > policy.nativeCoreArchiveMaximum
+    pin.archiveBytes > archiveLimit
   )
     throw new Error("Missing or invalid archive pin.");
   const manifestFd = openSync(externalManifestPath, "r");
@@ -325,7 +352,12 @@ export async function verifyApprovedMacosCore({
       gunzip = createGunzip();
     input.on("error", (error) => gunzip.destroy(error));
     try {
-      await verifyTar(input.pipe(gunzip), expected, manifestBytes);
+      await verifyTar(
+        input.pipe(gunzip),
+        expected,
+        manifestBytes,
+        expandedLimit
+      );
     } finally {
       input.destroy();
       gunzip.destroy();
