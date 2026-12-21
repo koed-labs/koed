@@ -174,10 +174,14 @@ async function run() {
       );
     const initialTop = await historyTop();
     assert.ok(
-      (await evaluate(
-        'document.querySelector(".desktop-update-notice").getBoundingClientRect().bottom'
-      )) <= initialTop,
-      "The update notice leaves the history control visible"
+      await evaluate(`(() => {
+        const notice = document.querySelector(".desktop-update-notice");
+        const history = document.querySelector(".history-trigger").getBoundingClientRect();
+        const rail = document.querySelector(".v1-nav-rail").getBoundingClientRect();
+        const hit = document.elementFromPoint(history.x + history.width / 2, history.y + history.height / 2);
+        return notice.getBoundingClientRect().left >= rail.right && notice.contains(hit);
+      })()`),
+      "The notice floats over History without covering the icon rail"
     );
     await pointerClick(".desktop-update-notice-close");
     await waitFor('!document.querySelector(".desktop-update-notice")');
@@ -186,6 +190,10 @@ async function run() {
       initialTop,
       "Dismissing the update notice must not move the history control"
     );
+    await pointerClick(".history-trigger");
+    await waitFor('!!document.querySelector(".sidebar-history-popup")');
+    await pointerClick(".history-trigger");
+    await waitFor('!document.querySelector(".sidebar-history-popup")');
     await pointerClick('button[aria-label="Toggle sidebar"]');
     await waitFor(
       'document.querySelector("[data-slot=sidebar-trigger]").getAttribute("aria-expanded") === "false"'
