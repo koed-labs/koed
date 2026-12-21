@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasStalePiPackages, reconcilePiPackages } from "./pi-profile.js";
 import * as shared from "@koed-labs/shared";
@@ -865,12 +866,12 @@ it("onboarding prunes only old Koed packages after Pi verifies the active regist
   expect(existsSync(join(old, "extensions/koed.mjs"))).toBe(true);
 });
 
-it.each(["relative", "absolute"])(
+it.each(["relative", "absolute", "file URL", "home"])(
   "resolves Pi's bare relative registration with a %s old package",
   (oldPath) => {
     const profile = mkdtempSync(resolve(tmpdir(), "koed-pi-relative-"));
     temporaryDirectories.push(profile);
-    const environment = { PI_CODING_AGENT_DIR: profile };
+    const environment = { HOME: profile, PI_CODING_AGENT_DIR: profile };
     const file = join(profile, "settings.json");
     const old = "old/integrations/pi";
     const current = "new/integrations/pi";
@@ -888,6 +889,9 @@ it.each(["relative", "absolute"])(
     const keep = [
       "other/integrations/pi",
       "npm:theme",
+      "file://remote-host/.koed/integrations/pi",
+      pathToFileURL(resolve(profile, "other/integrations/pi")).href,
+      "~/other/integrations/pi",
       "git:github.com/user/.koed-dev/integrations/pi",
       {
         source: "https://example.com/.koed/integrations/pi",
@@ -897,7 +901,12 @@ it.each(["relative", "absolute"])(
         ? current
         : { source: current, extensions: ["./extensions/koed.mjs"] }
     ];
-    const previous = oldPath === "relative" ? old : resolve(profile, old);
+    const previous = {
+      relative: old,
+      absolute: resolve(profile, old),
+      "file URL": pathToFileURL(resolve(profile, old)).href,
+      home: `~/${old}`
+    }[oldPath];
     writeFileSync(
       file,
       JSON.stringify({ theme: "dark", packages: [previous, ...keep] })

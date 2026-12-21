@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { withFileLock } from "./file-lock.js";
 
@@ -48,14 +49,39 @@ function koedPackage(directory: string) {
   }
 }
 
+function userHome(environment: NodeJS.ProcessEnv) {
+  return environment.HOME?.trim() || homedir();
+}
+
 function profileFile(environment: NodeJS.ProcessEnv) {
-  const home = environment.HOME?.trim() || homedir();
   const profile =
-    environment.PI_CODING_AGENT_DIR?.trim() || join(home, ".pi/agent");
+    environment.PI_CODING_AGENT_DIR?.trim() ||
+    join(userHome(environment), ".pi/agent");
   return resolve(profile, "settings.json");
 }
 
-function plan(file: string, target: string) {
+// Follow Pi's rules for local sources: file URLs, "~/" and paths relative to
+// settings.json. Package specifiers and remote URLs are never local.
+function localDirectory(source: string, base: string, home: string) {
+  const path = source.trim();
+  if (!path) return;
+  if (/^file:\/\//i.test(path)) {
+    try {
+      return resolve(fileURLToPath(path));
+    } catch {
+      return;
+    }
+  }
+  if (!isAbsolute(path) && /^(?:[a-z][a-z0-9+.-]*:|git@)/i.test(path)) return;
+  if (
+    path.startsWith("~/") ||
+    (process.platform === "win32" && path.startsWith("~\\"))
+  )
+    return resolve(home, path.slice(2));
+  return resolve(base, path);
+}
+
+function plan(file: string, target: string, home: string) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return;
   if (!stat.isFile() || stat.nlink !== 1)
@@ -69,16 +95,9 @@ function plan(file: string, target: string) {
       typeof entry === "object" && entry && "source" in entry
         ? entry.source
         : entry;
-    // Pi stores local paths relative to settings.json, often without "./".
-    // Never treat a package specifier or a remote URL as a local directory.
-    if (
-      typeof source !== "string" ||
-      !source.trim() ||
-      (!isAbsolute(source) &&
-        /^(?:[a-z][a-z0-9+.-]*:|git@)/i.test(source.trim()))
-    )
-      return true;
-    const directory = resolve(dirname(file), source);
+    if (typeof source !== "string") return true;
+    const directory = localDirectory(source, dirname(file), home);
+    if (!directory) return true;
     if (directory !== target) return !koedPackage(directory);
     if (found) return false;
     found = true;
@@ -97,7 +116,7 @@ export function hasStalePiPackages(
   target: string
 ) {
   try {
-    return !!plan(profileFile(environment), target);
+    return !!plan(profileFile(environment), target, userHome(environment));
   } catch {
     return false;
   }
@@ -112,7 +131,7 @@ export function reconcilePiPackages(
   const file = profileFile(environment);
   if (!lstatSync(file, { throwIfNoEntry: false })) return;
   withFileLock(file, () => {
-    const change = plan(file, target);
+    const change = plan(file, target, userHome(environment));
     if (!change) return;
     if (!change.found)
       throw new Error("Pi did not register the current Koed package.");

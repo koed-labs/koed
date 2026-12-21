@@ -92,7 +92,8 @@ loads the integration; no wrapper or separate extension command is needed.
 
 During Desktop onboarding, Koed checks the active global profile for older
 Koed packages. Koed resolves local paths relative to the profile's
-`settings.json` file, including paths Pi saves without a leading `./`.
+`settings.json` file, including paths Pi saves without a leading `./`. It also
+resolves `file://` URLs and expands `~/` to the user's home directory.
 Once Pi lists the new package, Koed removes duplicate
 registrations and stale references to Koed packages, including missing
 packages under standard Koed development homes. It keeps unrelated packages
