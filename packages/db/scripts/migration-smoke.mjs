@@ -105,6 +105,14 @@ const assertMigrationLedger = async (pool, expectedRecords) => {
 
 const assertSchemaContracts = async (pool) => {
   const columnsByTable = {
+    memory_embeddings: [
+      ["local_processing_contract", "text", "YES"],
+      ["pds_embedding_receipt", "jsonb", "YES"]
+    ],
+    pds_semantic_work_claims: [
+      ["completed_artifact_id", "text", "YES"],
+      ["embedding_work_token", "text", "YES"]
+    ],
     pending_sharing_rule_admissions: [
       ["existing_source_readmission", "jsonb", "YES"]
     ],
@@ -347,6 +355,8 @@ const assertCurrentSchema = async (pool) => {
           as graph_notify_function,
         to_regprocedure('public.pds_session_recall_ready(uuid)')::text
           as pds_recall_function,
+        to_regprocedure('public.pds_embedding_receipt_valid(uuid,text)')::text
+          as pds_embedding_receipt_function,
         (
           select count(*)::int
           from information_schema.columns
@@ -405,6 +415,8 @@ const assertCurrentSchema = async (pool) => {
     row?.discarded_team_chat_table !== null ||
     row?.graph_notify_function !== "notify_koed_graph_update()" ||
     row?.pds_recall_function !== "pds_session_recall_ready(uuid)" ||
+    row?.pds_embedding_receipt_function !==
+      "pds_embedding_receipt_valid(uuid,text)" ||
     row?.removed_path_columns !== 0 ||
     row?.collaboration_participant_triggers !== 3 ||
     row?.pds_guard_triggers !== 6 ||

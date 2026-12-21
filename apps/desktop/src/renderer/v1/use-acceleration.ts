@@ -114,6 +114,7 @@ export function useAcceleration(
     ...state,
     error,
     available: !!api,
+    previewSwitch: api?.previewSwitch,
     busy: pending || state.operation?.state === "running",
     inspect,
     apply,

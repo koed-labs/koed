@@ -569,6 +569,8 @@ const collectEmbeddingState = async (input: {
       : null,
     backlog: details?.backlog
       ? {
+          completedSources: details.backlog.completedSources,
+          blockedOnDeviceClaim: details.backlog.blockedOnDeviceClaim,
           pendingMemoryEvents: details.backlog.pendingMemoryEvents,
           pendingMemoryNodes: details.backlog.pendingMemoryNodes,
           pendingEstimatedTokens: details.backlog.pendingEstimatedTokens

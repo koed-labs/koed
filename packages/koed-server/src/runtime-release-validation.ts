@@ -147,10 +147,14 @@ async function embed(
   root: string,
   model: string,
   device: string | null,
-  context: ProbeContext
+  context: ProbeContext,
+  mac = false
 ) {
-  const backend = device ? "cuda" : "cpu";
-  const binary = resolve(root, `llama.cpp/${backend}/llama-server`);
+  const backend = device ? (mac ? "metal" : "cuda") : "cpu";
+  const binary = resolve(
+    root,
+    mac ? "llama.cpp/llama-server" : `llama.cpp/${backend}/llama-server`
+  );
   const socket = join(context.cwd, `${backend}.sock`);
   const args = [
     "--model",
@@ -194,9 +198,17 @@ async function embed(
         const result = vectors(
           await requestProbeEmbeddings(socket, inputs, probe.lifetime)
         );
+        if (
+          mac &&
+          ((!device && offloaded) ||
+            result.some(
+              (row) => row.length !== 1024 || Math.hypot(...row) === 0
+            ))
+        )
+          throw new Error("Unexpected macOS execution or output dimensions.");
         if (device && !offloaded)
           throw new NativeValidationError(
-            "cuda_offload_unconfirmed",
+            mac ? "metal_offload_unconfirmed" : "cuda_offload_unconfirmed",
             "The staged server did not confirm GPU layer offload."
           );
         return result;
@@ -204,7 +216,7 @@ async function embed(
         context.signal.throwIfAborted();
         if (probe.lifetime.aborted) await probe.closed;
         const log = probe.log();
-        if (device && allocationFailed)
+        if (!mac && device && allocationFailed)
           throw new NativeValidationError(
             "cuda_memory_pressure",
             "CUDA ran out of VRAM during validation. Check nvidia-smi for competing GPU workloads and retry."
@@ -217,7 +229,10 @@ async function embed(
       }
     },
     (tail) => {
-      offloaded ||= /offloaded [1-9]\d*\/\d+ layers to GPU/i.test(tail);
+      offloaded ||=
+        mac && device
+          ? /offloaded ([1-9]\d*)\/\1 layers to GPU/i.test(tail)
+          : /offloaded [1-9]\d*\/\d+ layers to GPU/i.test(tail);
       allocationFailed ||=
         /out of memory|cudaErrorMemoryAllocation|cudaMalloc.*fail/i.test(tail);
     }
@@ -310,6 +325,57 @@ export async function validateStagedCuda(
       message:
         "CUDA device discovery, GPU offload and CPU/GPU embedding agreement passed."
     };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+export async function validateMacCpu(
+  root: string,
+  model: string,
+  abort: AbortSignal
+) {
+  await validateMacGguf(root, model, abort, "cpu");
+}
+
+export async function validateMacGguf(
+  root: string,
+  model: string,
+  abort: AbortSignal,
+  backend: "metal" | "cpu",
+  requestedDevice?: string
+) {
+  const cwd = mkdtempSync("/tmp/koed-native-probe-");
+  try {
+    const context: ProbeContext = {
+      cwd,
+      signal: AbortSignal.any([abort, AbortSignal.timeout(60_000)]),
+      env: {
+        PATH: "/usr/bin:/bin",
+        HOME: cwd,
+        TMPDIR: cwd,
+        LANG: "C",
+        KOED_LLAMA_SERVER_BACKEND: backend,
+        LLAMA_ARG_UI: "false"
+      }
+    };
+    let device: string | null = null;
+    if (backend === "metal") {
+      const output = await nativeCommand(
+        resolve(root, "llama.cpp/llama-server"),
+        ["--list-devices"],
+        { ...context, timeoutMs: 30_000 }
+      );
+      for (const match of output.matchAll(
+        /^[ \t]*(MTL[0-9]+|Metal[0-9]*):[ \t]+\S/gim
+      )) {
+        if (requestedDevice && match[1] !== requestedDevice) continue;
+        device = match[1]!;
+        break;
+      }
+      if (!device) throw new Error("No matching Metal device was reported.");
+    }
+    await embed(root, model, device, context, true);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

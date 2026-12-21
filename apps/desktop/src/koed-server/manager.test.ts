@@ -1431,7 +1431,7 @@ describe("Koed server desktop manager", () => {
       packagedResourcesPath: "/app/Contents/Resources",
       productVersion: "0.8.1",
       platform: "darwin",
-      existsSync: () => true,
+      existsSync: (path) => !String(path).endsWith("/runtime/native"),
       execFile,
       spawn: makeChild as never,
       openExternal: async () => undefined
@@ -5823,7 +5823,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
         env: { KOED_REPO_ROOT: "/repo" }
       }),
       platform: "darwin",
-      existsSync: () => true,
+      existsSync: (path) => !String(path).endsWith("/runtime/native"),
       execFile: (_command, args, _options, callback) => {
         calls.push(args);
         callback(null, JSON.stringify({ ok: true, state: "installed" }), "");
@@ -5861,7 +5861,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
         env: { KOED_REPO_ROOT: "/repo" }
       }),
       platform: "darwin",
-      existsSync: () => true,
+      existsSync: (path) => !String(path).endsWith("/runtime/native"),
       execFile: () => undefined,
       spawn: () => childProcess() as never,
       openExternal: async () => undefined
@@ -6047,7 +6047,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
         env: { KOED_REPO_ROOT: "/repo" }
       }),
       platform: "darwin",
-      existsSync: () => true,
+      existsSync: (path) => !String(path).endsWith("/runtime/native"),
       execFile: (_command, args, _options, callback) => {
         calls.push(args);
         if (args.includes("--progress-json")) {
@@ -6147,7 +6147,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
           env: { KOED_REPO_ROOT: "/repo" }
         }),
         platform: "darwin",
-        existsSync: () => true,
+        existsSync: (path) => !String(path).endsWith("/runtime/native"),
         execFile: (_command, args, _options, callback) => {
           calls.push(args);
           let payload: unknown = { ok: true, state: "installed" };

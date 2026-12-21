@@ -146,12 +146,14 @@ export function PageLink({
   onOpen,
   note,
   icon,
+  disabled = false,
   ariaLabel
 }: {
   page: Detail;
   onOpen: (p: Detail) => void;
   note?: string;
   icon?: ReactNode;
+  disabled?: boolean;
   ariaLabel?: string;
 }) {
   const { icon: Icon, label, description } = pages[page];
@@ -161,6 +163,7 @@ export function PageLink({
       variant="ghost"
       className={Icon ? "page-link" : "page-link page-link-plain"}
       data-settings-page={page}
+      disabled={disabled}
       aria-label={ariaLabel}
       aria-describedby={ariaLabel ? noteId : undefined}
       onClick={() => onOpen(page)}

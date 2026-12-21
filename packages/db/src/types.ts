@@ -2835,6 +2835,11 @@ export interface MemorySourceRepository
     sourceType: EmbeddableSourceType,
     sourceId: string
   ): Promise<EmbeddableSourceRecord | null>;
+  getEmbeddingWorkFence(
+    source: EmbeddableSourceRecord,
+    contract: PdsEmbeddingContractV1,
+    policyUpdatedAt: string | null
+  ): Promise<string>;
   getCurrentSourceEmbeddingChunkCount(input: {
     source: EmbeddableSourceRecord;
     model: string;
@@ -2925,6 +2930,8 @@ export interface MemorySourceRepository
     sourceText?: string;
   }): Promise<{ id: string; inserted: boolean }>;
   replaceSourceEmbeddings(input: {
+    workFence?: string;
+    localProcessingContract?: string;
     source: EmbeddableSourceRecord;
     hostedPersonalAuthority?: {
       ownerUserId: string;

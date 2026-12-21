@@ -1,12 +1,15 @@
+import type { EmbeddingRuntimeKind } from "@koed-labs/shared";
+import { installedEmbeddingRuntime } from "./embedding-selection.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveTeamCollaborationEnabled } from "@koed-labs/shared";
 import { resolveKoedServerConfig, type KoedServerConfig } from "./config.js";
 import type { RuntimeRequirements } from "./component-contract.js";
-import { parseEnvFile } from "./env-file.js";
+import { loadRepoEnv, parseEnvFile } from "./env-file.js";
 import type { KoedServerPaths } from "./paths.js";
 
 export interface EffectiveRuntimeConfig {
+  embeddingRuntime?: EmbeddingRuntimeKind;
   config: KoedServerConfig;
   environment: NodeJS.ProcessEnv;
   teamEnabled: boolean;
@@ -20,21 +23,18 @@ export function resolveEffectiveRuntimeConfig(
 ): EffectiveRuntimeConfig {
   const selectedPath = environment.KOED_ENV_PATH?.trim();
   const explicitEnvPath = selectedPath ? resolve(selectedPath) : undefined;
-  const envPath =
-    explicitEnvPath ??
-    (execution === "source" ? resolve(paths.repoRoot, ".env") : undefined);
   let fileEnvironment: Record<string, string> = {};
-  if (envPath) {
-    if (!existsSync(envPath)) {
-      if (explicitEnvPath) {
-        throw new Error(`Explicit environment file does not exist: ${envPath}`);
-      }
-    } else {
-      fileEnvironment = parseEnvFile(readFileSync(envPath, "utf8"), {
-        strict: Boolean(explicitEnvPath),
-        source: envPath
-      });
-    }
+  if (explicitEnvPath) {
+    if (!existsSync(explicitEnvPath))
+      throw new Error(
+        `Explicit environment file does not exist: ${explicitEnvPath}`
+      );
+    fileEnvironment = parseEnvFile(readFileSync(explicitEnvPath, "utf8"), {
+      strict: true,
+      source: explicitEnvPath
+    });
+  } else if (execution === "source") {
+    fileEnvironment = loadRepoEnv(paths.repoRoot, environment);
   }
   const effectiveEnvironment = {
     ...fileEnvironment,
@@ -46,6 +46,9 @@ export function resolveEffectiveRuntimeConfig(
   });
   return {
     config,
+    ...(config.dependencyMode === "bundled-local"
+      ? { embeddingRuntime: installedEmbeddingRuntime(paths) }
+      : {}),
     environment: effectiveEnvironment,
     teamEnabled: resolveTeamCollaborationEnabled(effectiveEnvironment),
     explicitWorkQueueBackend: environment.WORK_QUEUE_BACKEND?.trim() || null
@@ -92,7 +95,9 @@ export function calculateRuntimeRequirements(
     components,
     processes,
     queue,
-    native: bundled ? ["postgres", "llama-server"] : [],
+    native: bundled
+      ? ["postgres", effective.embeddingRuntime ?? "llama-server"]
+      : [],
     models: bundled
       ? localPrivacy
         ? ["embedding", "privacy"]

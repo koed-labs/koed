@@ -63,6 +63,16 @@ const repositoryFixture = (candidateCount = 3) => {
   const stageIds = ["rollup_search", "leaf_search"];
   const pool = {
     async query(sql: string, args: unknown[]) {
+      // This fixture has only local embeddings, so the owner has no sync receipts.
+      if (
+        sql.includes(
+          "select 1 from memory_embeddings where owner_user_id=$1"
+        ) &&
+        sql.includes("pds_embedding_receipt is not null")
+      ) {
+        expect(args).toEqual([actor.userId]);
+        return { rows: [] };
+      }
       if (sql.includes("as candidate_key")) {
         const stage = String(args[7]);
         plannedStages.push({

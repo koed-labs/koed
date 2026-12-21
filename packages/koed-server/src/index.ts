@@ -16,6 +16,11 @@ export type {
   DesktopAccelerationState,
   EmbeddingBackend
 } from "./acceleration-contract.js";
+export type {
+  SwitchTarget,
+  SwitchConsent,
+  SwitchPreview
+} from "./embedding-switch.js";
 export { createAccelerationInspector } from "./acceleration-inspection.js";
 export { createAccelerationManagement } from "./acceleration-management.js";
 export {

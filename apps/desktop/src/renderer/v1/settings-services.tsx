@@ -63,8 +63,20 @@ export function SettingsServicesOverview({
   const healthy = components.filter(
     ([, component]) => component.state === "healthy"
   ).length;
-  const embedding = status?.embeddingState;
-  const hasEmbedding = embeddingSupported ?? embedding !== undefined;
+  const lifecycle = status?.lifecycle?.state;
+  const serviceNotice =
+    lifecycle === "stopped"
+      ? "Services are not running."
+      : lifecycle === "starting"
+        ? "Services are starting."
+        : !status || status.diagnostic || lifecycle === "unavailable"
+          ? "Service status unavailable"
+          : null;
+  // A temporary Desktop status omits telemetry even on supported installs.
+  const hasEmbedding =
+    (!!status && !!serviceNotice) ||
+    (embeddingSupported ?? status?.embeddingState !== undefined);
+  const embedding = serviceNotice ? null : status?.embeddingState;
   const pending = embedding?.backlog
     ? embedding.backlog.pendingMemoryEvents +
       embedding.backlog.pendingMemoryNodes
@@ -78,13 +90,19 @@ export function SettingsServicesOverview({
   const metrics = [
     [
       "Healthy services",
-      components.length ? healthy + " / " + components.length : "—",
-      healthSummary(components)
+      !serviceNotice && components.length
+        ? healthy + " / " + components.length
+        : "—",
+      serviceNotice ?? healthSummary(components)
     ]
   ];
   if (hasEmbedding)
     metrics.push(
-      ["Pending embeddings", pending?.toLocaleString() ?? "—", estimate],
+      [
+        "Pending embeddings",
+        pending?.toLocaleString() ?? "—",
+        serviceNotice ? "" : estimate
+      ],
       [
         "Throughput",
         embedding?.throughput?.measuredTokensPerSecond.toLocaleString() ?? "—",
@@ -112,7 +130,8 @@ export function SettingsServicesOverview({
           <PageLink
             page="embedding"
             onOpen={onOpen}
-            note={embeddingSummaryLabel(embedding ?? null)}
+            disabled={!!serviceNotice}
+            note={serviceNotice ?? embeddingSummaryLabel(embedding ?? null)}
           />
         )}
         <PageLink page="performance" onOpen={onOpen} />

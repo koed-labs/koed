@@ -27,6 +27,18 @@ describe("hardware capability inspection", () => {
     ).toMatchObject({ backend: "metal", verification: "host" });
     expect(f.command).not.toHaveBeenCalled();
   });
+  it("does not claim Metal availability when the device probe fails", async () => {
+    expect(
+      await inspectAccelerationHardware(
+        {},
+        { platform: "darwin", arch: "arm64", metalAvailable: false }
+      )
+    ).toMatchObject({
+      state: "unavailable",
+      backend: null,
+      verification: "none"
+    });
+  });
   it.each(["", "-1"])(
     "honors hidden devices (%s) before invoking probes",
     async (mask) => {

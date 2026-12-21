@@ -1,3 +1,4 @@
+import { matchesEmbeddingResponse, mlxModelKey } from "@koed-labs/shared";
 import type { LocalEmbeddingStatus } from "./types.js";
 
 export interface LocalEmbeddingStatusRepository {
@@ -37,6 +38,8 @@ const embeddingServiceHeaders = (): Record<string, string> => {
 };
 
 type EmbeddingHealthPayload = {
+  artifactHash?: string;
+  status?: string;
   model?: string;
   dimensions?: number;
   authRequired?: boolean;
@@ -111,16 +114,31 @@ export const createLocalEmbeddingStatusRepository =
       try {
         const { response, payload } = await fetchEmbeddingHealth(baseUrl);
         const authHealthy = !payload.authRequired || payload.authValid === true;
+        const expected = process.env.EMBEDDING_MODEL?.trim();
+        const provenanceValid =
+          (expected !== mlxModelKey && payload.model !== mlxModelKey) ||
+          (expected === mlxModelKey &&
+            matchesEmbeddingResponse(
+              expected,
+              payload.model,
+              payload.artifactHash
+            ));
         return {
           enabled: true,
-          healthy: response.ok && authHealthy,
+          healthy:
+            response.ok &&
+            authHealthy &&
+            provenanceValid &&
+            (payload.status === undefined || payload.status === "ok"),
           model: payload.model ?? null,
           dimensions: payload.dimensions ?? null,
           ...(!response.ok
             ? { error: `HTTP ${response.status}` }
             : !authHealthy
               ? { error: "Embedding service token rejected" }
-              : {})
+              : !provenanceValid
+                ? { error: "Incompatible embedding service identity" }
+                : {})
         };
       } catch (error) {
         return {

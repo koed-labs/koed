@@ -1,9 +1,24 @@
+import { mlxModelConfig } from "@koed-labs/shared";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveWorkerEnv } from "./env-config.js";
 
 describe("resolveWorkerEnv", () => {
+  it.each([
+    "MODEL_ARTIFACT_SHA256",
+    "EMBEDDING_MODEL_ARTIFACT_SHA256",
+    "KOED_EMBEDDING_MODEL_SHA256"
+  ])("normalises and validates %s before recording MLX provenance", (key) => {
+    const digest = mlxModelConfig.defaultArtifactSha256;
+    const config = (value: string) =>
+      resolveWorkerEnv({ EMBEDDING_MODEL: mlxModelConfig.key, [key]: value });
+    expect(
+      config("  " + digest.toUpperCase() + " ").embeddingModelArtifactHash
+    ).toBe(digest);
+    expect(() => config("invalid")).toThrow("artifact SHA-256");
+  });
+
   it("uses development defaults", () => {
     expect(resolveWorkerEnv({})).toEqual({
       teamCollaborationEnabled: false,

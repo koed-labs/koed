@@ -6,6 +6,11 @@ import type {
 } from "@koed-labs/shared";
 
 export {
+  combineAuthorizedRecall,
+  type AuthorizedRecallPage
+} from "./combined-recall.js";
+
+export {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   LCM_LEXICAL_ANCHOR_MAX_COUNT,
   LCM_LEXICAL_ANCHOR_MAX_LENGTH,

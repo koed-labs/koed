@@ -33,6 +33,9 @@ import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
 import { stripUnmarkedCodexBlock } from "./codex-config-block.mjs";
 import { parseCodexOwnershipBlock } from "./codex-ownership-marker.js";
+import { bundledEmbeddingDiagnostics } from "./acceleration-health.js";
+import { installedEmbeddingRuntime } from "./embedding-selection.js";
+import { readLocalServiceSecrets } from "./local-service-secrets.js";
 import { collectLocalEmbeddingRuntimeStatus } from "./local-embedding-runtime.js";
 import {
   collectLocalPrivacyRuntimeHealthStatus,
@@ -3649,7 +3652,7 @@ export const collectKoedServerStatus = async (
           spawnSync: deps.spawnSync
         })
       : apiReady.database;
-  const embeddingStatus =
+  let embeddingStatus: KoedServerComponentStatus =
     useBundledLocalDependencies &&
     apiReady.embeddingService.state === "starting"
       ? await collectLocalEmbeddingRuntimeStatus(paths, serviceEnvironment, {
@@ -3657,6 +3660,65 @@ export const collectKoedServerStatus = async (
           fetch: fetcher
         })
       : apiReady.embeddingService;
+  // API readiness deliberately hides the local inference backend. Supplement
+  // it only for a running, managed service, without upgrading degraded API
+  // checks or asking the idle model to wake.
+  const embeddingPid = runtime?.processes?.embeddingService;
+  if (
+    useBundledLocalDependencies &&
+    runtimeProcessRunning &&
+    embeddingPid &&
+    deps.checkPid(embeddingPid)
+  ) {
+    const secrets = readLocalServiceSecrets(paths, deps);
+    const token =
+      secrets.state === "valid"
+        ? secrets.secrets.EMBEDDING_SERVICE_TOKEN
+        : null;
+    if (token) {
+      try {
+        const result = await bundledEmbeddingDiagnostics(
+          serviceEnvironment,
+          token,
+          installedEmbeddingRuntime(paths),
+          fetcher
+        );
+        if (result) {
+          const { issue, ...details } = result;
+          if (issue === "mismatch") {
+            embeddingStatus = needsAttention(
+              "The Embedding Service does not match the installed runtime or checkpoint.",
+              "Stop Koed, verify the selected runtime and model, then restart.",
+              details
+            );
+          } else if (issue === "unavailable") {
+            embeddingStatus =
+              result.runtimeKind === "swift-mlx"
+                ? needsAttention(
+                    "Swift MLX is unavailable on Metal.",
+                    "Check Metal availability. Stop Koed and run koed runtime validate --json to check the installed checkpoint.",
+                    details
+                  )
+                : needsAttention(
+                    "llama-server is unavailable.",
+                    "Check the installed GGUF model and requested acceleration.",
+                    details
+                  );
+          } else {
+            embeddingStatus = {
+              ...embeddingStatus,
+              details: { ...embeddingStatus.details, ...details }
+            };
+          }
+        }
+      } catch {
+        embeddingStatus = needsAttention(
+          "The native embedding selection cannot be verified.",
+          "Inspect koed runtime status --provider release --json before restarting."
+        );
+      }
+    }
+  }
   const externalPrivacyServiceUrl =
     serverConfig.external?.privacyServiceUrl ??
     serviceEnvironment.PRIVACY_SERVICE_URL;

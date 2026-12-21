@@ -575,3 +575,6 @@ const shutdown = (): Promise<void> => {
 
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+
+if (process.env.KOED_WORKER_READY_IPC === "1")
+  process.send?.("koed.worker.ready");

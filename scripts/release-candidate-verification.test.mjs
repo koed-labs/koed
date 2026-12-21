@@ -164,6 +164,79 @@ test("official candidate verifies frozen inventory against actual macOS archive 
   }
 });
 
+test("paired Mac promotion verifies each archive against its own frozen evidence", async (t) => {
+  const f = await setup({ native: true, mlx: {} });
+  t.after(f.cleanup);
+  const requested = [];
+  const read = f.readers.getArtifactArchive;
+  f.readers.getArtifactArchive = (repo, id) => {
+    requested.push(id);
+    return read(repo, id);
+  };
+  const verify = () =>
+    officialCandidate.verifyReleaseCandidate(f.input, f.readers);
+  assert.equal((await verify()).kind, "verified-release-candidate");
+  assert.deepEqual(requested, [4, 5]);
+  const pin = JSON.parse(f.contents.get("native-runtime-catalog.json")).macos
+    .mlx.core;
+  const archive = pin.url.split("/").at(-1);
+  const name = archive + ".sha256";
+  const wrong = Buffer.from(`${"0".repeat(64)}  ${archive}\n`);
+  const checksumAsset = f.expected.assets.find((asset) => asset.name === name);
+  f.expected.assets = f.expected.assets.filter(
+    (asset) => asset !== checksumAsset
+  );
+  const releaseAsset = f.release.assets.find((asset) => asset.name === name);
+  f.release.assets = f.release.assets.filter((asset) => asset !== releaseAsset);
+  await assert.rejects(verify(), /Missing macOS archive checksum/);
+  f.contents.set(name, wrong);
+  f.expected.assets.push({ name, sha256: hash(wrong) });
+  f.release.assets.push(releaseAsset);
+  await assert.rejects(verify(), /checksum conflicts/);
+  const checksum = Buffer.from(`${pin.sha256}  ${archive}\n`);
+  f.contents.set(name, checksum);
+  f.expected.assets.at(-1).sha256 = hash(checksum);
+  f.readers.getArtifactArchive = (repo) => read(repo, 4);
+  await assert.rejects(verify(), /digest/i);
+  f.expected.artifacts = f.expected.artifacts.filter(({ id }) => id !== 5);
+  await assert.rejects(verify(), /frozen macOS artifact/);
+});
+
+test("paired Mac promotion rejects a substituted MLX binary or inconsistent shader pin", async (t) => {
+  for (const [mlx, reason] of [
+    [{ archivePayload: "other" }, /hash|digest|content|payload/i],
+    [{ shaderSha256: hash("wrong") }, /shader differs/]
+  ]) {
+    const f = await setup({ native: true, mlx });
+    t.after(f.cleanup);
+    await assert.rejects(
+      officialCandidate.verifyReleaseCandidate(f.input, f.readers),
+      reason
+    );
+  }
+});
+
+test("Mac promotion rejects MLX assets absent from the packaged catalog", async (t) => {
+  const f = await setup({ native: true });
+  t.after(f.cleanup);
+  for (const name of [
+    "native-core-manifest-mlx-macos-arm64.json",
+    `koed-native-core-${"a".repeat(64)}-macos-arm64.tar.gz`
+  ]) {
+    const bytes = Buffer.from("unlisted");
+    f.contents.set(name, bytes);
+    f.expected.assets.push({ name, sha256: hash(bytes) });
+    f.release.assets.push({ id: 1000, name });
+    await assert.rejects(
+      officialCandidate.verifyReleaseCandidate(f.input, f.readers),
+      /Unlisted macOS native asset/
+    );
+    f.contents.delete(name);
+    f.expected.assets.pop();
+    f.release.assets.pop();
+  }
+});
+
 test("official candidate fails closed for missing, expired, substituted, or corrupted private evidence", async () => {
   for (const kind of ["missing", "expired", "id", "run", "digest", "bytes"]) {
     const f = await setup({ native: true });
@@ -1084,6 +1157,67 @@ for (const damage of [
       f.cleanup();
     }
   });
+
+test("final Desktop ZIP must use the CLI’s reviewed native pins and MLX approvals", async (t) => {
+  const f = await setup({ desktop: true, native: true, mlx: {} });
+  t.after(f.cleanup);
+  const verify = () =>
+    officialCandidate.verifyReleaseCandidate(f.input, f.readers);
+  const pack = async (nativeCatalog, nativeConsumer) => {
+    const { asset } = await addDesktopFixture(f, {
+      nativeCatalog,
+      nativeConsumer
+    });
+    f.contents.set(asset, readFileSync(resolve(f.assetsDir, asset)));
+    rehash(f);
+  };
+  assert.equal((await verify()).desktop.catalogVerified, true);
+  await pack();
+  await assert.rejects(verify(), /native-runtime-catalog/);
+  const catalog = JSON.parse(f.contents.get("native-runtime-catalog.json"));
+  const { core, mlx } = catalog.macos;
+  const host = { cpu: "Apple M2", darwin: "25.6.0" };
+  for (const change of [
+    { freshInstall: { enabled: true, exclusions: [] } },
+    { freshInstall: { enabled: false, exclusions: [host] } },
+    { qualifiedHosts: [host] },
+    {
+      switches: [
+        {
+          ...host,
+          sourceRecipeId: mlx.core.recipeId,
+          targetRecipeId: core.recipeId,
+          target: "gguf-cpu",
+          rule: "c".repeat(64)
+        }
+      ]
+    }
+  ]) {
+    const stale = structuredClone(catalog);
+    Object.assign(stale.macos.mlx, change);
+    await pack(stale);
+    await assert.rejects(verify(), /native pins differ/i);
+  }
+  const consumer = readFileSync(
+    "packages/koed-server/dist/native-runtime-catalog.js",
+    "utf8"
+  );
+  const selection =
+    "return selectNativeRuntimeCatalog(productionNativeRuntimeCatalog,";
+  for (const replacement of [
+    "return selectNativeRuntimeCatalog(null,",
+    "return null; " + selection
+  ]) {
+    await pack(catalog, consumer.replace(selection, replacement));
+    await assert.rejects(verify(), /does not select.*native catalog/i);
+  }
+  await pack(
+    catalog,
+    consumer +
+      "\nproductionNativeRuntimeCatalog.macos.mlx.qualifiedHosts.push({});"
+  );
+  await assert.rejects(verify(), /mutable or reassigned/i);
+});
 
 test("stale effective Desktop pins reject protected final ZIP", async () => {
   const f = await setup({ desktop: true });

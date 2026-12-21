@@ -6,6 +6,7 @@ import { HistoryStep } from "./onboarding/HistoryStep.js";
 import { MemoryModelStep } from "./onboarding/MemoryModelStep.js";
 import {
   HardwareStep,
+  MlxReviewError,
   SetupAccelerationActions,
   ProcessingReadiness
 } from "./onboarding/HardwareStep.js";
@@ -44,6 +45,8 @@ export function V1Onboarding({
   statusStore
 }: V1OnboardingProps) {
   const setup = useSetup();
+  const [migrationTarget, setMigrationTarget] = useState<"MLX" | "GGUF">();
+  const migrating = !!migrationTarget;
   const [setupStarted, setSetupStarted] = useState(false);
   const state = setupState(setup.error ? null : setup.snapshot);
   const { busyCommand } = useDesktopStatus(statusStore);
@@ -113,7 +116,10 @@ export function V1Onboarding({
   const showingClients = screen === "clients" && state.ready && !setup.busy;
   const showingHistory = screen === "history" && state.ready && !setup.busy;
   const showingMemory = screen === "memory-model" && state.ready && !setup.busy;
-  const showingHardware = screen === "hardware" && !running;
+  // Pre-activation failures reject setup.run before the setup workflow starts.
+  // Keep later setup-stage failures on their normal recovery screen.
+  const switchError = migrating && failed && setup.error;
+  const showingHardware = (screen === "hardware" || !!switchError) && !running;
   const showingPanel =
     showingClients || showingHistory || showingMemory || showingHardware;
   const complete = screen === "complete" && state.ready;
@@ -147,17 +153,20 @@ export function V1Onboarding({
     (next: typeof feedback) => setFeedback(next),
     []
   );
-  const message = complete
-    ? "You’re all set."
-    : failed
-      ? "A little hiccup."
-      : state.ready
-        ? "Your Koed is ready."
-        : running && setup.snapshot
-          ? state.copy.messages[messageIndex % state.copy.messages.length]
-          : setup.busy
-            ? "Finding a home for Koed…"
-            : "A little less repeating. A lot more creating.";
+  const switching = migrating && running && setup.snapshot?.state !== "running";
+  const message = switching
+    ? `Checking ${migrationTarget} on your Mac…`
+    : complete
+      ? "You’re all set."
+      : failed
+        ? "A little hiccup."
+        : state.ready
+          ? "Your Koed is ready."
+          : running && setup.snapshot
+            ? state.copy.messages[messageIndex % state.copy.messages.length]
+            : setup.busy
+              ? "Finding a home for Koed…"
+              : "A little less repeating. A lot more creating.";
 
   async function finish() {
     if (finishLock.current || busyCommand) return;
@@ -281,13 +290,38 @@ export function V1Onboarding({
                       ? `Step ${state.index + 1} of 6: ${state.copy.label}. ${state.copy.description}`
                       : "Choose Get Started to prepare this device.")}
         </p>
-        {showingHardware ? (
+        {switchError ? (
+          <MlxReviewError
+            target={migrationTarget}
+            message={switchError}
+            onBack={() => {
+              setMigrationTarget(undefined);
+              setScreen("hardware");
+              void setup.inspect();
+            }}
+          />
+        ) : showingHardware ? (
           <HardwareStep
             draft={processing}
             onChoice={setProcessing}
             onBack={() => setScreen("setup")}
             onContinue={(choice) => {
-              setProcessing(choice);
+              // A draft records the preference, never consent for a runtime change.
+              setProcessing(
+                choice && {
+                  preference: choice.preference,
+                  installCuda: choice.installCuda,
+                  expectedRevision: choice.expectedRevision
+                }
+              );
+              setMigrationTarget(
+                choice?.confirmMlxSwitch ||
+                  choice?.confirmEmbeddingSwitch?.target === "mlx-metal"
+                  ? "MLX"
+                  : choice?.confirmEmbeddingSwitch
+                    ? "GGUF"
+                    : undefined
+              );
               setSetupStarted(true);
               setScreen("setup");
               // Without a choice, Continue keeps Operator-managed processing.
@@ -373,8 +407,11 @@ export function V1Onboarding({
                   failed={failed}
                   inspecting={!setup.snapshot}
                 />
-                {state.ready && <ProcessingReadiness />}
-                {(setup.snapshot?.activeStage === "acceleration" ||
+                {state.ready && !running && (
+                  <ProcessingReadiness onReview={() => setScreen("hardware")} />
+                )}
+                {(switching ||
+                  setup.snapshot?.activeStage === "acceleration" ||
                   (failed &&
                     processing?.preference === "auto" &&
                     (!setup.snapshot?.activeStage ||
@@ -382,6 +419,7 @@ export function V1Onboarding({
                         setup.snapshot.activeStage
                       )))) && (
                   <SetupAccelerationActions
+                    migrating={migrating}
                     failed={failed}
                     onCpu={(choice) => {
                       setProcessing(choice);
@@ -389,7 +427,7 @@ export function V1Onboarding({
                     }}
                   />
                 )}
-                {state.ready ? (
+                {state.ready && !failed && !switching ? (
                   <button
                     type="button"
                     className="lp-primary-button lp-next-button"
@@ -403,7 +441,15 @@ export function V1Onboarding({
                   </button>
                 ) : (
                   !running &&
-                  (setup.error && setup.snapshot?.state !== "failed" ? (
+                  (failed && migrating ? (
+                    <button
+                      type="button"
+                      className="lp-primary-button lp-next-button"
+                      onClick={() => setScreen("hardware")}
+                    >
+                      Review processing choice
+                    </button>
+                  ) : setup.error && setup.snapshot?.state !== "failed" ? (
                     <button
                       type="button"
                       className="lp-primary-button lp-next-button"

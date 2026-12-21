@@ -318,9 +318,25 @@ export const registerPersonalDeviceSyncRelayRoutes = (
       ) {
         throw error("PDS semantic work lease is invalid");
       }
+      let embeddingAgreement: { rule: string; token: string } | undefined;
+      if (payload.embeddingAgreement !== undefined) {
+        const proof = payload.embeddingAgreement as Record<string, unknown>;
+        if (
+          workClass !== "memory_embedding" ||
+          !proof ||
+          typeof proof.rule !== "string" ||
+          !/^[0-9a-f]{64}$/.test(proof.rule)
+        )
+          throw error("PDS embedding work rule is invalid");
+        embeddingAgreement = {
+          rule: proof.rule,
+          token: b64hash(proof.token, "embedding work token")
+        };
+      }
       return {
         claim: await input.relay.acquirePdsRelaySemanticWorkClaim({
           ...input.auth,
+          ...(embeddingAgreement ? { embeddingAgreement } : {}),
           workIdentity: b64hash(payload.workIdentity, "work identity"),
           workClass,
           compatibilityContractHash: b64hash(
@@ -381,8 +397,42 @@ export const registerPersonalDeviceSyncRelayRoutes = (
       return {
         completed: await input.relay.completePdsRelaySemanticWorkClaim({
           ...input.auth,
+          ...(payload.artifactId !== undefined
+            ? { artifactId: b64hash(payload.artifactId, "artifact ID") }
+            : {}),
           workIdentity: b64hash(payload.workIdentity, "work identity"),
           claimGeneration: payload.claimGeneration
+        })
+      };
+    }
+  );
+  app.post(
+    "/v1/personal-device-sync/relay/semantic-work/claims/verify-embedding",
+    pre,
+    async (request) => {
+      if (!context.personalDeviceSync.authoritySigner)
+        throw error("Personal Device Sync relay is unavailable", 503);
+      const input = await authenticate(request as RawRequest, context);
+      const payload = body(request as RawRequest);
+      if (
+        typeof payload.claimGeneration !== "string" ||
+        !/^[1-9][0-9]*$/.test(payload.claimGeneration) ||
+        typeof payload.producerDeviceId !== "string" ||
+        !payload.producerDeviceId ||
+        payload.producerDeviceId.length > 240
+      )
+        throw error("PDS embedding claim is invalid");
+      return {
+        verified: await input.relay.verifyPdsRelayEmbeddingCompletion({
+          ...input.auth,
+          producerDeviceId: payload.producerDeviceId,
+          claimGeneration: payload.claimGeneration,
+          artifactId: b64hash(payload.artifactId, "artifact ID"),
+          workIdentity: b64hash(payload.workIdentity, "work identity"),
+          compatibilityContractHash: b64hash(
+            payload.compatibilityContractHash,
+            "compatibility contract hash"
+          )
         })
       };
     }

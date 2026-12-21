@@ -7,6 +7,15 @@ import {
   resolvePackagedResourcesPath
 } from "./runtime-artifact-source.js";
 
+export function postgresDataDirectory(
+  paths: KoedServerPaths,
+  environment: NodeJS.ProcessEnv
+) {
+  return resolve(
+    environment.KOED_POSTGRES_DATA_DIR?.trim() || paths.postgresDataDir
+  );
+}
+
 export interface KoedServerPaths {
   koedHome: string;
   /** Verified once while the supervisor holds the lifecycle exclusion. */

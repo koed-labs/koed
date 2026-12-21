@@ -59,7 +59,9 @@ version, follow the [partial release procedure](release-promotion.md#operator-fa
 ## Source runtime pin updates
 
 A pin fixes a download URL and its checksum. A checksum is a value calculated
-from file contents. The source runtime catalog lists approved CPU/CUDA pins.
+from file contents. The source runtime catalog keeps Linux CPU and CUDA pins
+in `native` and the published Apple silicon catalog in `macos`. Older
+Linux-only catalogs remain valid.
 
 `pnpm release:version` updates the product version and runs
 `pnpm source-runtime:refresh`. Changesets includes changes to
@@ -77,11 +79,14 @@ Koed PR for v0.11.2 can keep compatible v0.11.1 downloads. After the release
 workflow publishes v0.11.2, a later PR can select its downloads.
 
 A manifest lists the files in an archive. For a new release, refresh downloads
-the catalog, both archives, and both manifests from the official repository
+the catalog, the archives and their manifests from the official repository
 through the GitHub API. It makes sure that their sizes and SHA-256 checksums
 match the GitHub records and catalog. It also makes sure that manifest
-identities and compatibility details match the catalog. Only then does it
-replace the committed file.
+identities and compatibility details match the catalog. A release with MLX
+requires the `.sha256` files for both Mac archives. Refresh carries over the
+release's fresh-install policy, exclusions and switch approvals. A checkout
+that previously recorded only Linux can add the Mac entries from the same
+release after verifying the unchanged catalog and all its assets.
 
 Refresh keeps unchanged pins. It rejects older releases or changed catalog
 bytes under an already reviewed release tag. Missing compatible releases,

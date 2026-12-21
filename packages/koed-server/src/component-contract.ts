@@ -46,7 +46,7 @@ export interface RuntimeRequirements {
   components: readonly ComponentId[];
   processes: readonly ProcessId[];
   queue: "local" | "bullmq";
-  native: readonly ("postgres" | "llama-server")[];
+  native: readonly ("postgres" | "llama-server" | "swift-mlx")[];
   models: readonly ("embedding" | "privacy")[];
 }
 export interface RuntimeOwner {

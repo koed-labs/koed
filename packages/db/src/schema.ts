@@ -2571,6 +2571,14 @@ export const memoryEmbeddings = pgTable(
     visibility: visibilityScope("visibility").notNull(),
     embeddingModel: text("embedding_model").notNull(),
     modelArtifactHash: text("model_artifact_hash"),
+    localProcessingContract: text("local_processing_contract"),
+    pdsEmbeddingReceipt: jsonb("pds_embedding_receipt").$type<{
+      artifactId: string;
+      processingContract: string;
+      admissionRule?: string;
+      rule: string;
+      vectorDigest: string;
+    }>(),
     embeddingDimensions: integer("embedding_dimensions").notNull(),
     embeddingVersion: text("embedding_version").notNull(),
     tokenizer: text("tokenizer"),
@@ -2653,6 +2661,11 @@ export const memoryEmbeddings = pgTable(
       )
       .where(
         sql`${table.invalidatedAt} is null and ${table.curatedMemoryAssertionId} is not null`
+      ),
+    index("memory_embeddings_active_peer_owner_idx")
+      .on(table.ownerUserId)
+      .where(
+        sql`${table.pdsEmbeddingReceipt} is not null and ${table.invalidatedAt} is null and ${table.personalDeletedAt} is null`
       ),
     index("memory_embeddings_personal_visible_idx")
       .on(table.ownerUserId, table.embeddingDimensions, table.createdAt.desc())
@@ -14473,6 +14486,8 @@ export const pdsSemanticWorkClaims = pgTable(
     workClass: text("work_class").notNull(),
     compatibilityContractHash: text("compatibility_contract_hash").notNull(),
     claimantDeviceId: text("claimant_device_id").notNull(),
+    completedArtifactId: text("completed_artifact_id"),
+    embeddingWorkToken: text("embedding_work_token"),
     localSourceType: text("local_source_type"),
     localSourceId: uuid("local_source_id"),
     sourceContentHash: text("source_content_hash"),
@@ -14488,6 +14503,9 @@ export const pdsSemanticWorkClaims = pgTable(
       table.groupId,
       table.workIdentity
     ),
+    index("pds_embedding_work_token_idx")
+      .on(table.groupId, table.embeddingWorkToken)
+      .where(sql`${table.embeddingWorkToken} is not null`),
     index("pds_semantic_work_claim_expiry_idx").on(
       table.groupId,
       table.state,

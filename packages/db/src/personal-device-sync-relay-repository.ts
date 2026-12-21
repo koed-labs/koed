@@ -9,6 +9,7 @@ import {
   certificateIsPdsValid,
   parseCanonicalPdsJson,
   pdsRelayNonceDigest,
+  pdsEmbeddingWorkRule,
   validatePdsRelayTransport,
   validatePdsSessionPackageChunk,
   type PdsRelayRequestProof,
@@ -533,9 +534,11 @@ export const createPersonalDeviceSyncRelayRepository = (pool: pg.Pool) => ({
       workIdentity: string;
       workClass: PdsRelaySemanticWorkClass;
       compatibilityContractHash: string;
+      embeddingAgreement?: { rule: string; token: string };
       leaseSeconds?: number;
     }
   ): Promise<{
+    embeddingWorkToken?: string;
     workIdentity: string;
     workClass: PdsRelaySemanticWorkClass;
     compatibilityContractHash: string;
@@ -545,24 +548,76 @@ export const createPersonalDeviceSyncRelayRepository = (pool: pg.Pool) => ({
     expiresAt: string;
   } | null> {
     const seconds = Math.min(Math.max(input.leaseSeconds ?? 60, 5), 3600);
+    const agreement = input.embeddingAgreement;
+    const responseToken = agreement
+      ? { embeddingWorkToken: agreement.token }
+      : {};
     const client = await pool.connect();
     try {
       await client.query("begin");
       const auth = await assertCurrentRelayAuth(client, input);
+      if (agreement) {
+        const rule = pdsEmbeddingWorkRule();
+        if (
+          input.workClass !== "memory_embedding" ||
+          !rule ||
+          rule.revision !== agreement.rule ||
+          !rule.contracts.includes(input.compatibilityContractHash)
+        )
+          throw publicError();
+        // Current group authentication holds the group lock. A competing
+        // producer waits for delivery or lease expiry, never inherits the claim.
+        const competing = await client.query(
+          `select 1 from pds_semantic_work_claims where group_id=$1
+             and work_class='memory_embedding' and work_identity<>$2
+             and embedding_work_token=$3
+             and exists (select 1 from personal_device_group_members m
+               where m.group_id=$1 and m.device_id=pds_semantic_work_claims.claimant_device_id and m.status='active')
+             and ((state='active' and expires_at>clock_timestamp())
+                or (state='completed' and completed_artifact_id is not null))
+             for share`,
+          [auth.groupDbId, input.workIdentity, agreement.token]
+        );
+        if (competing.rowCount) {
+          await client.query("commit");
+          return null;
+        }
+      }
       if (input.workClass === "memory_embedding") {
-        const existingClaim = await client.query(
-          `select 1 from pds_semantic_work_claims
+        // Publishing after inference must recover the already awarded
+        // generation. A second acquisition must not renew its deadline.
+        const existingClaim = await client.query<{
+          generation: string;
+          claimed: Date;
+          expires: Date;
+        }>(
+          `select claim_generation as generation,claimed_at as claimed,expires_at as expires from pds_semantic_work_claims
            where group_id=$1 and work_identity=$2 and claimant_device_id=$3
              and compatibility_contract_hash=$4 and state='active'
-             and expires_at>now() for share`,
+             and work_class='memory_embedding' and expires_at>clock_timestamp() and embedding_work_token is not distinct from $5::text for share`,
           [
             auth.groupDbId,
             input.workIdentity,
             auth.deviceId,
-            input.compatibilityContractHash
+            input.compatibilityContractHash,
+            agreement?.token ?? null
           ]
         );
-        if (!existingClaim.rowCount) {
+        const active = existingClaim.rows[0];
+        if (active) {
+          await client.query("commit");
+          return {
+            ...responseToken,
+            workIdentity: input.workIdentity,
+            workClass: input.workClass,
+            compatibilityContractHash: input.compatibilityContractHash,
+            claimantDeviceId: auth.deviceId,
+            claimGeneration: active.generation,
+            claimedAt: active.claimed.toISOString(),
+            expiresAt: active.expires.toISOString()
+          };
+        }
+        {
           const capability = await client.query(
             `select 1 from pds_device_capabilities
              where group_id=$1 and device_id=$2
@@ -589,18 +644,21 @@ export const createPersonalDeviceSyncRelayRepository = (pool: pg.Pool) => ({
       }>(
         `insert into pds_semantic_work_claims
          (group_id,work_identity,work_class,compatibility_contract_hash,
-          claimant_device_id,claim_generation,claimed_at,expires_at,state)
+          claimant_device_id,claim_generation,claimed_at,expires_at,state,embedding_work_token)
          values ($1,$2,$3,$4,$5,'1',now(),
-           now()+($6::text || ' seconds')::interval,'active')
+           now()+($6::text || ' seconds')::interval,'active',$7)
          on conflict (group_id,work_identity) do update
-         set work_class=excluded.work_class,
+         set work_class=excluded.work_class,embedding_work_token=excluded.embedding_work_token,completed_artifact_id=null,
            compatibility_contract_hash=excluded.compatibility_contract_hash,
            claimant_device_id=excluded.claimant_device_id,
            claim_generation=(pds_semantic_work_claims.claim_generation::numeric+1)::text,
            claimed_at=now(),expires_at=excluded.expires_at,state='active',
            updated_at=now()
-         where pds_semantic_work_claims.state<>'active'
-            or pds_semantic_work_claims.expires_at<=now()
+         where (pds_semantic_work_claims.state<>'active'
+            or pds_semantic_work_claims.expires_at<=now())
+           and not (pds_semantic_work_claims.work_class='memory_embedding'
+             and pds_semantic_work_claims.state='completed'
+             and pds_semantic_work_claims.completed_artifact_id is not null)
          returning work_identity,work_class,compatibility_contract_hash,
            claimant_device_id,claim_generation,claimed_at,expires_at`,
         [
@@ -609,13 +667,15 @@ export const createPersonalDeviceSyncRelayRepository = (pool: pg.Pool) => ({
           input.workClass,
           input.compatibilityContractHash,
           auth.deviceId,
-          seconds
+          seconds,
+          agreement?.token ?? null
         ]
       );
       await client.query("commit");
       const claim = result.rows[0];
       return claim
         ? {
+            ...responseToken,
             workIdentity: claim.work_identity,
             workClass: claim.work_class,
             compatibilityContractHash: claim.compatibility_contract_hash,
@@ -633,9 +693,49 @@ export const createPersonalDeviceSyncRelayRepository = (pool: pg.Pool) => ({
     }
   },
 
+  async verifyPdsRelayEmbeddingCompletion(
+    input: PdsRelayAuthContext & {
+      workIdentity: string;
+      claimGeneration: string;
+      producerDeviceId: string;
+      compatibilityContractHash: string;
+      artifactId: string;
+    }
+  ): Promise<boolean> {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      const auth = await assertCurrentRelayAuth(client, input);
+      const result = await client.query(
+        `select 1 from pds_semantic_work_claims c
+         join personal_device_group_members m on m.group_id=c.group_id
+           and m.device_id=c.claimant_device_id and m.status='active'
+         where c.group_id=$1 and c.work_identity=$2 and c.work_class='memory_embedding'
+           and c.claim_generation=$3 and c.claimant_device_id=$4 and c.state='completed'
+           and c.compatibility_contract_hash=$5 and c.completed_artifact_id=$6 for share`,
+        [
+          auth.groupDbId,
+          input.workIdentity,
+          input.claimGeneration,
+          input.producerDeviceId,
+          input.compatibilityContractHash,
+          input.artifactId
+        ]
+      );
+      await client.query("commit");
+      return result.rowCount === 1;
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
   async completePdsRelaySemanticWorkClaim(
     input: PdsRelayAuthContext & {
       workIdentity: string;
+      artifactId?: string;
       claimGeneration: string;
     }
   ): Promise<boolean> {
@@ -645,14 +745,15 @@ export const createPersonalDeviceSyncRelayRepository = (pool: pg.Pool) => ({
       const auth = await assertCurrentRelayAuth(client, input);
       const result = await client.query(
         `update pds_semantic_work_claims
-         set state='completed',updated_at=now()
+         set state='completed',completed_artifact_id=$5,updated_at=now()
          where group_id=$1 and work_identity=$2 and claimant_device_id=$3
-           and claim_generation=$4 and state='active' and expires_at>now()`,
+           and claim_generation=$4 and state='active' and expires_at>clock_timestamp()`,
         [
           auth.groupDbId,
           input.workIdentity,
           auth.deviceId,
-          input.claimGeneration
+          input.claimGeneration,
+          input.artifactId ?? null
         ]
       );
       const completed =
@@ -661,12 +762,13 @@ export const createPersonalDeviceSyncRelayRepository = (pool: pg.Pool) => ({
           await client.query(
             `select 1 from pds_semantic_work_claims
              where group_id=$1 and work_identity=$2 and claimant_device_id=$3
-               and claim_generation=$4 and state='completed'`,
+               and claim_generation=$4 and state='completed' and ($5::text is null or completed_artifact_id=$5)`,
             [
               auth.groupDbId,
               input.workIdentity,
               auth.deviceId,
-              input.claimGeneration
+              input.claimGeneration,
+              input.artifactId ?? null
             ]
           )
         ).rowCount === 1;

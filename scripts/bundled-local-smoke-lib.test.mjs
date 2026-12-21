@@ -7,6 +7,7 @@ import {
   parseBundledLocalSmokeArgs,
   preflightBundledLocalSmoke,
   runBundledLocalSmoke,
+  runFullPersonalSmoke,
   runJsonCommand,
   waitForBundledLocalHealthy
 } from "./bundled-local-smoke-lib.mjs";
@@ -395,6 +396,41 @@ test("smoke fails clearly when native resources are missing", async () => {
 
   assert.equal(result.ok, false);
   assert.match(result.error, /Native bundled-local smoke resources missing/);
+});
+
+test("packaged smoke uses its own setup credential without invoking the development token helper", async () => {
+  const counts = { waiting: 0, active: 0, delayed: 0, failed: 0 };
+  const deps = createDeps({
+    fileExists: () => true,
+    spawnSync: () => assert.fail("unexpected token helper"),
+    fetch: async (url, options) => {
+      if (url.endsWith("/self-host/smoke-test")) {
+        assert.equal(options.headers.authorization, "Bearer fixture-token");
+        return Response.json({
+          ok: true,
+          marker: "synthetic",
+          recall: { text: "synthetic" },
+          queueDrain: { embedding: counts, compaction: counts }
+        });
+      }
+      return Response.json({});
+    }
+  });
+  const context = await buildBundledLocalSmokeEnvironment({
+    root: "/repo",
+    deps,
+    baseEnv: {}
+  });
+  const steps = [];
+  await runFullPersonalSmoke({
+    deps,
+    context,
+    steps,
+    provisionedToken: "fixture-token"
+  });
+  assert.match(context.env.DATABASE_URL, /:4102\/koed$/);
+  assert.equal(steps[0].state, "provisioned");
+  assert.doesNotMatch(JSON.stringify(steps), /fixture-token/);
 });
 
 test("full smoke creates API Token and calls personal capture recall path", async () => {

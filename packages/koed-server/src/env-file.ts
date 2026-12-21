@@ -22,6 +22,26 @@ export const withAbsoluteEnvPath = (
     : environment;
 };
 
+// The generated app examples supply GGUF defaults for standalone services.
+// On Apple silicon they are not an Operator choice of the bundled engine.
+// Remove only the intact pair inside the generated block, before parsing,
+// so assignments elsewhere (even to the same values) still take precedence.
+const withoutGeneratedGgufDefaults = (contents: string): string => {
+  const lines = contents.split(/\r?\n/);
+  const start = lines.indexOf("# BEGIN GENERATED APP ENV EXAMPLES");
+  const end = lines.indexOf("# END GENERATED APP ENV EXAMPLES", start + 1);
+  if (start < 0 || end < 0) return contents;
+  const model = lines.indexOf("EMBEDDING_MODEL_KEY=qwen3-0.6b", start + 1);
+  const binary = lines.indexOf(
+    "EMBEDDING_LLAMA_SERVER_BINARY=/opt/llama.cpp/llama-server",
+    start + 1
+  );
+  if (model < 0 || model >= end || binary < 0 || binary >= end) return contents;
+  lines[model] = "";
+  lines[binary] = "";
+  return lines.join("\n");
+};
+
 export const loadRepoEnv = (
   repoRoot: string,
   environment: NodeJS.ProcessEnv = process.env
@@ -35,10 +55,16 @@ export const loadRepoEnv = (
   }
   // An explicitly selected profile uses the strict grammar everywhere, so
   // rereads match what the supervisor and services parsed at startup.
-  return parseEnvFile(
-    readFileSync(envPath, "utf8"),
-    explicitPath ? { strict: true, source: envPath } : {}
-  );
+  const contents = readFileSync(envPath, "utf8");
+  if (explicitPath)
+    return parseEnvFile(contents, { strict: true, source: envPath });
+  if (process.platform !== "darwin" || process.arch !== "arm64")
+    return parseEnvFile(contents);
+  const values = parseEnvFile(withoutGeneratedGgufDefaults(contents));
+  return (environment.KOED_DEPENDENCY_MODE ?? values.KOED_DEPENDENCY_MODE) ===
+    "external"
+    ? parseEnvFile(contents)
+    : values;
 };
 
 export const environmentWithRepoEnv = (

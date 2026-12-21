@@ -365,7 +365,7 @@ export const fixtureMemories = [
 const idFor = (group, index) =>
   `${group}0000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
 
-export const fixtureMemoryRows = fixtureMemories.map((memory, index) => ({
+const fixtureMemoryRow = (memory, index) => ({
   ...memory,
   sessionId: idFor("4", index),
   eventId: idFor("5", index),
@@ -400,7 +400,8 @@ export const fixtureMemoryRows = fixtureMemories.map((memory, index) => ({
   capturedAt: new Date(Date.UTC(2026, 0, 1, 9, index, 0)).toISOString(),
   sourceHash: `${FIXTURE_SOURCE_HASH_PREFIX}${memory.key}`,
   idempotencyKey: `${FIXTURE_VERSION}:${memory.key}`
-}));
+});
+export const fixtureMemoryRows = fixtureMemories.map(fixtureMemoryRow);
 
 export const FIXTURE_SOURCE_PRIVACY_CANARY = Object.freeze({
   email: "alice.smith@example.com",
@@ -1149,36 +1150,38 @@ const seedSharedMemoryTopology = async (client, runtime, memory) => {
     publicKeyJwk: null
   });
 
-  await client.query(
-    `insert into logical_memories (
+  if (!memory.replicated) {
+    await client.query(
+      `insert into logical_memories (
        id, protocol_logical_id, owner_user_id, owner_principal_id,
        origin_deployment_identity_id, source_kind, logical_key,
        latest_source_revision, metadata
      ) values (
        $1, $2, $3, $4, $5, 'captured_session', $6, 1, $7::jsonb
      )`,
-    [
-      memory.logicalMemoryId,
-      fixtureUuid(`memory:${memory.key}:protocol-logical`),
-      owner.id,
-      memory.ownerPrincipalId,
-      fixtureInfrastructure.sourceDeploymentId,
-      `${FIXTURE_VERSION}:${memory.key}`,
-      json({ fixture: FIXTURE_VERSION, memoryKey: memory.key })
-    ]
-  );
-  await client.query(
-    `insert into captured_session_logical_memories (
+      [
+        memory.logicalMemoryId,
+        fixtureUuid(`memory:${memory.key}:protocol-logical`),
+        owner.id,
+        memory.ownerPrincipalId,
+        fixtureInfrastructure.sourceDeploymentId,
+        `${FIXTURE_VERSION}:${memory.key}`,
+        json({ fixture: FIXTURE_VERSION, memoryKey: memory.key })
+      ]
+    );
+    await client.query(
+      `insert into captured_session_logical_memories (
        logical_memory_id, source_kind, source_session_id, owner_principal_id
      ) values ($1, 'captured_session', $2, $3)`,
-    [memory.logicalMemoryId, memory.sessionId, memory.ownerPrincipalId]
-  );
-  await client.query(
-    `insert into local_captured_session_logical_memories (
+      [memory.logicalMemoryId, memory.sessionId, memory.ownerPrincipalId]
+    );
+    await client.query(
+      `insert into local_captured_session_logical_memories (
        logical_memory_id, local_session_id, owner_user_id
      ) values ($1, $2, $3)`,
-    [memory.logicalMemoryId, memory.sessionId, owner.id]
-  );
+      [memory.logicalMemoryId, memory.sessionId, owner.id]
+    );
+  }
   await client.query(
     `insert into logical_memory_source_revisions (
        id, logical_memory_id, owner_principal_id, source_kind,
@@ -2047,6 +2050,53 @@ const seedSharedMemoryTopology = async (client, runtime, memory) => {
     ]
   );
 };
+
+// Only the isolated device exchange tests add this representation. The
+// standard fixture, its validation and its reset list stay deterministic.
+export async function seedFixtureReplicaShare(pool, runtime, eventId) {
+  assertFixtureEnvironment();
+  const event = await pool.query(
+    `select e.session_id, l.logical_memory_id, l.owner_principal_id from memory_events e
+     join pds_memory_event_mappings m on m.memory_event_id=e.id
+     join captured_session_logical_memories l on l.source_session_id=e.session_id
+     join local_captured_session_logical_memories b on b.logical_memory_id=l.logical_memory_id
+       and b.local_session_id=e.session_id and b.owner_user_id=e.owner_user_id
+     where e.id=$1 and e.owner_user_id=$2 and e.visibility='personal'`,
+    [eventId, fixtureUsers.bob.id]
+  );
+  if (event.rowCount !== 1) throw new Error("Expected Bob's replicated event");
+  const memory = {
+    ...fixtureMemoryRow(
+      {
+        key: "bob-electron-replica",
+        owner: "bob",
+        workspace: "electron",
+        title: "Shared build decision",
+        content: "The build runs locally.",
+        representation: "memory_events",
+        shareState: "active"
+      },
+      fixtureMemories.length
+    ),
+    eventId,
+    replicated: true,
+    logicalMemoryId: event.rows[0].logical_memory_id,
+    ownerPrincipalId: event.rows[0].owner_principal_id,
+    sessionId: event.rows[0].session_id
+  };
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    await seedSharedMemoryTopology(client, runtime, memory);
+    await client.query("commit");
+    return memory.shareGrantId;
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 const seedCollaborationFixture = async (repository) => {
   for (const thread of fixtureThreadRows) {

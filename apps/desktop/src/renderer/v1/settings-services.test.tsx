@@ -82,6 +82,52 @@ describe("settings service pages", () => {
     );
     expect(onOpen).toHaveBeenCalledWith("embedding");
   });
+  it("keeps the Services layout and disables embedding details during a backend restart", async () => {
+    const onOpen = vi.fn();
+    const show = (snapshot: KoedServerStatus) =>
+      render(
+        <SettingsServicesOverview
+          status={snapshot}
+          embeddingSupported={snapshot.embeddingState !== undefined}
+          onOpen={onOpen}
+        />
+      );
+    const values = () =>
+      [...container.querySelectorAll(".metric strong")].map(
+        (node) => node.textContent
+      );
+    const embeddingLink = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-settings-page="embedding"]'
+      )!;
+    await show(status(embedding()));
+    expect(values()).toEqual(["1 / 2", "15", "180"]);
+    for (const state of ["stopped", "starting"] as const) {
+      await show({
+        ...status(state === "stopped" ? undefined : embedding()),
+        lifecycle: { state, message: state }
+      });
+      expect(values()).toEqual(["—", "—", "—"]);
+      expect(
+        container.querySelector(".metric:nth-child(2) span")?.textContent
+      ).toBe("");
+      expect(container.textContent).not.toContain("need attention");
+      expect(embeddingLink().textContent).toContain(
+        state === "stopped"
+          ? "Services are not running."
+          : "Services are starting."
+      );
+      expect(embeddingLink().disabled).toBe(true);
+      await act(async () => embeddingLink().click());
+      expect(onOpen).not.toHaveBeenCalled();
+    }
+    await show(status(embedding()));
+    expect(values()).toEqual(["1 / 2", "15", "180"]);
+    expect(container.textContent).toContain("1 min – 2 min left");
+    expect(embeddingLink().disabled).toBe(false);
+    await act(async () => embeddingLink().click());
+    expect(onOpen).toHaveBeenCalledWith("embedding");
+  });
   it("does not call an empty snapshot healthy or offer absent embedding capabilities", async () => {
     await render(<SettingsServicesOverview status={null} onOpen={vi.fn()} />);
     expect(container.textContent).toContain("Service status unavailable");

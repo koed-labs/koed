@@ -15,6 +15,8 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const reviewed = JSON.parse(
   readFileSync(resolve(repoRoot, "config/source-runtime-catalogs.json"), "utf8")
 );
+const expectedNative = (linux = reviewed.native) =>
+  reviewed.macos ? { schemaVersion: 2, linux, macos: reviewed.macos } : linux;
 const componentDocument = JSON.parse(
   readFileSync(
     resolve(repoRoot, "config/source-component-catalog.json"),
@@ -90,7 +92,7 @@ test("a clean source build receives complete version-matched CPU/CUDA and compon
     embedSourceRuntimeCatalogs({ repoRoot: root, environment: {} }),
     { mode: "source", version: productVersion }
   );
-  assert.deepEqual(nativeOutput(root), reviewed.native);
+  assert.deepEqual(nativeOutput(root), expectedNative());
   assert.deepEqual(componentOutput(root), componentDocument.catalog);
   assert.deepEqual(
     readFileSync(
@@ -110,7 +112,7 @@ test("a clean source build receives complete version-matched CPU/CUDA and compon
     "export const productionComponentManifestCatalog = null;\n"
   );
   embedSourceRuntimeCatalogs({ repoRoot: root, environment: {} });
-  assert.deepEqual(nativeOutput(root), reviewed.native);
+  assert.deepEqual(nativeOutput(root), expectedNative());
   assert.deepEqual(componentOutput(root), componentDocument.catalog);
 });
 
@@ -235,7 +237,7 @@ test("a newer product can use older compatible native assets without admitting o
   write(root, "package.json", { version: "1.0.0" });
   write(root, "packages/koed-server/package.json", { version: "1.0.0" });
   embedSourceRuntimeCatalogs({ repoRoot: root, environment: {} });
-  assert.deepEqual(nativeOutput(root), reviewed.native);
+  assert.deepEqual(nativeOutput(root), expectedNative());
   assert.equal(componentOutput(root), null);
 });
 
@@ -243,7 +245,7 @@ test("source CPU/CUDA preparation does not require a component catalog", () => {
   const root = fixture();
   rmSync(resolve(root, "config/source-component-catalog.json"));
   embedSourceRuntimeCatalogs({ repoRoot: root, environment: {} });
-  assert.deepEqual(nativeOutput(root), reviewed.native);
+  assert.deepEqual(nativeOutput(root), expectedNative());
   assert.equal(componentOutput(root), null);
 });
 
@@ -255,10 +257,10 @@ test("the checkout's raised minimum is embedded without changing the artifact pi
     minimumCoreVersion
   });
   embedSourceRuntimeCatalogs({ repoRoot: root, environment: {} });
-  assert.deepEqual(nativeOutput(root), {
-    ...reviewed.native,
-    minimumCoreVersion
-  });
+  assert.deepEqual(
+    nativeOutput(root),
+    expectedNative({ ...reviewed.native, minimumCoreVersion })
+  );
 });
 
 test("incomplete exact-version components never become install authority", () => {
