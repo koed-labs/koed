@@ -27,8 +27,15 @@ import {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   TOKEN_COUNTER_CONTRACT_VERSION
 } from "@koed-labs/core";
-import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
-import { embeddingTableForDimensions } from "./embedding-coverage.js";
+import {
+  localEmbeddingMatchSql,
+  queuedSourceContentHashSql
+} from "./embedding-provenance-sql.js";
+import {
+  embeddingTableForDimensions,
+  nodeEmbeddingTextSql,
+  nodeWorkRevisionSql
+} from "./embedding-coverage.js";
 import {
   embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig
@@ -595,9 +602,11 @@ export const createPersonalDeviceArtifactRepository = (
       source_content_hash: string;
     }>(
       `with portable_sources as (
-         select 'memory_event'::text as local_source_type,
+         select 'memory_event'::text as source_type,
            me.id as local_source_id,pem.logical_event_id as logical_source_id,
-           pem.content_hash as source_content_hash
+           pem.content_hash as source_content_hash,me.source_hash,
+           null::jsonb as summary_structured_json,false as encrypted_node_text,
+           coalesce(me.payload #>> '{metadata,embeddingContent}',me.payload->>'content','') as text
          from memory_events me
          join pds_memory_event_mappings pem on pem.memory_event_id=me.id
          join personal_device_groups g on g.id=pem.group_id
@@ -607,9 +616,10 @@ export const createPersonalDeviceArtifactRepository = (
            and me.include_in_embedding=true and me.invalidated_at is null
            and me.personal_deleted_at is null
          union all
-         select 'lcm_node'::text as local_source_type,
+         select 'memory_node'::text as source_type,
            mn.id as local_source_id,pnm.logical_node_id as logical_source_id,
-           pnm.content_hash as source_content_hash
+           pnm.content_hash as source_content_hash,${nodeWorkRevisionSql} as source_hash,
+           mn.summary_structured_json,${nodeEmbeddingTextSql}
          from memory_nodes mn
          join pds_lcm_node_mappings pnm on pnm.memory_node_id=mn.id
          join personal_device_groups g on g.id=pnm.group_id
@@ -619,7 +629,9 @@ export const createPersonalDeviceArtifactRepository = (
            and mn.summary_model is not null and mn.invalidated_at is null
            and mn.personal_deleted_at is null
        )
-       select * from portable_sources source
+       select case when source_type='memory_node' then 'lcm_node' else source_type end as local_source_type,
+         local_source_id,logical_source_id,source_content_hash
+       from portable_sources s
        where not exists (
          select 1 from memory_embeddings embedding
          join ${vectorTable} vector
@@ -631,17 +643,23 @@ export const createPersonalDeviceArtifactRepository = (
            and ((embedding.embedding_model=$3 and embedding.model_artifact_hash=$6
              and embedding.tokenizer=$7 and embedding.input_transform=$8
              and embedding.pooling=$9 and embedding.normalization=$10)
+             -- A verified local result can satisfy work without granting
+             -- permission to publish it as the current producer's artifact.
+             or (embedding.embedding_model<>$3 and embedding.pds_embedding_receipt is null
+               and embedding.source_hash=coalesce(s.source_hash,encode(sha256(convert_to(
+                 s.source_type || ':' || s.local_source_id::text || ':' || s.text,'UTF8')),'hex'))
+               and embedding.embedding_source_content_hash=${queuedSourceContentHashSql})
              or (embedding.embedding_model<>$3 and embedding.pds_embedding_receipt is not null
                and exists (select 1 from pds_memory_embedding_mappings pm
                  join personal_device_groups pg on pg.id=pm.group_id
                  where pm.memory_embedding_id=embedding.id and pg.group_id=$2
-                  and pm.logical_source_id=source.logical_source_id
-                  and pm.source_content_hash=source.source_content_hash)))
+                  and pm.logical_source_id=s.logical_source_id
+                  and pm.source_content_hash=s.source_content_hash)))
            and (
-             (source.local_source_type='memory_event'
-               and embedding.memory_event_id=source.local_source_id)
-             or (source.local_source_type='lcm_node'
-               and embedding.memory_node_id=source.local_source_id)
+             (s.source_type='memory_event'
+               and embedding.memory_event_id=s.local_source_id)
+             or (s.source_type='memory_node'
+               and embedding.memory_node_id=s.local_source_id)
            )
          group by embedding.embedding_model,embedding.pds_embedding_receipt->>'artifactId'
          having min(embedding.source_chunk_count)=max(embedding.source_chunk_count)

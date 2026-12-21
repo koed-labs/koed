@@ -1834,6 +1834,10 @@ A peer with a different, unapproved embedding contract can still sync the
 eligible source.
 
 The Worker checks for a complete result before requesting inference.
+After a runtime switch, Personal Device Sync skips work claims for sources
+with a complete, compatible local result for the current revision and text.
+Reusing that result locally does not allow the device to publish it under
+the new model's identity.
 For a source mapped by Personal Device Sync, it verifies the active
 claim, exact work identity, device membership and generation before
 inference and again when saving the result. A changed claim or replication

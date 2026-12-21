@@ -111,16 +111,18 @@ export function mixedLocalRecall() {
 
 // Keep the queue's plaintext source check in step with lcmSummaryEmbeddingText.
 // A matching revision alone cannot prove the canonical input of another model.
-export const matchingQueuedSourceSql = `(me.embedding_model=$1 or (
-  me.owner_user_id=s.owner_user_id and
-  me.embedding_source_content_hash=translate(encode(sha256(convert_to(
+export const queuedSourceContentHashSql = `translate(encode(sha256(convert_to(
     s.text || case when s.source_type='memory_node'
        and jsonb_typeof(s.summary_structured_json->'lexical_anchors')='array'
       then coalesce(chr(10)||chr(10)||'Lexical anchors:'||chr(10)||(
         select string_agg('- '||anchor,chr(10) order by position)
         from jsonb_array_elements_text(s.summary_structured_json->'lexical_anchors')
           with ordinality as anchors(anchor,position)), '')
-      else '' end,'UTF8')),'base64'),'+/=','-_')
+      else '' end,'UTF8')),'base64'),'+/=','-_')`;
+
+export const matchingQueuedSourceSql = `(me.embedding_model=$1 or (
+  me.owner_user_id=s.owner_user_id and
+  me.embedding_source_content_hash=${queuedSourceContentHashSql}
 ))`;
 
 // The summary query already checks the published node revision. Direct

@@ -19,6 +19,7 @@ import {
 } from "@koed-labs/db";
 import { createEmbeddingWorkflow } from "./embedding-workflow.js";
 import { resolveWorkerEnv } from "./env-config.js";
+import { resolvePdsEmbeddingCapability } from "./personal-device-sync-runtime.js";
 
 const url = process.env.DATABASE_URL;
 
@@ -243,6 +244,71 @@ it.skipIf(!url)(
           stale.results.map((row) => row.citation.sourceId).sort()
         ).toEqual(ids.slice(2).sort());
         expect(stale.metadata.semanticRetrievalComplete).toBe(false);
+
+        // Map the two intact local results (one from each producer) and a
+        // missing result. No peer import or publication grant is installed.
+        const missing = await create("Pending device work");
+        const groupId = randomUUID();
+        await pool.query(
+          `with identity as (
+             insert into local_personal_identities(owner_user_id,opaque_identity_id)
+             values ($1,$2) returning id
+           ), device_group as (
+             insert into personal_device_groups(local_personal_identity_id,group_id,
+               authority_key_id,authority_public_key,recovery_signing_key_id,
+               recovery_signing_public_key,recovery_kem_key_id,recovery_kem_public_key,
+               recovery_kit_hash,current_epoch,head_sequence,head_hash)
+             select id,$2,'authority','public','recovery','public','kem','public','hash','1','1','head'
+             from identity returning id
+           )
+           insert into pds_memory_event_mappings(group_id,memory_event_id,logical_event_id,
+             source_fingerprint,source_closure_hash,content_hash,source_ordinals)
+           select g.id,e.id,e.id::text,e.id::text,'closure',e.id::text,array['0']
+           from device_group g cross join memory_events e where e.id=any($3::uuid[])`,
+          [actor.userId, groupId, [...ids.slice(2), missing]]
+        );
+        const claimable = async () => {
+          const model = shared.resolveSupportedEmbeddingModelConfig(
+            process.env.EMBEDDING_MODEL
+          );
+          const { contract } = resolvePdsEmbeddingCapability({
+            model,
+            modelArtifactHash: model.defaultArtifactSha256,
+            status: {
+              enabled: true,
+              healthy: true,
+              model: model.key,
+              dimensions: model.dimensions
+            }
+          });
+          const claims = await repo.listPdsMemoryEmbeddingClaimCandidates({
+            userId: actor.userId,
+            groupId,
+            contract
+          });
+          return claims.map((claim) => claim.localSourceId).sort();
+        };
+        const mapped = await fingerprints();
+        for (const swift of [false, true]) {
+          restart(swift);
+          expect(await claimable()).toEqual([missing]);
+          expect(await fingerprints()).toEqual(mapped);
+        }
+        // An incomplete or stale GGUF result must still allow a new MLX claim.
+        await pool.query(
+          "update memory_embeddings set source_chunk_count=2 where memory_event_id=$1",
+          [ids[2]]
+        );
+        expect(await claimable()).toEqual([missing, ids[2]!].sort());
+        await pool.query(
+          "update memory_embeddings set source_chunk_count=1 where memory_event_id=$1",
+          [ids[2]]
+        );
+        await pool.query(
+          "update memory_events set source_hash='changed' where id=$1",
+          [ids[2]]
+        );
+        expect(await claimable()).toEqual([missing, ids[2]!].sort());
       } finally {
         await pool.end();
         await admin.query(`drop database "${name}"`);
