@@ -1594,3 +1594,59 @@ it("onboarding replaces unmarked Codex tables and hooks and preserves other entr
     expect(readFileSync(config, "utf8")).toBe(other + collision);
   }
 });
+
+it.each(["hooks only", "different server runtime"])(
+  "onboarding keeps one current Codex hook per event with %s",
+  async (scenario) => {
+    const { config, repair, previous, other } = codexOnboardingFixture();
+    const input =
+      scenario === "hooks only"
+        ? previous.slice(previous.indexOf("[[hooks."))
+        : previous.replace(
+            "old/mcp-server/dist/cli.js",
+            "new/mcp-server/dist/cli.js"
+          );
+    const neighbor =
+      '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "keep"\n';
+    writeFileSync(config, other + input + neighbor);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await repair()).ok).toBe(true);
+      const result = readFileSync(config, "utf8");
+      expect(result).toContain(other);
+      expect(result).toContain(neighbor);
+      expect(result).not.toContain("old/mcp-server");
+      const events = result
+        .split("[[hooks.")
+        .filter((block) => block.includes("capture-hook.js"))
+        .map((block) => block.split(".")[0]);
+      expect(events).toEqual([
+        "PreToolUse",
+        "SessionStart",
+        "UserPromptSubmit",
+        "PostToolUse",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop"
+      ]);
+    }
+  }
+);
+
+it.each(["edited timeout", "extra command"])(
+  "onboarding leaves an ambiguous Codex hook untouched: %s",
+  async (scenario) => {
+    const { config, repair, previous, other, writes } =
+      codexOnboardingFixture();
+    const hooks = previous.slice(previous.indexOf("[[hooks."));
+    const input =
+      other +
+      (scenario === "edited timeout"
+        ? hooks.replace("timeout = 10", "timeout = 17")
+        : hooks +
+          '[[hooks.SubagentStop.hooks]]\ntype = "command"\ncommand = "mine"\n');
+    writeFileSync(config, input);
+    expect((await repair()).ok).toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+  }
+);

@@ -1,14 +1,8 @@
 import { parseTOML } from "toml-eslint-parser";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-/** @param {{ nodeCommand: string, mcpName: string, mcpCliPath: string, captureHookPath: string, koedHome: string }} config */
-function codexConfigSections({
-  nodeCommand,
-  mcpName,
-  mcpCliPath,
-  captureHookPath,
-  koedHome
-}) {
+/** @param {{ nodeCommand: string, mcpName: string, captureHookPath: string, koedHome: string }} config */
+function codexHookPairs({ nodeCommand, mcpName, captureHookPath, koedHome }) {
   const hookCommand = [
     nodeCommand,
     captureHookPath,
@@ -28,15 +22,29 @@ function codexConfigSections({
     ["SubagentStart", 10],
     ["SubagentStop", 30]
   ];
-  const hookBlocks = hookEvents
-    .map(
-      ([eventName, timeout]) => `[[hooks.${eventName}]]
+  return hookEvents.map(
+    ([eventName, timeout]) => `[[hooks.${eventName}]]
 ${eventName === "PreToolUse" ? `matcher = ${JSON.stringify(`mcp__${mcpName}__memory_answer`)}\n` : ""}[[hooks.${eventName}.hooks]]
 type = "command"
 command = ${JSON.stringify(hookCommand)}
 timeout = ${timeout}`
-    )
-    .join("\n\n");
+  );
+}
+
+/** @param {{ nodeCommand: string, mcpName: string, mcpCliPath: string, captureHookPath: string, koedHome: string }} config */
+function codexConfigSections({
+  nodeCommand,
+  mcpName,
+  mcpCliPath,
+  captureHookPath,
+  koedHome
+}) {
+  const hookBlocks = codexHookPairs({
+    nodeCommand,
+    mcpName,
+    captureHookPath,
+    koedHome
+  }).join("\n\n");
   const header = `mcp_servers.${mcpName}`;
   const tables = [
     `[${header}]\ncommand = ${JSON.stringify(nodeCommand)}\nargs = [${JSON.stringify(mcpCliPath)}]\nenabled = true`,
@@ -98,20 +106,98 @@ export function stripReorderedCodexBlock(content, config) {
   );
 }
 
-// Unmarked entries are recoverable only when the runtime, home, MCP tables
-// and any removed hooks match what Koed writes. Never append a second table
-// over an ambiguous or unrelated server using the same name.
+// Each unmarked hook must match an entire generated pair, even if its
+// server was removed or now points at another runtime.
+function generatedPair(command, mcpName, pair) {
+  try {
+    const args = command
+      .match(/"(?:[^"\\]|\\.)*"/g)
+      ?.map((arg) => JSON.parse(arg));
+    if (args?.length !== 6) return false;
+    const [nodeCommand, captureHookPath, , koedHome] = args;
+    return (
+      Boolean(nodeCommand) &&
+      isAbsolute(koedHome) &&
+      isRuntimeFile(captureHookPath, "capture-hook.js") &&
+      codexHookPairs({
+        nodeCommand,
+        mcpName,
+        captureHookPath,
+        koedHome
+      }).includes(pair)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isRuntimeFile(file, name) {
+  return (
+    typeof file === "string" &&
+    isAbsolute(file) &&
+    basename(file) === name &&
+    basename(dirname(file)) === "dist" &&
+    basename(dirname(dirname(file))) === "mcp-server"
+  );
+}
+
+function stripGeneratedHooks(content, tables, mcpName) {
+  // Group nested tables by the event and its array index. A third
+  // table can belong to the same event even if it appears further down.
+  const groups = new Map();
+  for (const table of tables) {
+    const [root, event, index] = table.resolvedKey;
+    if (root !== "hooks") continue;
+    const key = JSON.stringify([event, index]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(table);
+  }
+  let result = "";
+  let offset = 0;
+  for (const group of groups.values()) {
+    const command = group
+      .flatMap((table) => table.body)
+      .find(
+        ({ key, value }) =>
+          (key.keys[0].name ?? key.keys[0].value) === "command" &&
+          typeof value.value === "string" &&
+          value.value.includes("capture-hook.js") &&
+          value.value.includes(`mcp__${mcpName}__memory_answer`)
+      )?.value.value;
+    if (!command) continue;
+    const start = group[0].range[0];
+    const end = group.at(-1).range[1];
+    if (
+      group.length !== 2 ||
+      !generatedPair(
+        command,
+        mcpName,
+        content.slice(start, end).replaceAll("\r\n", "\n")
+      )
+    ) {
+      throw new Error(
+        "Cannot safely replace the existing Codex Capture Hook. Check the Koed hooks in config.toml."
+      );
+    }
+    result += content.slice(offset, start);
+    offset = end;
+  }
+  return result + content.slice(offset);
+}
+
 /** @param {string} content @param {string} mcpName */
 export function stripUnmarkedCodexBlock(content, mcpName) {
-  const collision = new RegExp(
-    String.raw`^[ \t]*\[\s*["']?mcp_servers["']?\s*\.\s*["']?${mcpName}["']?\s*[.\]]`,
-    "m"
+  const tables = parseCodexConfig(content).filter(
+    (node) => node.type === "TOMLTable"
   );
-  if (!collision.test(content)) return content;
+  content = stripGeneratedHooks(content, tables, mcpName);
+  const isServer = (node) =>
+    node.resolvedKey?.[0] === "mcp_servers" && node.resolvedKey[1] === mcpName;
+  if (!tables.some(isServer)) return content;
   const remaining = /"""|'''/.test(content)
     ? undefined
     : stripGenerated(content, mcpName, true);
-  if (remaining === undefined || collision.test(remaining))
+  if (remaining === undefined || parseCodexConfig(remaining).some(isServer))
     throw new Error(
       "Cannot safely replace the existing Codex MCP Server entry. Check the configured name and Koed hooks."
     );
@@ -139,14 +225,7 @@ function stripGenerated(content, mcpName, unmarked, koedHome) {
   } catch {
     return;
   }
-  if (
-    typeof cli !== "string" ||
-    !isAbsolute(cli) ||
-    basename(cli) !== "cli.js" ||
-    basename(dirname(cli)) !== "dist" ||
-    basename(dirname(dirname(cli))) !== "mcp-server"
-  )
-    return;
+  if (!isRuntimeFile(cli, "cli.js")) return;
   const captureHookPath = join(dirname(cli), "capture-hook.js");
   if (unmarked) {
     const env = tables.find((table) =>
@@ -168,15 +247,7 @@ function stripGenerated(content, mcpName, unmarked, koedHome) {
   });
   let remaining = content;
   const newline = server.includes("\r\n") ? "\r\n" : "\n";
-  if (unmarked) {
-    // Each event and its nested command table form one generated pair.
-    // Match whole pairs only, preserving neighboring user hooks.
-    const pairs = new Set(expected.hooks.split("\n\n"));
-    remaining = remaining
-      .split(/(?=^\[(?!\[hooks\.\w+\.hooks\]\]))/m)
-      .filter((part) => !pairs.has(part.trimEnd().replaceAll("\r\n", "\n")))
-      .join("");
-  } else {
+  if (!unmarked) {
     const hooks = (expected.hooks + "\n# <<< koed").replaceAll("\n", newline);
     const trimmed = content.trimEnd();
     if (!trimmed.endsWith(newline + hooks)) return;

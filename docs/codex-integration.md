@@ -49,6 +49,11 @@ and reports a conflict. Koed validates the proposed TOML before writing
 `config.toml` or `AGENTS.md`. This includes server names defined with dotted
 keys and inline tables.
 
+Onboarding checks each unmarked Capture Hook separately from the MCP Server.
+It replaces complete generated hook pairs even if the server was removed or
+now uses a different runtime. It keeps unrelated hooks and stops if a Koed
+hook was edited or shares its event entry with another command.
+
 Re-running setup updates only Koed-owned configuration and replaces older
 Memory Answer delivery hooks with explicit MCP task collection. The legacy
 `--deferred-recall` and `--blocking-recall` flags remain accepted but are
