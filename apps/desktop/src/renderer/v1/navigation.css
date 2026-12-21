@@ -96,12 +96,6 @@
   outline: 2px solid var(--v1-accent);
   outline-offset: -2px;
 }
-.v1-navigation-resize:is(:hover, [data-resizing])::after {
-  content: "";
-  position: absolute;
-  inset: 0 4px 0 3px;
-  background: var(--v1-accent);
-}
 .v1-navigation .v1-navigation-main {
   display: flex;
   flex-direction: column;
@@ -275,11 +269,7 @@
   user-select: none;
   -webkit-app-region: no-drag;
 }
-.v1-nav-divider[role="separator"]:is(
-    :hover,
-    :focus-visible,
-    [data-resizing]
-  )::after {
+.v1-nav-divider[role="separator"]:focus-visible::after {
   height: 2px;
   background: var(--v1-accent);
 }

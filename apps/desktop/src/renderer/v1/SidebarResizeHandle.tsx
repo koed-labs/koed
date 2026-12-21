@@ -61,7 +61,6 @@ export function SidebarResizeHandle({
   onResize
 }: ReturnType<typeof useSidebarWidth> & { sidebarId: string }) {
   const drag = useRef<{ id: number; x: number; width: number } | null>(null);
-  const [resizing, setResizing] = useState(false);
 
   useEffect(() => () => onPreview(null), [onPreview]);
 
@@ -74,7 +73,6 @@ export function SidebarResizeHandle({
   function endDrag(event: PointerEvent<HTMLDivElement>) {
     if (drag.current?.id !== event.pointerId) return;
     drag.current = null;
-    setResizing(false);
     onPreview(null);
   }
 
@@ -90,7 +88,6 @@ export function SidebarResizeHandle({
       aria-valuemax={maxWidth}
       aria-valuenow={width}
       aria-valuetext={`${width} pixels`}
-      data-resizing={resizing || undefined}
       onPointerDown={(event) => {
         if (!event.isPrimary || event.button !== 0 || drag.current) return;
         event.preventDefault();
@@ -98,7 +95,6 @@ export function SidebarResizeHandle({
         handle.focus({ preventScroll: true });
         handle.setPointerCapture(event.pointerId);
         drag.current = { id: event.pointerId, x: event.clientX, width };
-        setResizing(true);
       }}
       onPointerMove={(event) => {
         const nextWidth = widthAt(event);
