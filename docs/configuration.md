@@ -1076,8 +1076,8 @@ policy, or full URLs containing customer content.
   See [Mac setup](running-koed.md#swift-mlx-release-candidates).
   An existing native receipt takes priority over new-install defaults.
   MLX requires the pinned directory and Metal. A failed launch keeps that
-  selection. Use the [CPU transition procedure](running-koed.md#swift-mlx-release-candidates)
-  before changing a stopped MLX installation to CPU.
+  selection. To use the CPU with an existing MLX database,
+  [review a switch to GGUF on CPU](running-koed.md#review-a-switch-between-gguf-and-mlx).
 - `KOED_HARDWARE_ACCELERATION`: persisted local inference preference used by Koed Desktop. `auto` enables compatible local acceleration and `cpu` disables it. Service-specific `KOED_EMBEDDING_ACCELERATION` or `PRIVACY_RUNTIME_PROVIDER` environment values remain Operator overrides and make the Desktop control read-only.
   Desktop saves its preference in the local server configuration; an environment
   value remains authoritative. Generated root environment files leave these

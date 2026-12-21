@@ -140,8 +140,10 @@ Exclusions use exact values from the CPU model and Darwin
 release. For example, `{"cpu":"Apple M2","darwin":"25.6.0"}` excludes
 only that combination. Omit either field to exclude every match of the
 remaining field. Disable the policy to withdraw the default for future
-installs. Retain both pins for existing homes. This policy grants no
-migration or bidirectional switching approvals.
+installs. Retain both pins for existing homes. Paired builds support
+[local switching](running-koed.md#review-a-switch-between-gguf-and-mlx)
+in both directions by default. Switching uses the compiled compatibility
+policy independently of the fresh-install setting.
 
 ## Production protection and authorization
 

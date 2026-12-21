@@ -1,6 +1,7 @@
 import * as shared from "@koed-labs/shared";
 import * as admission from "./native-payload-admission.js";
 import {
+  availableSwitchTargets,
   previewEmbeddingSwitch,
   type SwitchTarget
 } from "./embedding-switch.js";
@@ -329,7 +330,7 @@ describe("synthetic macOS release lifecycle", () => {
       target
     };
   }
-  it("requires separate approvals and fresh consent on both legs of a populated Mac switch", async () => {
+  it("offers both directions by default and requires fresh consent on a populated Mac", async () => {
     const { paths, host, source, target, gguf, swift } = pairedMac();
     const choices: SwitchTarget[] = ["mlx-metal", "gguf-metal", "gguf-cpu"];
     const grants = (["gguf-cpu", "gguf-metal"] as const).flatMap((key) => {
@@ -340,7 +341,7 @@ describe("synthetic macOS release lifecycle", () => {
       ]);
     });
     let reviewed = shared.compileEmbeddingPolicy(grants);
-    const buildCatalog = (targets: SwitchTarget[] = choices) =>
+    const buildCatalog = (targets?: SwitchTarget[]) =>
       catalogModule.selectNativeRuntimeCatalog(
         {
           schemaVersion: 2,
@@ -353,7 +354,7 @@ describe("synthetic macOS release lifecycle", () => {
             mlx: {
               core: swift,
               qualifiedHosts: [],
-              switches: targets.map((destination) => ({
+              switches: targets?.map((destination) => ({
                 ...host,
                 target: destination,
                 rule: reviewed.revision,
@@ -396,18 +397,24 @@ describe("synthetic macOS release lifecycle", () => {
     await installReleaseRuntime(paths, { environment });
     const selected = () => readNativeSelection(paths, catalog)!;
     expect(selected().pin.recipeId).toBe(gguf.recipeId);
+    expect(shared.releaseEmbeddingPolicy.revision).toBe(reviewed.revision);
+    expect(availableSwitchTargets(paths, true)).toEqual([]);
+    mkdirSync(paths.postgresDataDir, { recursive: true });
+    writeFileSync(resolve(paths.postgresDataDir, "PG_VERSION"), "17");
+    expect(availableSwitchTargets(paths, true)).toEqual(["mlx-metal"]);
+    expect(availableSwitchTargets(paths, false)).toEqual([]);
+    vi.mocked(os.release).mockReturnValue("24.6.0");
+    expect(availableSwitchTargets(paths, true)).toEqual([]);
     expect((await preview("mlx-metal")).allowed).toBe(false);
-    vi.spyOn(shared, "releaseEmbeddingPolicy", "get").mockImplementation(
-      () => reviewed
-    );
-    const approved = shared.localPairApproved;
-    vi.spyOn(shared, "localPairApproved").mockImplementation((engine, use) =>
-      approved(engine, use, reviewed)
-    );
-    const database = shared.localReceiptDatabase;
-    vi.spyOn(shared, "localReceiptDatabase").mockImplementation(
-      (receipt, use) => database(receipt, use, reviewed)
-    );
+    vi.mocked(os.release).mockReturnValue("26.1.2");
+    expect(availableSwitchTargets(paths, true)).toEqual(["mlx-metal"]);
+    catalogSpy.mockReturnValue(buildCatalog(choices));
+    expect(availableSwitchTargets(paths, true)).toEqual([]);
+    vi.mocked(os.release).mockReturnValue(host.darwin);
+    expect(availableSwitchTargets(paths, true)).toEqual(["mlx-metal"]);
+    catalogSpy.mockReturnValue(buildCatalog([]));
+    expect(availableSwitchTargets(paths, true)).toEqual([]);
+    catalogSpy.mockReturnValue(catalog);
     const manifest = bundle.mlxManifest(paths.modelsDir);
     mkdirSync(manifest.modelPath, { recursive: true });
     const model = resolve(paths.modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf");
@@ -480,6 +487,9 @@ describe("synthetic macOS release lifecycle", () => {
       const snapshot = await management.inspect(true);
       expect(snapshot.switchTargets).toEqual(
         choice === "mlx-metal" ? ["mlx-metal"] : ["gguf-metal", "gguf-cpu"]
+      );
+      expect(availableSwitchTargets(paths, false)).toEqual(
+        choice === "mlx-metal" ? [] : ["gguf-cpu"]
       );
       expect(snapshot.mlxTransition).toBeUndefined();
       expect(inspect.mock.calls.length).toBe(audits);
@@ -650,6 +660,17 @@ describe("synthetic macOS release lifecycle", () => {
       installed.root
     );
 
+    vi.spyOn(shared, "releaseEmbeddingPolicy", "get").mockImplementation(
+      () => reviewed
+    );
+    const approved = shared.localPairApproved;
+    vi.spyOn(shared, "localPairApproved").mockImplementation((engine, use) =>
+      approved(engine, use, reviewed)
+    );
+    const database = shared.localReceiptDatabase;
+    vi.spyOn(shared, "localReceiptDatabase").mockImplementation(
+      (receipt, use) => database(receipt, use, reviewed)
+    );
     reviewed = shared.compileEmbeddingPolicy([
       ...grants,
       {

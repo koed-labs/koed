@@ -314,11 +314,13 @@ the same checks with the model cached and with the model absent.
 [ADR 0071](adr/0071-embedding-space-compatibility.md) requires independent
 approval for Recall, reuse of completed work and import. For a populated
 installation the CLI and Desktop share a [stopped-index review](running-koed.md#review-a-switch-between-gguf-and-mlx).
-Each entry in `macos.mlx.switches` binds the CPU, Darwin release, source
-and destination recipes, target backend and compiled rule revision. Keep
-the public matrix empty until the corresponding release checks pass.
-An approval for fresh installs or the earlier one-way migration grants
-no additional direction.
+The development candidate and release builds use the same local defaults.
+Both offer the paired Mac cores on native Apple silicon with macOS 26
+or later. Test both directions with `macos.mlx.switches` omitted and the
+compiled Recall and work permissions. An explicit list restricts the CPU,
+Darwin release, source and destination recipes, backend and rule revision.
+An explicit empty list disables switching. Neither the fresh-install setting
+nor a one-way migration approval grants cross-runtime access.
 
 ### Checking Desktop and CLI approvals
 
@@ -430,9 +432,17 @@ The selection still requires separate runtime and host approvals.
 
 ### Local switch evidence
 
+On 21 December 2026, the development M2 repeated both round trips with the
+compiled release permissions and no host list. Desktop and the CLI agreed
+on each plan. MLX → GGUF CPU → MLX and GGUF Metal → MLX → GGUF Metal each
+retained three synthetic memories after new writes and offline restarts.
+The original vectors stayed unchanged. The tests also rejected stale
+confirmation after changes to work claims or policy. These runs used the
+source build and staged cores, not the final signed packages.
+
 The [source smoke test](../benchmarks/embedding-service/mlx/README.md#local-switch-smoke-test)
-uses a private home, real PostgreSQL and a temporary policy for the local
-pair. The test runs the source CLI and Desktop management bridge with
+uses a private home, real PostgreSQL and the compiled local policy.
+The test runs the source CLI and Desktop management bridge with
 staged archives and pinned model files. The integrated React test uses a
 headless DOM with stopped services. The separate Electron test uses
 simulated device responses. Signed package qualification remains open.

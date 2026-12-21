@@ -4,7 +4,7 @@
 
 Accepted. This defines the compatibility policy. Each producer and use
 requires separate qualification. [ADR 0031](0031-verified-embedding-acceleration.md#opt-in-gguf-to-mlx-migration)
-describes the narrower behavior available in the local candidate.
+describes how Desktop and the CLI apply this policy to local switches.
 
 ## Context
 
@@ -70,6 +70,12 @@ Metal for the roles they perform. A document-only producer needs evidence
 against every allowed query producer. A runtime that also embeds queries
 needs the reverse tests.
 Compatibility between two pairs does not establish a third pairing.
+
+The [release policy](../../packages/shared/src/embedding-permissions.ts)
+permits local Recall and reuse of completed work between MLX on Metal
+and GGUF on CPU or Metal, in both directions. The policy pins each
+producer contract by digest. This decision grants no cross-runtime
+import permission and adds no CUDA or hosted pairing.
 
 ### Existing GGUF embeddings
 

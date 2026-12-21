@@ -241,7 +241,8 @@ const macCatalog = z
       .object({
         core: macCorePin,
         freshInstall: freshMlxInstall.optional(),
-        // Approval for a populated home is independent of fresh defaults.
+        // Optional restrictions for older or limited catalogs. Without a
+        // list the paired cores use the compiled local compatibility policy.
         switches: z
           .array(
             z

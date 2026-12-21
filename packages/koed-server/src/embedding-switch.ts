@@ -93,26 +93,37 @@ function approvedSwitch(
   if (
     process.platform !== "darwin" ||
     process.arch !== "arm64" ||
+    !/^\d+\.\d+\.\d+$/.test(darwin) ||
+    Number(darwin.split(".")[0]) < 25 ||
     !("mlx" in catalog) ||
     !catalog.mlx ||
     !selected ||
     !("llamaCpp" in catalog.core.components) ||
     catalog.core.components.llamaCpp.version !== "b10514" ||
-    !catalog.mlx.switches?.some(
+    !localPairApproved(engine, "recall") ||
+    !localPairApproved(engine, "work")
+  )
+    return null;
+  const source = swift ? catalog.core : catalog.mlx.core;
+  const target = swift ? catalog.mlx.core : catalog.core;
+  if (selected.pin.recipeId !== source.recipeId) return null;
+
+  // Paired Mac builds support both directions by default. A catalog that
+  // explicitly limits destinations must still be respected, even if empty.
+  const restrictions = catalog.mlx.switches;
+  if (
+    restrictions &&
+    !restrictions.some(
       (entry) =>
         entry.cpu === cpu &&
         entry.darwin === darwin &&
         entry.rule === rule &&
         entry.target === destination &&
-        entry.sourceRecipeId === selected.pin.recipeId &&
-        entry.targetRecipeId ===
-          (swift ? catalog.mlx!.core : catalog.core).recipeId
-    ) ||
-    !localPairApproved(engine, "recall") ||
-    !localPairApproved(engine, "work")
+        entry.sourceRecipeId === source.recipeId &&
+        entry.targetRecipeId === target.recipeId
+    )
   )
     return null;
-  const target = swift ? catalog.mlx.core : catalog.core;
   return { swift, engine, cpu, darwin, rule, target };
 }
 
@@ -124,7 +135,11 @@ export function availableSwitchTargets(
   if (process.platform !== "darwin" || process.arch !== "arm64") return [];
   try {
     const catalog = getNativeRuntimeCatalog();
-    if (!("mlx" in catalog) || !catalog.mlx?.switches?.length) return [];
+    if (!("mlx" in catalog) || !catalog.mlx) return [];
+    // Before the first database start there is nothing to review. Keep
+    // the direct CPU setup available instead of offering an unusable review.
+    if (!nativePathExists(resolve(paths.postgresDataDir, "PG_VERSION")))
+      return [];
     const selected = readNativeSelection(paths, catalog);
     const targets: SwitchTarget[] = ["mlx-metal", "gguf-metal", "gguf-cpu"];
     return targets.filter(

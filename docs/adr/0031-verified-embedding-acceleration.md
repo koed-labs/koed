@@ -4,9 +4,9 @@
 
 Status: Accepted.
 
-> Revision (20 December 2026) — Fresh MLX installations use a release
-> policy and local capability checks. Exact chip and Darwin approvals
-> remain separate for switches on populated installations.
+> Revision (21 December 2026) — Paired Mac builds offer local switches
+> in both directions without a chip or OS patch allowlist. The default
+> for fresh installations remains independent of switching.
 
 > Supersession (4 November 2026): [ADR 0067](0067-independent-linux-native-runtime.md)
 > permits an independently versioned CPU core and optional CUDA add-on. The
@@ -182,24 +182,27 @@ in either qualified direction, including a return to GGUF after MLX writes.
 
 ### Opt-in GGUF to MLX migration
 
-The public catalog enables no switches. The earlier one-way approval
-offers **Keep GGUF** by default and **Switch to MLX** by explicit
-confirmation. That approval alone allows no return switch in Settings.
-A [separate qualification for each destination](../running-koed.md#review-a-switch-between-gguf-and-mlx)
-governs the bidirectional path in the CLI, Desktop onboarding and Settings.
-Managed settings remain read-only.
+On native Apple silicon with macOS 26 or later, the CLI, Desktop
+onboarding and Settings offer a [reviewed switch](../running-koed.md#review-a-switch-between-gguf-and-mlx)
+between the paired GGUF and MLX cores. The selected core must match the
+source recipe. The destination must support both Recall and completed work
+for the pinned contracts. Desktop offers Metal destinations when Metal is
+available. An MLX installation can also request GGUF on CPU without Metal.
+Managed settings remain read-only. The earlier one-way migration and
+the direct CPU install for an empty home remain separate paths.
 
-The candidate binds one local database and the verified GGUF processing
-epoch to the [pinned Qwen3 pair](0071-embedding-space-compatibility.md#initial-candidates).
-Every active row must pass preflight. Older GGUF rows missing the local
-processing contract block this path. The resulting receipt permits local
-MLX queries over those verified GGUF rows and preserves completed work.
+The switch binds one local database and its verified sources to the
+[pinned Qwen3 pair](0071-embedding-space-compatibility.md#initial-candidates).
+Every active row must pass review. Unverified historical rows block the
+switch. The receipt permits local queries over verified rows from both
+engines and preserves completed work.
 It grants no permission to import, replicate or claim work across runtimes.
 
 [Qualify this switch](../swift-mlx-qualification.md#migration-qualification)
 separately from a fresh install. Wider support requires the evidence in
 [ADR 0071](0071-embedding-space-compatibility.md#qualification-and-withdrawal).
-A passing local switch cannot establish reverse, legacy, sync or CUDA support.
+Test each direction separately. Local switches do not establish legacy,
+sync or CUDA support.
 
 ### Packaging
 
@@ -213,8 +216,9 @@ fields must match. An empty exclusion list blocks no hosts.
 
 To withdraw the default, disable the policy in a subsequent release and
 retain the MLX pin for existing homes. The earlier `qualifiedHosts` entries
-apply only to explicitly approved one-way migration. The `switches` entries
-govern bidirectional changes independently.
+apply only to explicitly approved one-way migration. Standard builds omit
+`macos.mlx.switches`. If a restricted catalog supplies this list, only the
+listed combinations can switch. An explicit empty list disables switching.
 
 The native selection receipt identifies the runtime and the model bundle.
 Each MLX start verifies the checkpoint, including the tokenizer. The

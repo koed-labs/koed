@@ -90,9 +90,30 @@ describe("embedding contract compatibility", () => {
       recall: "unqualified_pair",
       import: "qualified_pair"
     });
-    expect(releaseEmbeddingPolicy.inspect(consumer, document).recall).toBe(
-      "unqualified_pair"
-    );
+  });
+  it("allows local MLX and GGUF switches both ways without granting import or CUDA", () => {
+    for (const gguf of [document, embeddingContractId("gguf-cpu")]) {
+      for (const [query, stored] of [
+        [consumer, gguf],
+        [gguf, consumer]
+      ] as const) {
+        expect(releaseEmbeddingPolicy.inspect(query, stored)).toMatchObject({
+          recall: "qualified_pair",
+          work: "qualified_pair",
+          import: "unqualified_pair"
+        });
+      }
+    }
+    for (const [query, stored] of [
+      [consumer, third],
+      [third, consumer]
+    ] as const) {
+      expect(releaseEmbeddingPolicy.inspect(query, stored)).toMatchObject({
+        recall: "unqualified_pair",
+        work: "unqualified_pair",
+        import: "unqualified_pair"
+      });
+    }
   });
   it("invalidates prior decisions after withdrawal or replacement", () => {
     const prior = compileEmbeddingPolicy([recall, next]);

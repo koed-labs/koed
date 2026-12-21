@@ -83,7 +83,7 @@ export function previewCpuTransition(
       readdirSync(paths.postgresDataDir).length > 0)
   )
     return blocked(
-      "An existing database may contain incompatible indexed or pending work. Keep Swift MLX, or use a separate empty Koed home for CPU."
+      "You cannot switch to CPU processing with your existing database."
     );
   if (readNativeSelection(paths, catalog)?.localRetrieval)
     return blocked(

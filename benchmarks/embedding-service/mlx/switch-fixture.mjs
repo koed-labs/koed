@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { resolve, dirname } from "node:path";
 import process from "node:process";
-import { cpus, release as darwinRelease } from "node:os";
 import { pathToFileURL } from "node:url";
 
 export async function configureSwitchFixture(catalog) {
@@ -47,6 +46,12 @@ export async function configureSwitchFixture(catalog) {
       }
     });
   }
+  // Exercise the actual release defaults on both legs. Only peer and
+  // withdrawal tests need to substitute a different permission set.
+  catalog.macos.mlx.freshInstall.enabled =
+    process.env.MLX_SWITCH_TEST === "mlx-metal";
+  const release = process.env.MLX_TEST_POLICY;
+  if (!release && process.env.MLX_SWITCH_PEER !== "1") return;
   const { embeddingContractId, localMlxEpoch, compileEmbeddingPolicy } =
     await import(compiled + "?fixture");
   const permissions = ["gguf-cpu", "gguf-metal"].flatMap((producer) => {
@@ -60,7 +65,6 @@ export async function configureSwitchFixture(catalog) {
       { consumer: localMlxEpoch, document: gguf, use }
     ]);
   });
-  const release = process.env.MLX_TEST_POLICY;
   if (release) {
     assert(["unrelated", "withdraw"].includes(release));
     if (release === "withdraw") {
@@ -78,7 +82,7 @@ export async function configureSwitchFixture(catalog) {
     });
   }
   const { revision: rule } = compileEmbeddingPolicy(permissions);
-  // The initial import cached the empty permissions. Resolve subsequent
+  // The initial import cached the release permissions. Resolve subsequent
   // imports to a distinct fixture URL in this child process only.
   registerHooks({
     resolve(specifier, context, next) {
@@ -99,18 +103,5 @@ export async function configureSwitchFixture(catalog) {
         : next(url, context);
     }
   });
-  const { core, mlx } = catalog.macos;
-  catalog.macos.minimumCoreVersion = core.runtimeVersion;
-  const host = { cpu: cpus()[0].model, darwin: darwinRelease() };
-  mlx.freshInstall.enabled = process.env.MLX_SWITCH_TEST === "mlx-metal";
-  const destinations = ["gguf-metal", "gguf-cpu"];
-  if (release !== "withdraw") destinations.push("mlx-metal");
-  mlx.switches = destinations.map((target) => ({
-    ...host,
-    rule,
-    target,
-    sourceRecipeId: (target === "mlx-metal" ? core : mlx.core).recipeId,
-    targetRecipeId: (target === "mlx-metal" ? mlx.core : core).recipeId
-  }));
   assert.equal((await import(compiled)).releaseEmbeddingPolicy.revision, rule);
 }

@@ -122,8 +122,8 @@ export function compileEmbeddingPolicy(
   return Object.freeze({ revision, inspect });
 }
 
-// No release has qualified a cross-producer pair. Exact matches still need
-// the caller's normal access, work-identity or artifact verification checks.
+// Contract compatibility still requires the caller's normal access,
+// work-identity and artifact verification checks.
 export const releaseEmbeddingPolicy = compileEmbeddingPolicy(
   releaseEmbeddingPermissions
 );

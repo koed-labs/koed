@@ -368,8 +368,9 @@ bridge must agree on the plan after each write. Check the active backend,
 original producer, vector fingerprints, row versions and distinct Recall
 hits after the switch and once more after repair and restart.
 
-The source fixture loads temporary Recall and work permissions and
-host-specific switch approvals only in its test processes. It serves
+The default fixture uses the release Recall and work permissions without
+host-specific approvals. Only peer and policy-change tests supply alternate
+permissions in their test processes. The fixture serves
 the staged archives and models from disk with the normal digest checks.
 A cached return switch must require zero download bytes. In Desktop mode the
 [claim test](switch-race.mjs) uses the selected PostgreSQL binary in

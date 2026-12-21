@@ -285,7 +285,9 @@ describe("runtime compatibility", () => {
     }
   );
   it.each([
-    ["mlx-metal", "gguf-metal", 0, "unqualified_pair"],
+    ["mlx-metal", "gguf-metal", 0, "qualified_pair"],
+    ["gguf-cpu", "mlx-metal", 0, "qualified_pair"],
+    ["mlx-metal", "gguf-cuda", 0, "unqualified_pair"],
     ["mlx-metal", "mlx-metal", 0, "exact_contract"],
     ["private-fixture", "gguf-cpu", 1, "unknown_contract"]
   ] as const)(
@@ -322,7 +324,7 @@ describe("runtime compatibility", () => {
         revision: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
         recall: reason,
         work: reason,
-        import: reason
+        import: reason === "qualified_pair" ? "unqualified_pair" : reason
       });
       expect(stdout.text()).not.toContain("private-fixture");
     }
