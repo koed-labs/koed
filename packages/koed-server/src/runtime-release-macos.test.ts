@@ -5,6 +5,7 @@ import {
   type SwitchTarget
 } from "./embedding-switch.js";
 import { resolveKoedRuntimeOwner } from "./app-runtime.js";
+import { environmentWithRepoEnv } from "./env-file.js";
 import { createAccelerationManagement } from "./acceleration-management.js";
 import * as migration from "./mlx-migration.js";
 import { localMlxRule, mlxModelKey } from "@koed-labs/shared";
@@ -811,6 +812,60 @@ describe("synthetic macOS release lifecycle", () => {
         confirmCpuSwitch: switched.selectionId
       })
     ).rejects.toThrow("reviewed GGUF switch");
+  });
+  it("distinguishes generated source defaults from explicit GGUF choices in Desktop and the CLI", async () => {
+    const { catalog, paths, host } = pairedMac();
+    vi.spyOn(metal, "metalDeviceAvailable").mockReturnValue(true);
+    vi.spyOn(os, "cpus").mockReturnValue([{ model: host.cpu } as os.CpuInfo]);
+    vi.mocked(os.release).mockReturnValue(host.darwin);
+    vi.spyOn(catalogModule, "getNativeRuntimeCatalog").mockReturnValue(catalog);
+    const environment: NodeJS.ProcessEnv = {
+      KOED_HOME: paths.koedHome,
+      KOED_DEPENDENCY_MODE: "bundled-local"
+    };
+    const management = createAccelerationManagement({
+      paths,
+      environment: () => environment
+    });
+    const file = resolve(temp, ".env");
+    const generated = [
+      "# BEGIN GENERATED APP ENV EXAMPLES",
+      "EMBEDDING_MODEL_KEY=qwen3-0.6b",
+      "OTHER_SETTING=retained",
+      "EMBEDDING_LLAMA_SERVER_BINARY=/opt/llama.cpp/llama-server",
+      "# END GENERATED APP ENV EXAMPLES",
+      ""
+    ].join("\r\n");
+    const check = async (mlx: boolean) => {
+      const cli = environmentWithRepoEnv(temp, environment);
+      expect(cli.OTHER_SETTING).toBe("retained");
+      expect(collectReleaseRuntimeStatus(paths, cli).embeddingRuntime).toBe(
+        mlx ? "swift-mlx" : "llama-server"
+      );
+      expect(Boolean((await management.inspect(true)).freshMacSetup)).toBe(mlx);
+    };
+    writeFileSync(file, generated);
+    await check(true);
+    expect(
+      environmentWithRepoEnv(temp, { KOED_DEPENDENCY_MODE: "external" })
+    ).toMatchObject({
+      EMBEDDING_MODEL_KEY: "qwen3-0.6b",
+      EMBEDDING_LLAMA_SERVER_BINARY: "/opt/llama.cpp/llama-server"
+    });
+    environment.EMBEDDING_MODEL_KEY = "qwen3-0.6b";
+    await check(false);
+    delete environment.EMBEDDING_MODEL_KEY;
+    environment.KOED_ENV_PATH = file;
+    await check(false);
+    delete environment.KOED_ENV_PATH;
+    for (const contents of [
+      generated + "EMBEDDING_MODEL_KEY=qwen3-0.6b\n",
+      generated.replace("/opt/llama.cpp/", "/custom/"),
+      generated.replace("# BEGIN GENERATED APP ENV EXAMPLES", "")
+    ]) {
+      writeFileSync(file, contents);
+      await check(false);
+    }
   });
   it("exposes the same fresh Mac choices in Desktop inspection and release setup", async () => {
     const { catalog, paths, host, gguf, swift } = pairedMac();

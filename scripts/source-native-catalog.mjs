@@ -4,6 +4,7 @@ import {
   compareNativeVersions,
   validateNativeRuntimeCatalog
 } from "../packages/koed-server/dist/native-runtime-catalog.js";
+import { createCompiledNativeCatalog } from "./native-runtime-pins.mjs";
 
 export const sourceCatalogPath = "config/source-runtime-catalogs.json";
 export const releaseRoot =
@@ -37,8 +38,7 @@ export function sourceNativeCatalog(document, minimumCoreVersion) {
   const native = validateNativeRuntimeCatalog(document.native);
   if (!native.cuda)
     throw new Error("Source setup requires a complete CPU/CUDA catalog.");
-  for (const kind of ["core", "cuda"]) {
-    const pin = native[kind];
+  const checkPin = (pin, kind, platform) => {
     if (
       compareNativeVersions(
         pin.runtimeVersion,
@@ -50,12 +50,14 @@ export function sourceNativeCatalog(document, minimumCoreVersion) {
       );
     if (
       pin.url !==
-      `${releaseRoot}${document.sourceRelease}/koed-native-${kind}-${pin.recipeId}-linux-x64.tar.gz`
+      `${releaseRoot}${document.sourceRelease}/koed-native-${kind}-${pin.recipeId}-${platform}.tar.gz`
     )
       throw new Error(
         "Source native pin does not belong to the reviewed release."
       );
-  }
+  };
+  checkPin(native.core, "core", "linux-x64");
+  checkPin(native.cuda, "cuda", "linux-x64");
   // A published catalog's older floor must never lower the checkout's policy.
   const floor =
     compareNativeVersions(native.minimumCoreVersion, minimumCoreVersion) >= 0
@@ -65,7 +67,18 @@ export function sourceNativeCatalog(document, minimumCoreVersion) {
     throw new NativeCompatibilityError(
       `Native runtime ${native.core.runtimeVersion} is below required ${floor}.`
     );
-  return validateNativeRuntimeCatalog({ ...native, minimumCoreVersion: floor });
+  const linux = validateNativeRuntimeCatalog({
+    ...native,
+    minimumCoreVersion: floor
+  });
+  // Earlier reviewed documents contain only Linux. Its compatibility floor
+  // is independent of the minimum version in the published Mac catalog.
+  if (document.macos === undefined) return linux;
+  const compiled = createCompiledNativeCatalog(linux, document.macos);
+  checkPin(compiled.macos.core, "core", "macos-arm64");
+  if (compiled.macos.mlx)
+    checkPin(compiled.macos.mlx.core, "core", "macos-arm64");
+  return compiled;
 }
 
 export function readSourceNativeCatalog(repoRoot) {

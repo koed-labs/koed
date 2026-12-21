@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { resolveTeamCollaborationEnabled } from "@koed-labs/shared";
 import { resolveKoedServerConfig, type KoedServerConfig } from "./config.js";
 import type { RuntimeRequirements } from "./component-contract.js";
-import { parseEnvFile } from "./env-file.js";
+import { loadRepoEnv, parseEnvFile } from "./env-file.js";
 import type { KoedServerPaths } from "./paths.js";
 
 export interface EffectiveRuntimeConfig {
@@ -23,21 +23,18 @@ export function resolveEffectiveRuntimeConfig(
 ): EffectiveRuntimeConfig {
   const selectedPath = environment.KOED_ENV_PATH?.trim();
   const explicitEnvPath = selectedPath ? resolve(selectedPath) : undefined;
-  const envPath =
-    explicitEnvPath ??
-    (execution === "source" ? resolve(paths.repoRoot, ".env") : undefined);
   let fileEnvironment: Record<string, string> = {};
-  if (envPath) {
-    if (!existsSync(envPath)) {
-      if (explicitEnvPath) {
-        throw new Error(`Explicit environment file does not exist: ${envPath}`);
-      }
-    } else {
-      fileEnvironment = parseEnvFile(readFileSync(envPath, "utf8"), {
-        strict: Boolean(explicitEnvPath),
-        source: envPath
-      });
-    }
+  if (explicitEnvPath) {
+    if (!existsSync(explicitEnvPath))
+      throw new Error(
+        `Explicit environment file does not exist: ${explicitEnvPath}`
+      );
+    fileEnvironment = parseEnvFile(readFileSync(explicitEnvPath, "utf8"), {
+      strict: true,
+      source: explicitEnvPath
+    });
+  } else if (execution === "source") {
+    fileEnvironment = loadRepoEnv(paths.repoRoot, environment);
   }
   const effectiveEnvironment = {
     ...fileEnvironment,

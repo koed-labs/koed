@@ -13,8 +13,16 @@ Native runtime versions must meet compatibility requirements. They do not need
 to match the product version. Optional component downloads use
 `config/source-component-catalog.json` and require an exact product-version match.
 See the [Version Koed workflow](release-versioning.md#source-runtime-pin-updates)
-for catalog updates and [source CPU/CUDA testing](running-koed.md#test-source-setup-with-a-fresh-home)
+for catalog updates and [source runtime testing](running-koed.md#test-source-setup-with-a-fresh-home)
 for setup tests.
+
+On Apple silicon, source setup treats the unchanged pair of
+`EMBEDDING_MODEL_KEY=qwen3-0.6b` and
+`EMBEDDING_LLAMA_SERVER_BINARY=/opt/llama.cpp/llama-server` inside the
+generated section of the checkout's `.env` as app defaults. They do not
+force GGUF. To pin GGUF explicitly, set the model key in the shell or
+outside the generated section, or select a profile with `KOED_ENV_PATH`.
+Explicit profiles retain all their settings.
 
 For an AI Client connected to an existing backend without local backend
 dependencies, see [Headless Remote MCP](headless-remote-mcp.md). That opt-in path

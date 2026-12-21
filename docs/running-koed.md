@@ -156,8 +156,9 @@ plane, which includes the CLI. Workspace builds run one at a time to limit
 peak memory use. Desktop packaging uses the same preparation step before
 staging its service runtime.
 
-The catalog in `config/source-runtime-catalogs.json` lists approved CPU/CUDA
-downloads. After the workspace build, preparation adds it to the generated
+The catalog in `config/source-runtime-catalogs.json` lists approved Linux CPU
+and CUDA downloads and, when present, Apple silicon GGUF and MLX downloads.
+After the workspace build, preparation adds it to the generated
 Server control plane. Repository review approves its release, asset identities,
 and checksums. A checksum is a value calculated from file contents.
 
@@ -177,7 +178,7 @@ for the release rules and manual update command.
 Koed builds application services from this checkout. The optional
 `config/source-component-catalog.json` lists reviewed Base/Privacy downloads.
 These downloads require an exact product-version match. A missing or older
-catalog leaves these downloads unavailable but permits source Personal CPU/CUDA
+catalog leaves these downloads unavailable but permits source Personal
 setup. Native catalog updates leave component versions unchanged. Official
 release builds still require a complete component catalog for their product
 version.
@@ -237,6 +238,14 @@ uses. Stop that supervisor before you prepare the stale runtime. Packaged
 Desktop and standalone `koed-server` packages do not use this fingerprint.
 
 ### Test source setup with a fresh home
+
+On Apple silicon, first check that the reviewed catalog includes
+`macos.mlx`. Publication alone does not update a checkout. Once the
+[catalog refresh](release-versioning.md#source-runtime-pin-updates) lands,
+run `KOED_HOME="$(mktemp -d "$HOME/koed-mac-test.XXXXXX")" pnpm desktop:start`.
+On an eligible Mac running macOS 26 or later, check that Desktop recommends
+MLX and offers CPU processing with GGUF. After setup, confirm the active
+runtime in Settings → Services. An existing home keeps its selection.
 
 On Linux/WSL, use Node.js 24, the lockfile's pnpm version, and a glibc 2.35+
 x64 distro. Keep the checkout and test homes on the Linux filesystem. No

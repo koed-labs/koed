@@ -173,12 +173,12 @@ export async function refreshSourceRuntimeCatalogs({
         },
         native: null
       };
-      // Releases publish either the legacy Linux catalog or a two-platform
-      // catalog. Source pins are the Linux catalog in both cases.
+      // Keep the original Linux field for older checkouts and tools.
       const publishedCatalog = readJson(catalogPath);
       const twoPlatform = publishedCatalog?.schemaVersion === 2;
       document.native = twoPlatform ? publishedCatalog.linux : publishedCatalog;
       if (!document.native) continue;
+      if (twoPlatform) document.macos = publishedCatalog.macos;
       try {
         sourceNativeCatalog(document, policy.minimumCoreVersion);
       } catch (error) {
@@ -233,14 +233,28 @@ export async function refreshSourceRuntimeCatalogs({
             `Published ${kind} assets disagree with their catalog pins.`
           );
         assets.push(archive, manifest);
+        if (platform === "macos-arm64" && document.macos.mlx) {
+          const checksum = assetFor(release, archive.name + ".sha256", 1024);
+          if (
+            checksum.digest !==
+            `sha256:${hash(`${pin.sha256}  ${archive.name}\n`)}`
+          )
+            throw new Error("Published macOS checksum conflicts with its pin.");
+          assets.push(checksum);
+        }
       }
       if (previous?.sourceRelease === document.sourceRelease) {
+        // Older refreshes retained only Linux even for a two-platform release.
+        // Backfill Mac pins only from the exact same catalog, after full verification.
+        const { macos, ...legacy } = document;
+        const backfill = macos && !Object.hasOwn(previous, "macos");
         assert.deepEqual(
-          document,
+          backfill ? legacy : document,
           previous,
           "An already-reviewed release changed; refusing to replace its pins."
         );
-        return { state: "current", sourceRelease: document.sourceRelease };
+        if (!backfill)
+          return { state: "current", sourceRelease: document.sourceRelease };
       }
       if (
         previous &&
