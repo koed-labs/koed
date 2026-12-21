@@ -92,31 +92,48 @@ function Answer({
 function CapturedPreview({
   preview
 }: {
-  preview: NonNullable<FloatingKinPreview>;
+  preview: NonNullable<FloatingKinPreview> | undefined;
 }) {
-  const { request, reply } = preview;
+  const request = preview?.request;
+  const reply = preview?.reply;
   const previous =
     request &&
     reply &&
     Date.parse(reply.occurredAt) < Date.parse(request.occurredAt);
-  return (
-    <>
-      {request && (
-        <section className="fk-copy fk-preview">
-          <h3>Last captured request</h3>
-          <p>{previewText(request.text)}</p>
-        </section>
-      )}
-      {reply && (
-        <section className="fk-copy fk-preview">
-          <h3>
-            {previous ? "Previous captured reply" : "Last captured reply"}
-          </h3>
-          <p>{previewText(reply.text)}</p>
-        </section>
-      )}
-    </>
-  );
+
+  return (["request", "reply"] as const).map((side) => {
+    const snippet = preview?.[side];
+    const excerpt = snippet && previewText(snippet.text);
+    return (
+      <section
+        key={side}
+        className="fk-copy fk-preview"
+        aria-busy={preview === undefined}
+      >
+        <h3>
+          {side === "request" ? "Last Captured Request" : "Last Captured Reply"}
+        </h3>
+        {side === "reply" && previous && (
+          <small className="fk-note">Before this request</small>
+        )}
+        {excerpt ? (
+          <p>{excerpt}</p>
+        ) : !snippet ? (
+          <div className="fk-preview-loading">
+            {preview && (
+              <span className="fk-visually-hidden">
+                No {side} captured yet.
+              </span>
+            )}
+            <span className="fk-skeleton" aria-hidden />
+            <span className="fk-skeleton" aria-hidden />
+          </div>
+        ) : (
+          <p className="fk-note">Preview unavailable.</p>
+        )}
+      </section>
+    );
+  });
 }
 
 export function FloatingKinPanel({
@@ -252,13 +269,6 @@ export function FloatingKinPanel({
           >
             {status || (loading ? "Loading captured context…" : "")}
           </p>
-          {loading && (
-            <div className="fk-copy fk-preview-loading" aria-hidden>
-              <span className="fk-skeleton" style={{ width: "38%" }} />
-              <span className="fk-skeleton" style={{ width: "92%" }} />
-              <span className="fk-skeleton" style={{ width: "64%" }} />
-            </div>
-          )}
           {summaryCard}
           {result?.status === "answered" && (
             <section
@@ -268,7 +278,7 @@ export function FloatingKinPanel({
               <Answer result={result} />
             </section>
           )}
-          {preview && <CapturedPreview preview={preview} />}
+          {preview !== null && <CapturedPreview preview={preview} />}
           {working ? (
             <button
               type="button"

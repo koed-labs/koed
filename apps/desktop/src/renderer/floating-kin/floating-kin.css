@@ -264,10 +264,15 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
 }
 .fk-preview-loading {
   display: grid;
-  gap: 7px;
+  align-content: space-around;
+  height: 2lh;
+}
+.fk-preview-loading .fk-skeleton:last-child {
+  width: 64%;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .fk-skeleton {
+  .fk-skeleton-title,
+  .fk-preview[aria-busy="true"] .fk-skeleton {
     animation: fk-skeleton-pulse 1.2s ease-in-out infinite alternate;
   }
 }
@@ -586,6 +591,16 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
 .fk-copy p {
   white-space: pre-wrap;
   user-select: text;
+}
+.fk-preview {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  row-gap: 3px;
+}
+.fk-preview-loading,
+.fk-preview p {
+  grid-column: 1 / -1;
 }
 .fk-preview p {
   white-space: normal;
