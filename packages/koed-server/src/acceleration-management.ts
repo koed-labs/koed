@@ -51,7 +51,8 @@ export function createAccelerationManagement(
         options.paths,
         resolveAccelerationEnvironment(options),
         owner,
-        target
+        target,
+        { desktopReview: true }
       );
     },
     async inspect(refresh = false) {

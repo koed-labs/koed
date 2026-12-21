@@ -97,6 +97,7 @@ export async function raceSwitch(paths, management, target, initial) {
   assert(retry.allowed, retry.reason);
   assert.deepEqual(retry.coverage, initial.coverage);
   assert.notEqual(retry.planId, initial.planId);
+  assert.notEqual(retry.reviewKey, initial.reviewKey);
   await assert.rejects(
     attempt(retry.planId, () => mutate(disable, "disabled")),
     /plan changed/
@@ -106,6 +107,7 @@ export async function raceSwitch(paths, management, target, initial) {
   assert(fresh.allowed, fresh.reason);
   assert.deepEqual(fresh.coverage, initial.coverage);
   assert.notEqual(fresh.planId, retry.planId);
+  assert.notEqual(fresh.reviewKey, retry.reviewKey);
   if (process.env.MLX_SWITCH_PEER !== "1") return fresh;
 
   // A changed producer key invalidates the receipt. Restoring the key
@@ -135,5 +137,6 @@ export async function raceSwitch(paths, management, target, initial) {
   assert(restored.allowed, restored.reason);
   assert.deepEqual(restored.coverage, fresh.coverage);
   assert.notEqual(restored.planId, fresh.planId);
+  assert.notEqual(restored.reviewKey, fresh.reviewKey);
   return restored;
 }

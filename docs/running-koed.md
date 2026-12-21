@@ -1887,8 +1887,12 @@ A newer explicit stop takes precedence. Opening Settings or inspecting the
 available destinations does not stop services. Check the download size
 and required disk space. **Cancel** keeps your setup. If the check
 fails, choose **Go back**. After confirmation, Desktop stops running
-services again for installation, then checks the active backend on restart.
-A new write can invalidate a review. Review the destination again to retry.
+services again and checks any memories processed while you were deciding.
+The switch can proceed if all memories pass and the database, permissions,
+work claims, runtime, processing policy and download requirements still match.
+Otherwise, select **Check** to review the change again. Desktop checks the
+active backend on restart. A stopped installation or CLI switch requires
+the exact index you reviewed.
 
 For the CLI, stop the bundled installation and choose a target.
 Use `mlx-metal` for Swift MLX, `gguf-metal` for GGUF with automatic

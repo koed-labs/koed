@@ -160,6 +160,32 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
     }
   );
   if (screen === "settings") {
+    it("offers one Check action to retry a failed engine switch", async () => {
+      const { api, preview } = await render("from-mlx");
+      const state = await api.inspect();
+      vi.spyOn(api, "apply").mockResolvedValueOnce({
+        ...state,
+        operation: {
+          id: "switch",
+          sequence: 1,
+          state: "failed",
+          phase: "checking",
+          cancellable: false,
+          completedBytes: null,
+          totalBytes: null,
+          message: "Your setup changed. Check compatibility again."
+        }
+      });
+      await review("gguf-metal", "GGUF on Metal");
+      await click("Switch to GGUF");
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        "setup changed"
+      );
+      expect(button("Check again")).toBeUndefined();
+      await click("Check");
+      expect(preview).toHaveBeenCalledTimes(2);
+      expect(button("Switch to GGUF")?.disabled).toBe(false);
+    });
     it.each([
       ["from-mlx", "gguf-metal", "GGUF on Metal", "GGUF"],
       ["from-gguf", "mlx-metal", "MLX on Metal", "MLX"]

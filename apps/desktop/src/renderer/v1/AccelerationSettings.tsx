@@ -440,16 +440,17 @@ export function AccelerationSettings({
                   {footer}
                 </span>
               </span>
-              {(error || snapshot?.embedding.state === "unavailable") && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || !acceleration.available}
-                  onClick={() => void acceleration.inspect(true)}
-                >
-                  Check again
-                </Button>
-              )}
+              {(!switchTarget || acceleration.error) &&
+                (error || snapshot?.embedding.state === "unavailable") && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || !acceleration.available}
+                    onClick={() => void acceleration.inspect(true)}
+                  >
+                    {switchTarget ? "Refresh status" : "Check again"}
+                  </Button>
+                )}
               {operation?.state === "running" && operation.cancellable ? (
                 <Button
                   size="sm"
@@ -458,7 +459,7 @@ export function AccelerationSettings({
                 >
                   Cancel
                 </Button>
-              ) : snapshot ? (
+              ) : snapshot && !(switchTarget && acceleration.error) ? (
                 <Button
                   size="sm"
                   disabled={!canApply}

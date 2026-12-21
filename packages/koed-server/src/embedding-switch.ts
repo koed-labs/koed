@@ -204,11 +204,12 @@ export async function embeddingSwitchPlan(
     throw new SwitchBlocked(
       "Koed couldn’t verify the MLX model. Check the installed files."
     );
-  const { coverage, ...index } = await inspectMixedIndex(
-    paths,
-    selected.root,
-    env.POSTGRES_DB?.trim() || "koed"
-  );
+  const { coverage, authorityDigest, indexDigest, ...index } =
+    await inspectMixedIndex(
+      paths,
+      selected.root,
+      env.POSTGRES_DB?.trim() || "koed"
+    );
   if (
     selected.localRetrieval &&
     selected.localRetrieval.database !== index.database
@@ -218,13 +219,14 @@ export async function embeddingSwitchPlan(
       coverage
     );
   checkSwitchCoverage(coverage);
-  const localRetrieval: LocalRetrieval = {
-    version: 2,
+  const identity = {
+    version: 2 as const,
     rule: localEmbeddingRule(engine, "local"),
     target: engine,
     sourceSelection: selected.id,
     ...index
   };
+  const localRetrieval: LocalRetrieval = { ...identity, indexDigest };
   const coreNeeded = !nativePathExists(payloadRoot(paths, target));
   const modelBytes =
     reviewed?.modelBytes ??
@@ -243,23 +245,29 @@ export async function embeddingSwitchPlan(
     downloadBytes + (coreNeeded ? target.expandedBytes : 0) + 128 * 1024 * 1024;
   const costs = { modelBytes, downloadBytes, requiredFreeBytes };
   const policy = destination === "gguf-cpu" ? "cpu" : "auto";
+  const terms = {
+    home: paths.koedHome,
+    rule,
+    target,
+    destination,
+    cpu,
+    darwin,
+    currentPolicy: config.hardwareAcceleration,
+    policy,
+    ...costs
+  };
   const planId = nativeDigest(
-    canonicalArtifactJson({
-      home: paths.koedHome,
-      rule,
-      localRetrieval,
-      coverage,
-      target,
-      destination,
-      cpu,
-      darwin,
-      currentPolicy: config.hardwareAcceleration,
-      policy,
-      ...costs
-    })
+    canonicalArtifactJson({ ...terms, localRetrieval, coverage })
+  );
+  // A running Desktop resumes indexing while the user decides. Compare the
+  // terms of two successful audits without treating verified writes as a
+  // change of authority. Only the exact, fully audited planId can install.
+  const reviewKey = nativeDigest(
+    canonicalArtifactJson({ ...terms, identity, authorityDigest })
   );
   return {
     planId,
+    reviewKey,
     localRetrieval,
     target,
     coverage,
@@ -273,7 +281,8 @@ export async function previewEmbeddingSwitch(
   paths: KoedServerPaths,
   env: NodeJS.ProcessEnv,
   owner: Parameters<typeof withStoppedRuntime>[1],
-  destination: SwitchTarget
+  destination: SwitchTarget,
+  options?: { desktopReview: boolean }
 ) {
   try {
     const catalog = getNativeRuntimeCatalog();
@@ -299,6 +308,7 @@ export async function previewEmbeddingSwitch(
         availableFreeBytes,
         destination,
         planId: plan.planId,
+        ...(options?.desktopReview ? { reviewKey: plan.reviewKey } : {}),
         coverage: plan.coverage,
         modelCached: plan.modelBytes === 0,
         runtimeCached: plan.downloadBytes === plan.modelBytes,

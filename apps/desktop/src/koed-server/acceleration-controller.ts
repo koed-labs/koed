@@ -82,6 +82,14 @@ export function createAccelerationController(
       : null;
   let controller: AbortController | null = null;
   let reviewing = false;
+  let runningReview:
+    | (SwitchConsent & {
+        reviewKey: string;
+        revision: string;
+        generation: number;
+        epoch: string;
+      })
+    | undefined;
   let active: Promise<void> | null = null;
   let choiceInFlight: string | null = null;
   const listeners = new Set<(state: DesktopAccelerationState) => void>();
@@ -127,6 +135,7 @@ export function createAccelerationController(
     if (active || reviewing || !deps.previewSwitch)
       throw new Error("Wait for the current operation to finish.");
     const preview = deps.previewSwitch;
+    runningReview = undefined;
     const generation = deps.explicitStopGeneration();
     const current = () => generation === deps.explicitStopGeneration();
     reviewing = true;
@@ -149,17 +158,28 @@ export function createAccelerationController(
           );
         const restart = live.state === "running";
         if (restart) await deps.stop();
+        let plan: SwitchPreview;
         try {
           if (!current() || deps.observe().state !== "stopped")
             throw new Error("Koed could not pause local services for review.");
-          const plan = await preview(target);
+          plan = await preview(target);
           if (!current() || plan.destination !== target)
             throw new Error("Review interrupted. Check your device again.");
-          return plan;
         } finally {
           if (restart && current() && deps.observe().state === "stopped")
             await deps.start();
         }
+        if (restart && current() && plan.allowed && plan.reviewKey) {
+          runningReview = {
+            target,
+            planId: plan.planId,
+            reviewKey: plan.reviewKey,
+            revision,
+            generation,
+            epoch: deps.observe().epoch
+          };
+        }
+        return plan;
       });
     } finally {
       reviewing = false;
@@ -214,7 +234,9 @@ export function createAccelerationController(
           );
         runningBefore = live.state === "running";
         const plan = choice.confirmMlxSwitch;
-        const consent = choice.confirmEmbeddingSwitch;
+        let consent = choice.confirmEmbeddingSwitch;
+        const reviewed = runningReview;
+        runningReview = undefined;
         if (
           consent &&
           (plan ||
@@ -291,6 +313,35 @@ export function createAccelerationController(
             "Koed did not stop. The processing preference was not changed."
           );
         let expectedRevision = choice.expectedRevision;
+        // Services restarted after review and may have indexed more memories.
+        // Re-audit under the confirmed stop. Never refresh a CLI, setup or
+        // unrelated plan, or carry consent across a change in switch terms.
+        if (
+          consent &&
+          reviewed &&
+          origin === "settings" &&
+          runningBefore &&
+          reviewed.planId === consent.planId &&
+          reviewed.target === consent.target &&
+          reviewed.revision === expectedRevision &&
+          reviewed.epoch === live.epoch &&
+          reviewed.generation === stopGeneration &&
+          deps.previewSwitch
+        ) {
+          publish({
+            phase: "checking",
+            message: "Checking your latest memories…"
+          });
+          const latest = await deps.previewSwitch(consent.target);
+          check();
+          if (!latest.allowed) throw new Error(latest.reason);
+          if (
+            latest.destination !== consent.target ||
+            latest.reviewKey !== reviewed.reviewKey
+          )
+            throw new Error("Your setup changed. Check compatibility again.");
+          consent = { target: consent.target, planId: latest.planId };
+        }
         if (choice.installCuda || switchCpu || plan || consent) {
           const install = consent
             ? deps.switchEmbedding!.bind(undefined, consent)

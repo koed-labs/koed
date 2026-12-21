@@ -227,13 +227,15 @@ export async function inspectMixedIndex(
   const match = result.match(
     /audit = "koed-mixed:([0-9a-f]{64}):([0-9a-f]{64}(?::[0-9]+){7})"/
   );
-  if (!match)
+  const authority = result.match(/authority = "([0-9a-f]{64})"/);
+  if (!match || !authority)
     throw new MigrationBlocked(
       "Koed could not verify the current index. Keep the current runtime."
     );
   const { fingerprint, ...coverage } = parseGgufAudit(match[2]!);
   return {
     database: match[1]!,
+    authorityDigest: authority[1]!,
     indexDigest: fingerprint,
     coverage,
     ...(history?.work && history.database === match[1]

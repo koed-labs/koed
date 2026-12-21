@@ -446,11 +446,13 @@ describe("synthetic macOS release lifecycle", () => {
       claims: 0
     };
     let generation = 1;
+    let authority = 1;
     const inspect = vi
       .spyOn(migration, "inspectMixedIndex")
       .mockImplementation(async () => ({
         database: "b".repeat(64),
         indexDigest: nativeDigest(String(generation)),
+        authorityDigest: nativeDigest(String(authority)),
         coverage
       }));
     for (const reason of [
@@ -464,6 +466,7 @@ describe("synthetic macOS release lifecycle", () => {
       inspect.mockResolvedValueOnce({
         database: "b".repeat(64),
         indexDigest: "c".repeat(64),
+        authorityDigest: "e".repeat(64),
         coverage: { ...coverage, [reason]: 1 }
       });
       expect(await preview("mlx-metal")).toMatchObject({
@@ -505,7 +508,8 @@ describe("synthetic macOS release lifecycle", () => {
       expect(desktop.availableFreeBytes).toBeGreaterThanOrEqual(
         plan.requiredFreeBytes
       );
-      expect(desktop).toEqual({
+      expect(desktop.reviewKey).toMatch(/^[a-f0-9]{64}$/);
+      expect(desktop).toMatchObject({
         ...plan,
         availableFreeBytes: desktop.availableFreeBytes
       });
@@ -516,6 +520,17 @@ describe("synthetic macOS release lifecycle", () => {
           confirmEmbeddingSwitch: { target: choice, planId: plan.planId }
         });
       generation++;
+      coverage.verified++;
+      const updated = await management.previewSwitch(choice);
+      if (!updated.allowed) throw new Error(updated.reason);
+      expect(updated.planId).not.toBe(desktop.planId);
+      expect(updated.reviewKey).toBe(desktop.reviewKey);
+      authority++;
+      const changed = await management.previewSwitch(choice);
+      if (!changed.allowed) throw new Error(changed.reason);
+      expect(changed.reviewKey).not.toBe(desktop.reviewKey);
+      authority--;
+      coverage.verified--;
       await expect(apply()).rejects.toThrow("plan changed");
       expect(selected().id).toBe(previous);
       generation--;
@@ -707,6 +722,7 @@ describe("synthetic macOS release lifecycle", () => {
     inspect.mockResolvedValueOnce({
       database: "d".repeat(64),
       indexDigest: "c".repeat(64),
+      authorityDigest: "e".repeat(64),
       coverage
     });
     const foreign = await preview(targetBackend);
@@ -715,6 +731,7 @@ describe("synthetic macOS release lifecycle", () => {
     inspect.mockResolvedValueOnce({
       database: "b".repeat(64),
       indexDigest: "c".repeat(64),
+      authorityDigest: "e".repeat(64),
       coverage: { ...coverage, unsupported: 1 }
     });
     expect(await preview(targetBackend)).toMatchObject({

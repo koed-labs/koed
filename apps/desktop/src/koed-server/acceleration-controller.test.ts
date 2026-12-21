@@ -164,6 +164,90 @@ describe("Desktop processing lifecycle", () => {
     expect(f.value.live).toBe("stopped");
     expect(f.deps.save).not.toHaveBeenCalled();
   });
+  it.each(["writes", "authority", "blocked"])(
+    "rechecks the running MLX installation after %s change during confirmation",
+    async (change) => {
+      const f = fixture(true);
+      const target = "gguf-metal";
+      f.value.snapshot.model.runtimeKind = "swift-mlx";
+      f.value.snapshot.switchTargets = [target];
+      const planId = "a".repeat(64);
+      const nextId = "b".repeat(64);
+      let checked = false;
+      f.deps.previewSwitch = async (destination) => {
+        expect(f.value.live).toBe("stopped");
+        const latest = checked;
+        checked = true;
+        f.calls.push("review");
+        if (latest && change === "blocked")
+          return { allowed: false, destination, reason: "Unsupported sources" };
+        return {
+          allowed: true,
+          current: "swift-mlx",
+          currentPolicy: "auto",
+          destination,
+          planId: latest ? nextId : planId,
+          reviewKey: (latest && change === "authority" ? "d" : "c").repeat(64),
+          coverage: {
+            verified: latest ? 3 : 2,
+            historical: 0,
+            invalid: 0,
+            unsupported: 0,
+            incomplete: 0,
+            team: 0,
+            claims: 0
+          },
+          availableFreeBytes: 1000,
+          requiredFreeBytes: 100,
+          downloadBytes: 0,
+          modelCached: true,
+          runtimeCached: true
+        };
+      };
+      f.deps.switchEmbedding = vi.fn(async (consent) => {
+        expect(consent).toEqual({ target, planId: nextId });
+        f.calls.push("switch");
+        f.value.snapshot.model.runtimeKind = "llama-server";
+        return {
+          changed: true,
+          validation: "inference" as const,
+          snapshot: f.value.snapshot
+        };
+      });
+      const start = f.deps.start;
+      f.deps.start = async () => {
+        await start();
+        Object.assign(f.value.snapshot.embedding, {
+          backend: "metal",
+          runtimeKind: f.value.snapshot.model.runtimeKind
+        });
+      };
+      await f.controller.previewSwitch!(
+        target,
+        choice.expectedRevision,
+        "runtime-1"
+      );
+      const { operation } = await f.run({
+        ...choice,
+        preference: "auto",
+        confirmEmbeddingSwitch: { target, planId }
+      });
+      expect(f.calls).toEqual([
+        "stop",
+        "review",
+        "start",
+        "stop",
+        "review",
+        ...(change === "writes" ? ["switch"] : []),
+        "start"
+      ]);
+      expect(operation?.state).toBe(
+        change === "writes" ? "complete" : "failed"
+      );
+      if (change !== "writes")
+        expect(f.deps.switchEmbedding).not.toHaveBeenCalled();
+    }
+  );
   it.each(["mlx-metal", "gguf-metal", "gguf-cpu"] as const)(
     "applies %s through the installer even when the preference already matches",
     async (target) => {

@@ -64,6 +64,7 @@ select ${proof}
  || ':' || (select count(*) from public.team_memory_semantic_items where embedding_state in ('embedded','processing'))
  || ':' || (select count(*) from public.pds_semantic_work_claims where work_class='memory_embedding'
    and state='active' and expires_at>now()) as audit
+ ${mixed ? `, ${sha(authorityRevisions)} as authority` : ""}
 from pg_catalog.pg_control_system();`;
 }
 
