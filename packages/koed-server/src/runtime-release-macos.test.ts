@@ -839,9 +839,9 @@ describe("synthetic macOS release lifecycle", () => {
     const check = async (mlx: boolean) => {
       const cli = environmentWithRepoEnv(temp, environment);
       expect(cli.OTHER_SETTING).toBe("retained");
-      expect(collectReleaseRuntimeStatus(paths, cli).embeddingRuntime).toBe(
-        mlx ? "swift-mlx" : "llama-server"
-      );
+      expect(collectReleaseRuntimeStatus(paths, cli)).toMatchObject({
+        embeddingRuntime: mlx ? "swift-mlx" : "llama-server"
+      });
       expect(Boolean((await management.inspect(true)).freshMacSetup)).toBe(mlx);
     };
     writeFileSync(file, generated);
