@@ -107,6 +107,12 @@ Koed Server. Koed Server resolves a relative path from the directory where you
 run `koed start`, `koed start --daemon`, or `koed restart`. Values from the
 process environment take precedence over values in the selected file.
 
+The API, Worker and Embedding Service ignore `KOED_LOCAL_GGUF_EPOCH`,
+`KOED_LOCAL_MLX_EPOCH`, `KOED_LOCAL_EMBEDDING_SELECTION` and
+`KOED_LOCAL_MLX_SELECTION` in both kinds of environment file. Koed Server
+sets these values after checking the installed runtime and any approved
+embedding switch.
+
 Effective requirements default queue to `local` for `bundled-local` and
 `bullmq` for `external`. An explicit process-environment
 `WORK_QUEUE_BACKEND=local|bullmq` overrides either default. A value inherited

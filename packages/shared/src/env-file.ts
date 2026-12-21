@@ -68,12 +68,22 @@ export const parseEnvFile = (
   return values;
 };
 
-/** Supervisor-only credentials that services must never load from a file. */
-const supervisorOnlyKeys = new Set(["PRIVACY_RUNTIME_CONTROL_TOKEN"]);
+/** Only the supervisor can attest the installed model and audited index. */
+export const supervisedEmbeddingEnvKeys = [
+  "KOED_LOCAL_GGUF_EPOCH",
+  "KOED_LOCAL_MLX_EPOCH",
+  "KOED_LOCAL_EMBEDDING_SELECTION",
+  "KOED_LOCAL_MLX_SELECTION"
+] as const;
+
+export const supervisorOnlyKeys: ReadonlySet<string> = new Set([
+  "PRIVACY_RUNTIME_CONTROL_TOKEN",
+  ...supervisedEmbeddingEnvKeys
+]);
 
 /**
  * Applies the file selected by `KOED_ENV_PATH` to `environment` with the strict
- * grammar. Process values take precedence and supervisor-only credentials are
+ * grammar. Process values take precedence and supervisor-only keys are
  * skipped. Returns false when no file is selected, so the caller can keep its
  * legacy app-local `.env` handling.
  */

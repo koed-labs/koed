@@ -1,7 +1,10 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadDotenv, populate } from "dotenv";
-import { loadExplicitServiceEnvFile } from "@koed-labs/shared/env-file";
+import {
+  loadExplicitServiceEnvFile,
+  supervisorOnlyKeys
+} from "@koed-labs/shared/env-file";
 import {
   requireEnv,
   validateEnvelopeEncryptionProviderEnvironment
@@ -18,19 +21,20 @@ export interface ApiEnvConfig {
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export const loadApiEnv = (
-  environment: NodeJS.ProcessEnv = process.env
+  environment: NodeJS.ProcessEnv = process.env,
+  appEnvPath = resolve(appDir, ".env")
 ): void => {
   if (loadExplicitServiceEnvFile(environment)) {
     return;
   }
   const { parsed } = loadDotenv({
-    path: resolve(appDir, ".env"),
+    path: appEnvPath,
     processEnv: { ...environment },
     override: false,
     quiet: true
   });
   if (parsed) {
-    delete parsed.PRIVACY_RUNTIME_CONTROL_TOKEN;
+    for (const key of supervisorOnlyKeys) delete parsed[key];
     populate(environment, parsed);
   }
 };

@@ -10,7 +10,10 @@ import {
   embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig
 } from "@koed-labs/shared";
-import { loadExplicitServiceEnvFile } from "@koed-labs/shared/env-file";
+import {
+  loadExplicitServiceEnvFile,
+  supervisorOnlyKeys
+} from "@koed-labs/shared/env-file";
 import type { AccelerationPolicy } from "./acceleration.js";
 import { resourceProfileValues } from "@koed-labs/shared/resource-profiles";
 
@@ -120,7 +123,7 @@ export const loadEmbeddingServiceEnv = (
     const parsed = parseEnvLine(line);
     if (
       parsed &&
-      parsed[0] !== "PRIVACY_RUNTIME_CONTROL_TOKEN" &&
+      !supervisorOnlyKeys.has(parsed[0]) &&
       environment[parsed[0]] === undefined
     ) {
       environment[parsed[0]] = parsed[1];

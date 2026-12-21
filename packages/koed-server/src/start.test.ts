@@ -1644,6 +1644,10 @@ describe("start supervisor", () => {
           "EMBEDDING_MODEL_KEY=",
           "EMBEDDING_LLAMA_EMBEDDING_SERVER_PORT=28080",
           "KOED_EMBEDDING_ACCELERATION=metal",
+          "KOED_LOCAL_GGUF_EPOCH=unverified",
+          "KOED_LOCAL_MLX_EPOCH=unverified",
+          "KOED_LOCAL_EMBEDDING_SELECTION=unverified",
+          "KOED_LOCAL_MLX_SELECTION=unverified",
           "WORKER_KOED_EMBEDDING_POOL_KEY=local-metal-pool",
           `EMBEDDING_LLAMA_SERVER_BINARY=${spellBinaryPath(resources.llamaServer)}`,
           ""
@@ -1717,6 +1721,12 @@ describe("start supervisor", () => {
       expect(spawned[0]?.env?.LLAMA_EMBEDDING_SERVER_PORT).toBe("28080");
       expect(spawned[0]?.env?.KOED_ENV_PATH).toBe(envPath);
       expect(spawned[0]?.env?.LLAMA_SERVER_BINARY).toBe(resources.llamaServer);
+      for (const { env } of spawned) {
+        expect(env?.KOED_LOCAL_GGUF_EPOCH).toBeUndefined();
+        expect(env?.KOED_LOCAL_MLX_EPOCH).toBeUndefined();
+        expect(env?.KOED_LOCAL_EMBEDDING_SELECTION).toBeUndefined();
+        expect(env?.KOED_LOCAL_MLX_SELECTION).toBeUndefined();
+      }
 
       expect(spawned[0]?.env?.KOED_EMBEDDING_ACCELERATION).toBe("metal");
       expect(spawned.at(-1)?.env?.API_PORT).toBe("23300");

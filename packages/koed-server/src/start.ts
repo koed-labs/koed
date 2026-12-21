@@ -2,6 +2,7 @@ import { maintainUpstreamCapabilities } from "./upstream-capability-maintenance.
 import { startDeviceRequestService } from "./personal-device-request.js";
 import { redeemPairingLink } from "./personal-sync.js";
 import { createPdsApplicationSecretStore } from "@koed-labs/shared";
+import { supervisedEmbeddingEnvKeys } from "@koed-labs/shared/env-file";
 import {
   historicalImportEnabledByEnvironment,
   parseHistoryPreference
@@ -1236,10 +1237,7 @@ export const startKoedServer = async ({
     );
     refreshedEnv.WORK_QUEUE_BACKEND = requiredRuntime.queue;
     // Never take local provenance or a mixed-index rule from launch settings.
-    delete refreshedEnv.KOED_LOCAL_GGUF_EPOCH;
-    delete refreshedEnv.KOED_LOCAL_MLX_EPOCH;
-    delete refreshedEnv.KOED_LOCAL_EMBEDDING_SELECTION;
-    delete refreshedEnv.KOED_LOCAL_MLX_SELECTION;
+    for (const key of supervisedEmbeddingEnvKeys) delete refreshedEnv[key];
     const apiUrlEnvironment = { ...environment };
     if (
       requestedEnvironment.API_HOST_PORT?.trim() &&
