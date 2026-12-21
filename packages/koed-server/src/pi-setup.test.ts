@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasStalePiPackages } from "./pi-profile.js";
+import { hasStalePiPackages, reconcilePiPackages } from "./pi-profile.js";
 import * as shared from "@koed-labs/shared";
 import {
   parsePiModelListOutput,
@@ -864,3 +864,52 @@ it("onboarding prunes only old Koed packages after Pi verifies the active regist
   }
   expect(existsSync(join(old, "extensions/koed.mjs"))).toBe(true);
 });
+
+it.each(["relative", "absolute"])(
+  "resolves Pi's bare relative registration with a %s old package",
+  (oldPath) => {
+    const profile = mkdtempSync(resolve(tmpdir(), "koed-pi-relative-"));
+    temporaryDirectories.push(profile);
+    const environment = { PI_CODING_AGENT_DIR: profile };
+    const file = join(profile, "settings.json");
+    const old = "old/integrations/pi";
+    const current = "new/integrations/pi";
+    const target = resolve(profile, current);
+    for (const dir of [old, current]) {
+      mkdirSync(resolve(profile, dir), { recursive: true });
+      writeFileSync(
+        resolve(profile, dir, "package.json"),
+        JSON.stringify({
+          name: "@koed-labs/pi-integration",
+          pi: { extensions: ["./extensions/koed.mjs"] }
+        })
+      );
+    }
+    const keep = [
+      "other/integrations/pi",
+      "npm:theme",
+      "git:github.com/user/.koed-dev/integrations/pi",
+      {
+        source: "https://example.com/.koed/integrations/pi",
+        extensions: ["keep"]
+      },
+      oldPath === "relative"
+        ? current
+        : { source: current, extensions: ["./extensions/koed.mjs"] }
+    ];
+    const previous = oldPath === "relative" ? old : resolve(profile, old);
+    writeFileSync(
+      file,
+      JSON.stringify({ theme: "dark", packages: [previous, ...keep] })
+    );
+    expect(hasStalePiPackages(environment, target)).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      reconcilePiPackages(environment, target);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        theme: "dark",
+        packages: keep
+      });
+      expect(hasStalePiPackages(environment, target)).toBe(false);
+    }
+  }
+);

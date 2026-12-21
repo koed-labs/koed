@@ -69,9 +69,13 @@ function plan(file: string, target: string) {
       typeof entry === "object" && entry && "source" in entry
         ? entry.source
         : entry;
+    // Pi stores local paths relative to settings.json, often without "./".
+    // Never treat a package specifier or a remote URL as a local directory.
     if (
       typeof source !== "string" ||
-      (!isAbsolute(source) && !/^\.\.?[/\\]/.test(source))
+      !source.trim() ||
+      (!isAbsolute(source) &&
+        /^(?:[a-z][a-z0-9+.-]*:|git@)/i.test(source.trim()))
     )
       return true;
     const directory = resolve(dirname(file), source);

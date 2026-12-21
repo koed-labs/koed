@@ -91,7 +91,9 @@ only Koed's stable package and registry entry. The next ordinary `pi` startup
 loads the integration; no wrapper or separate extension command is needed.
 
 During Desktop onboarding, Koed checks the active global profile for older
-Koed packages. Once Pi lists the new package, Koed removes duplicate
+Koed packages. Koed resolves local paths relative to the profile's
+`settings.json` file, including paths Pi saves without a leading `./`.
+Once Pi lists the new package, Koed removes duplicate
 registrations and stale references to Koed packages, including missing
 packages under standard Koed development homes. It keeps unrelated packages
 and settings and leaves files in other Koed homes in place.
