@@ -141,7 +141,7 @@ export async function switchFromRenderer(management, plan, onboarding) {
           )
         )
       ).click();
-      (await button("Apply")).click();
+      (await button("Check")).click();
     }
     const submit = await button("Switch to " + engine);
     assert(

@@ -78,7 +78,7 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
       await click("Review");
     } else {
       await selectProcessing(name);
-      await click("Apply");
+      await click("Check");
     }
   }
   it.each([
@@ -100,9 +100,15 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
         expect(
           container.querySelector(".acceleration-model")?.textContent
         ).toContain(engine === "MLX" ? "MLX 8-bit" : "GGUF Q8_0");
-        expect(container.textContent).toContain("Apply checks compatibility");
-        await click("Apply");
+        if (engine === "MLX")
+          expect(container.textContent).toContain(
+            "MLX is the recommended way to process memories on your Mac."
+          );
+        expect(container.textContent).toContain("Check compatibility");
         expect(button("Apply")).toBeUndefined();
+        await click("Check");
+        expect(button("Check")).toBeUndefined();
+        expect(container.textContent).toContain(`Switch to ${name}?`);
       } else await review(target, name);
       expect(submit).not.toHaveBeenCalled();
       expect(preview).toHaveBeenCalledWith(target, "a".repeat(64), "stopped");
@@ -154,29 +160,37 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
     }
   );
   if (screen === "settings") {
-    it("locks the dropdown until Apply finishes checking the new engine", async () => {
-      const { preview, check, submit } = await render("from-mlx");
-      let resume!: () => void;
-      const pending = new Promise<void>((resolve) => {
-        resume = resolve;
-      });
-      preview.mockImplementationOnce(async (...args) => {
-        await pending;
-        return check(...args);
-      });
-      await review("gguf-cpu", "GGUF on CPU");
-      expect(
-        container.querySelector<HTMLButtonElement>('[role="combobox"]')
-          ?.disabled
-      ).toBe(true);
-      expect(button("Apply")).toBeUndefined();
-      expect(button("Switch to GGUF")).toBeUndefined();
-      expect(container.textContent).toContain("Checking this Mac");
-      await act(async () => resume());
-      expect(preview).toHaveBeenCalledTimes(1);
-      expect(submit).not.toHaveBeenCalled();
-      expect(button("Switch to GGUF")?.disabled).toBe(false);
-    });
+    it.each([
+      ["from-mlx", "gguf-metal", "GGUF on Metal", "GGUF"],
+      ["from-gguf", "mlx-metal", "MLX on Metal", "MLX"]
+    ])(
+      "waits for the check before asking to switch from %s",
+      async (scenario, target, name, engine) => {
+        const { preview, check, submit } = await render(scenario);
+        let resume!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        preview.mockImplementationOnce(async (...args) => {
+          await pending;
+          return check(...args);
+        });
+        await review(target, name);
+        expect(
+          container.querySelector<HTMLButtonElement>('[role="combobox"]')
+            ?.disabled
+        ).toBe(true);
+        expect(button("Check")).toBeUndefined();
+        expect(button("Switch to " + engine)).toBeUndefined();
+        expect(container.textContent).not.toContain(`Switch to ${name}?`);
+        expect(container.textContent).toContain("Checking this Mac");
+        await act(async () => resume());
+        expect(preview).toHaveBeenCalledTimes(1);
+        expect(submit).not.toHaveBeenCalled();
+        expect(container.textContent).toContain(`Switch to ${name}?`);
+        expect(button("Switch to " + engine)?.disabled).toBe(false);
+      }
+    );
     it("applies GGUF hardware changes directly even when MLX is available", async () => {
       const { preview, submit } = await render("from-gguf");
       await selectProcessing("GGUF on CPU");
@@ -203,6 +217,8 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
       "1 source"
     );
     expect(button("Switch to MLX")).toBeUndefined();
+    if (screen === "settings")
+      expect(container.textContent).not.toContain("Switch to MLX on Metal?");
     expect(container.textContent).not.toContain("You’ll keep");
     await click("Go back");
     expect(submit).not.toHaveBeenCalled();

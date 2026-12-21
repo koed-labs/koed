@@ -184,6 +184,7 @@ export function AccelerationSettings({
     if (review?.error) return "Switch unavailable";
     if (review?.plan) return "Ready to switch";
     if (busy) return "Applying change…";
+    if (switchTarget) return "Ready to check";
     if (changed) return "Ready to apply";
     const embedding = snapshot?.embedding;
     if (embedding?.state === "ready" && embedding.backend) {
@@ -217,8 +218,8 @@ export function AccelerationSettings({
     if (operation?.state === "cancelled") return operation.message;
     if (switchTarget) {
       return snapshot?.runtimeEpoch === "stopped"
-        ? "Apply checks compatibility before you confirm the switch."
-        : "Apply briefly pauses local services to check compatibility.";
+        ? "Check compatibility before you confirm the switch."
+        : "Checking compatibility briefly pauses local services.";
     }
     const timing =
       snapshot?.embedding.state === "stopped"
@@ -248,7 +249,7 @@ export function AccelerationSettings({
       selectedTarget === "mlx-metal" ||
       (mlx && !mac && snapshot?.cpuTransition?.allowed && choice === "auto")
     )
-      return "MLX uses Metal to process memories on your Mac.";
+      return "MLX is the recommended way to process memories on your Mac.";
     if (mlx && !mac)
       return (
         snapshot?.cpuTransition?.reason ??
@@ -383,7 +384,9 @@ export function AccelerationSettings({
         )}
         {review ? (
           <div className="acceleration-switch">
-            <strong>Switch to {targetName[review.target]}?</strong>
+            {review.choice && (
+              <strong>Switch to {targetName[review.target]}?</strong>
+            )}
             <span role={review.error ? "alert" : "status"}>
               {review.detail}
             </span>
@@ -474,7 +477,7 @@ export function AccelerationSettings({
                     });
                   }}
                 >
-                  Apply
+                  {switchTarget ? "Check" : "Apply"}
                 </Button>
               ) : null}
             </div>

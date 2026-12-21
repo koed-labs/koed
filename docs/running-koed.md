@@ -1876,10 +1876,10 @@ keeps your current runtime.
 Desktop onboarding starts with your
 current engine selected. Choose another engine and select **Review**.
 In **Settings → Hardware Acceleration**, choose **MLX on Metal**,
-**GGUF on Metal** or **GGUF on CPU** under **Processing**. Select
-**Apply**. When you change engines, Koed checks compatibility and asks
-you to confirm. Switching between CPU and Metal within GGUF applies
-the hardware change directly.
+**GGUF on Metal** or **GGUF on CPU** under **Processing**. When you
+change engines, select **Check**. Koed checks compatibility before
+asking you to confirm the switch. To change between CPU and Metal
+within GGUF, select **Apply**.
 
 Review briefly stops running local services to check the database, then
 restarts them before you decide. A stopped installation stays stopped.
