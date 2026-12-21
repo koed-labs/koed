@@ -7,7 +7,7 @@ Finding an update does not start a download or quit Koed.
 ## Install from the left rail
 
 1. When an update appears, select the download arrow in the left rail or Download in the sidebar notice.
-2. Keep working while the arrow shows download progress.
+2. Keep working while Koed downloads the update. Check the progress bar in the sidebar notice or the ring around the arrow.
 3. When the restart icon appears, finish any active work in your AI Clients.
 4. Select **Restart to update**. Koed verifies the download before pausing any
    services. If setup or repair is running, wait for it to finish, then retry.

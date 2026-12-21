@@ -11,17 +11,42 @@
   pointer-events: none;
 }
 
-/* Sidebar notice, shown app-wide while an update is available. */
+/* Pin to the sidebar itself, independent of the history row and rail icons. */
 .desktop-update-notice {
-  margin: 8px;
+  position: absolute;
+  inset: auto 10px 10px;
+  z-index: 2;
+  max-width: 320px;
+  max-height: calc(100% - 20px);
+  overflow: auto;
   padding: 12px;
   display: grid;
   gap: 8px;
   border: 1px solid var(--v1-border);
   border-radius: 12px;
-  background: var(--v1-card);
+  background: color-mix(in srgb, var(--v1-field) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 4px 16px #0002,
+    var(--v1-shadow);
   font-size: 13px;
   color: var(--v1-muted);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .desktop-update-notice {
+    background: var(--v1-field);
+    backdrop-filter: none;
+  }
+}
+/* Keep History visible when tabbing to it, without removing the notice from tab order. */
+.sidebar-history:focus-within ~ .desktop-update-notice {
+  opacity: 0;
+  pointer-events: none;
+}
+/* Don't stack two popups over the same corner. */
+.v1-navigation:has(.v1-account-badge[data-popup-open]) .desktop-update-notice,
+.v1-home-tour-inline ~ .desktop-update-notice {
+  display: none;
 }
 .desktop-update-notice header {
   display: flex;
@@ -41,6 +66,22 @@
 .desktop-update-notice p {
   margin: 0;
   line-height: 1.4;
+}
+.desktop-update-notice [data-slot="progress-label"] {
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.desktop-update-notice [data-slot="progress-value"] {
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--v1-accent-text);
+}
+.desktop-update-notice [data-slot="progress-track"] {
+  height: 6px;
+  background: var(--v1-accent-soft);
+}
+.desktop-update-notice [data-slot="progress-indicator"] {
+  background: var(--v1-accent-text);
 }
 .desktop-update-notice-close {
   display: grid;
