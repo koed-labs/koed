@@ -1810,7 +1810,9 @@ The three results cover Recall, completed work and artifact import.
 `exact_contract` and `qualified_pair` describe only the contract check.
 The command never opens a database, checks access, attests a stored row
 or authorises a switch. Unknown contracts return a nonzero exit code.
-The public policy currently has no approved cross-producer pairs.
+The release policy allows local Recall and completed work in both
+directions between MLX and GGUF on CPU or Metal. It excludes CUDA and
+cross-runtime imports.
 A separately verified local switch receipt applies only to its own database.
 
 When a verified local selection permits mixed Recall, Koed checks coverage
@@ -1865,22 +1867,25 @@ original embeddings untouched and starts no embedding jobs.
 
 #### Review a switch between GGUF and MLX
 
-The public catalog currently enables **no cross-runtime switches**.
-Each direction requires separate approval for the Mac, both runtime
-packages and the current Recall and work rules. A release can support a
-fresh MLX installation independently.
+On Apple silicon with macOS 26 or later, builds with both Mac runtimes
+offer a switch in either direction. Your installed runtime must match
+the corresponding package in the catalog. Koed keeps your memories
+and reuses verified embeddings. If Koed cannot verify all sources, it
+keeps your current runtime.
 
-On a release qualified for your Mac, Desktop onboarding starts with your
+Desktop onboarding starts with your
 current engine selected. Choose another engine and select **Review**.
-In **Settings → Hardware Acceleration**, use the review button for the
-destination under **Embedding engine**. The separate processing preference
-controls acceleration. Choosing automatic processing alone keeps GGUF.
+In **Settings → Hardware Acceleration**, choose **MLX on Metal**,
+**GGUF on Metal** or **GGUF on CPU** under **Processing**. Select
+**Apply**. When you change engines, Koed checks compatibility and asks
+you to confirm. Switching between CPU and Metal within GGUF applies
+the hardware change directly.
 
 Review briefly stops running local services to check the database, then
 restarts them before you decide. A stopped installation stays stopped.
 A newer explicit stop takes precedence. Opening Settings or inspecting the
-available destinations does not stop services. Check the verified source
-count, download and disk space. **Cancel** keeps your setup. If the check
+available destinations does not stop services. Check the download size
+and required disk space. **Cancel** keeps your setup. If the check
 fails, choose **Go back**. After confirmation, Desktop stops running
 services again for installation, then checks the active backend on restart.
 A new write can invalidate a review. Review the destination again to retry.
@@ -1937,7 +1942,8 @@ runtime cannot restore a withdrawn permission.
 
 The [one-way switch](adr/0031-verified-embedding-acceleration.md#opt-in-gguf-to-mlx-migration)
 requires separate release qualification for the exact Mac and model pair.
-The public catalog currently enables no migrations. On a qualified release,
+Current builds use the bidirectional review above. On an older release
+with one-way approval,
 stop Koed and leave processing on Automatic. Desktop onboarding starts on
 **Keep GGUF**. Choose **Switch to MLX**, then **Review**. Koed checks
 Metal availability, free space and the local index again. Review the download
@@ -1997,7 +2003,9 @@ retain their embedding identity. A CPU transition requires a compatible
 GGUF index and is blocked on an incompatible installation.
 
 For a fresh CPU install, set `KOED_EMBEDDING_ACCELERATION=cpu` consistently
-for installation and startup. For an installed MLX candidate, stop Koed and
+for installation and startup. For an MLX installation with an existing
+database, [review a switch to GGUF on CPU](#review-a-switch-between-gguf-and-mlx).
+For the earlier direct CPU path on an empty home, stop Koed and
 run `koed runtime status --provider release --json`. Review `cpuTransition`
 for additional bytes, free space, and index restrictions. A confirmed change
 is available only before a database has been initialized, with a reviewed
@@ -2015,8 +2023,8 @@ effect when the verified GGUF selection becomes active. After an interrupted
 install, inspect runtime status again. If MLX is still selected, review the
 current preview before retrying. If GGUF is active, the ordinary release
 install command finishes saving the preference without another switch.
-Choosing automatic processing again retains GGUF. Keep an initialized MLX home on
-MLX. To try CPU separately, use a fresh `KOED_HOME`. It has its own database.
+Choosing automatic processing again retains GGUF. To return to MLX,
+review a switch to `mlx-metal`.
 Never remove a database or relabel existing embeddings to allow a switch.
 
 The separate [MLX benchmark](../benchmarks/embedding-service/mlx/README.md)

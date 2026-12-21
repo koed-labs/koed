@@ -39,6 +39,7 @@ const snapshot = (): AccelerationSnapshot => ({
     reason: "Installed"
   },
   model: {
+    runtimeKind: "llama-server",
     key: "qwen3-0.6b",
     label: "Qwen3 Embedding · 0.6B",
     filename: "embedding.gguf",
@@ -95,6 +96,18 @@ describe("local processing Settings", () => {
     await act(async () => processing().click());
     await act(async () => option("GPU · CUDA").click());
   };
+  const modelRow = () => {
+    const rows = container.querySelectorAll(".acceleration-model");
+    expect(rows).toHaveLength(1);
+    return rows[0]!.textContent;
+  };
+  const applyDescription = () => {
+    const apply = button("Apply");
+    const footer = container.querySelector(".acceleration-footer-message")!;
+    expect(apply.hasAttribute("aria-label")).toBe(false);
+    expect(apply.getAttribute("aria-describedby")).toBe(footer.id);
+    return footer.textContent;
+  };
   it.each([true, false])(
     "requires an allowed MLX transition and a deliberate CPU confirmation (allowed %s)",
     async (allowed) => {
@@ -102,6 +115,13 @@ describe("local processing Settings", () => {
       value.preference = "auto";
       value.hardware.backend = "metal";
       value.model.runtimeKind = "swift-mlx";
+      value.model.label = "Qwen3 Embedding · 0.6B · MLX 8-bit";
+      value.embedding = {
+        runtimeKind: "swift-mlx",
+        state: "ready",
+        backend: "metal",
+        fallbackReason: null
+      };
       value.cpuTransition = {
         allowed,
         downloadBytes: 100 * 1048576,
@@ -109,19 +129,29 @@ describe("local processing Settings", () => {
         reason: allowed ? "CPU requires GGUF." : "Keep this index on MLX."
       };
       const api = await render(value);
-      expect(container.textContent).toContain(value.cpuTransition.reason);
-      expect(container.textContent).toContain("100 MiB");
-      expect(container.textContent).toContain("200 MiB free");
+      if (allowed) expect(container.textContent).not.toContain("GGUF");
+      else expect(container.textContent).toContain(value.cpuTransition.reason);
+      expect(modelRow()).toContain("MLX 8-bit");
+      expect(modelRow()).toContain("Using Swift MLX · Metal");
+      expect(container.querySelector(".acceleration-download")).toBeNull();
       await act(async () => processing().click());
       await act(async () => option("CPU").click());
       expect(api.apply).not.toHaveBeenCalled();
-      const confirm = button("Install GGUF and switch to CPU");
       if (!allowed) {
-        expect(confirm).toBeUndefined();
+        expect(modelRow()).toContain("MLX 8-bit");
+        expect(container.querySelector(".acceleration-download")).toBeNull();
         expect(button("Apply").disabled).toBe(true);
         return;
       }
-      await act(async () => confirm.click());
+      expect(modelRow()).toContain("GGUF Q8_0");
+      expect(modelRow()).not.toContain("MLX");
+      expect(container.textContent).toContain(value.cpuTransition.reason);
+      expect(modelRow()).toContain("100 MiB");
+      expect(modelRow()).toContain("Requires 200 MiB free");
+      expect(applyDescription()).toBe(
+        "Installs GGUF and switches to CPU. Local services will restart."
+      );
+      await act(async () => button("Apply").click());
       expect(api.apply).toHaveBeenCalledWith({
         preference: "cpu",
         installCuda: false,
@@ -130,6 +160,66 @@ describe("local processing Settings", () => {
       });
     }
   );
+  it("previews cached GGUF without a download or a claim that CPU is running", async () => {
+    const value = snapshot();
+    value.preference = "auto";
+    value.hardware.backend = "metal";
+    value.model.runtimeKind = "swift-mlx";
+    value.cpuTransition = {
+      allowed: true,
+      downloadBytes: 0,
+      requiredFreeBytes: 128 * 1048576,
+      reason: "CPU uses GGUF."
+    };
+    const api = await render(value);
+    await act(async () => processing().click());
+    await act(async () => option("CPU").click());
+    expect(modelRow()).toContain("GGUF Q8_0");
+    expect(modelRow()).toContain("Ready to apply");
+    expect(applyDescription()).toBe(
+      "Switches to CPU using GGUF. Applies when services next start."
+    );
+    expect(container.querySelector(".acceleration-download")).toBeNull();
+    await act(async () => processing().click());
+    await act(async () => option("GPU · Metal").click());
+    expect(modelRow()).toContain("MLX 8-bit");
+    expect(modelRow()).not.toContain("GGUF");
+    expect(button("Apply").hasAttribute("aria-describedby")).toBe(false);
+    expect(api.apply).not.toHaveBeenCalled();
+  });
+  it("keeps the GGUF label for existing Metal installs", async () => {
+    const value = snapshot();
+    value.preference = "auto";
+    value.hardware.backend = "metal";
+    await render(value);
+    expect(modelRow()).toContain("GGUF Q8_0");
+    expect(modelRow()).not.toContain("MLX");
+  });
+  it("shows the missing CPU model without quoting the unselected CUDA download", async () => {
+    const value = snapshot();
+    value.model.present = false;
+    value.cuda.state = "missing";
+    value.cuda.downloadBytes = 300 * 1_048_576;
+    await render(value);
+    expect(modelRow()).toContain("GGUF Q8_0");
+    expect(modelRow()).toContain("Model download required");
+    expect(container.textContent).not.toContain("300 MiB");
+    expect(modelRow()).not.toContain("CUDA");
+  });
+  it("previews CPU without showing the active CUDA backend until the selection is restored", async () => {
+    const value = snapshot();
+    value.preference = "auto";
+    value.embedding = { state: "ready", backend: "cuda", fallbackReason: null };
+    const api = await render(value);
+    expect(modelRow()).toContain("Using CUDA");
+    await act(async () => processing().click());
+    await act(async () => option("CPU").click());
+    expect(modelRow()).not.toContain("CUDA");
+    expect(modelRow()).toContain("Ready to apply");
+    await chooseGpu();
+    expect(modelRow()).toContain("Using CUDA");
+    expect(api.apply).not.toHaveBeenCalled();
+  });
   it("shows the model and stopped state without claiming installed CUDA is active", async () => {
     const api = await render();
     expect(container.textContent).toContain("Qwen3 Embedding · 0.6B");
@@ -236,11 +326,14 @@ describe("local processing Settings", () => {
     value.cuda.downloadBytes = 300 * 1_048_576;
     const api = await render(value);
     expect(container.querySelector(".acceleration-download")).toBeNull();
+    expect(modelRow()).toContain("GGUF Q8_0");
+    expect(modelRow()).not.toContain("CUDA");
     await chooseGpu();
-    expect(container.textContent).toContain("300 MB");
-    expect(container.textContent).toContain("123 MB free disk space required");
-    expect(button("Apply").getAttribute("aria-label")).toBe(
-      "Apply and install CUDA"
+    expect(modelRow()).toContain("GGUF Q8_0 · CUDA");
+    expect(modelRow()).toContain("300 MiB");
+    expect(modelRow()).toContain("Requires 123 MiB free");
+    expect(applyDescription()).toBe(
+      "Installs CUDA for GPU processing. Applies when services next start."
     );
     expect(api.apply).not.toHaveBeenCalled();
     await act(async () => button("Apply").click());
@@ -315,6 +408,7 @@ describe("local processing Settings", () => {
     const api = await render(value);
     await act(async () => processing().click());
     expect(option("GPU · CUDA").getAttribute("aria-disabled")).toBe("true");
+    expect(container.querySelector(".acceleration-download")).toBeNull();
     expect(container.textContent).toContain("Not enough disk space.");
     expect(button("Apply").disabled).toBe(true);
     expect(api.apply).not.toHaveBeenCalled();
@@ -324,6 +418,8 @@ describe("local processing Settings", () => {
     value.cuda.state = "outdated";
     const api = await render(value);
     await chooseGpu();
+    expect(modelRow()).toContain("GGUF Q8_0 · CUDA");
+    expect(modelRow()).not.toContain("Using CUDA");
     expect(container.querySelector(".acceleration-download")).toBeNull();
     expect(
       container.querySelector(".acceleration-footer-message")?.textContent

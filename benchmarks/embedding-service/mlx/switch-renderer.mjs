@@ -130,13 +130,24 @@ export async function switchFromRenderer(management, plan, onboarding) {
         )
       ).click();
       (await button("Review")).click();
-    } else (await button("Review " + name)).click();
+    } else {
+      (
+        await waitFor(() => container.querySelector('[role="combobox"]'))
+      ).click();
+      (
+        await waitFor(() =>
+          [...container.querySelectorAll('[role="option"]')].find(
+            (option) => option.textContent?.trim() === name
+          )
+        )
+      ).click();
+      (await button("Apply")).click();
+    }
     const submit = await button("Switch to " + engine);
     assert(
-      container.textContent.includes(
-        plan.coverage.verified + " verified source"
-      )
+      container.textContent.includes("You’ll keep all your stored memories.")
     );
+    assert(!container.textContent.includes("verified source"));
     return submit;
   };
   try {

@@ -210,7 +210,11 @@ const run = async () => {
       await waitFor("document.body.innerText.includes('Review')");
       assert.equal(await evaluate(actionWidth), before);
       await click("Review");
-      await waitFor("document.body.innerText.includes('2 verified sources')");
+      await waitFor("document.body.innerText.includes('free space required')");
+      assert.equal(
+        await evaluate("document.body.innerText.includes('verified source')"),
+        false
+      );
       await capture("review-" + target);
       await click("Cancel");
       await waitFor(

@@ -14,9 +14,16 @@ import type {
   AccelerationChoice,
   AccelerationSnapshot
 } from "@koed-labs/server";
-import { useSwitchReview, targetName } from "../use-switch-review.js";
+import {
+  useSwitchReview,
+  targetName,
+  macProcessingChoices
+} from "../use-switch-review.js";
 import { useAcceleration } from "../use-acceleration.js";
-import { accelerationDiskRequirement } from "../acceleration-copy.js";
+import {
+  accelerationDiskRequirement,
+  accelerationSize
+} from "../acceleration-copy.js";
 import { Arrow } from "./ClientSetup.js";
 import { downloadSize, macProcessing } from "./mac-processing.js";
 import "./hardware-step.css";
@@ -226,7 +233,7 @@ export function HardwareStep({
   const download =
     bytes === null || bytes === undefined
       ? "Download size unavailable"
-      : `${Math.ceil(bytes / 1_048_576).toLocaleString()} MB`;
+      : accelerationSize(bytes);
   const disabled = busy || readOnly || !snapshot || !!status.error;
   const mac =
     metal && snapshot && choice
@@ -905,21 +912,11 @@ function ExistingMac({
   onRecheck: () => void;
   onContinue: (choice: AccelerationChoice) => void;
 }) {
-  const mlx = snapshot.model.runtimeKind === "swift-mlx";
-  const current: SwitchTarget = mlx
-    ? "mlx-metal"
-    : snapshot.preference === "cpu"
-      ? "gguf-cpu"
-      : "gguf-metal";
+  const { current, options } = macProcessingChoices(
+    snapshot,
+    switching.targets
+  );
   const [selected, setSelected] = useState<SwitchTarget>(current);
-  const options = [current, ...switching.targets];
-  if (!mlx && current === "gguf-metal") options.push("gguf-cpu");
-  else if (
-    !mlx &&
-    snapshot.hardware.state === "available" &&
-    snapshot.hardware.backend === "metal"
-  )
-    options.push("gguf-metal");
   const target = options.includes(selected) ? selected : current;
   const review = switching.targets.includes(target);
   return (

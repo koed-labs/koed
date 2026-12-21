@@ -179,7 +179,7 @@ describe("hardware onboarding", () => {
   it("defaults fresh Linux to CPU, shows reviewed bytes, and only hands off on Continue", async () => {
     const result = await render();
     expect(radio("cpu").checked).toBe(true);
-    expect(container.textContent).toContain("300 MB");
+    expect(container.textContent).toContain("300 MiB");
     expect(container.textContent).not.toContain("682 MB");
     expect(container.textContent).not.toContain(
       "Your embedding model runs on this device"

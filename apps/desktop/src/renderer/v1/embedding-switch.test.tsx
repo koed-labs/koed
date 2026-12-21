@@ -34,6 +34,7 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
       () => {}
     );
     const api = fixture.api;
+    const check = api.previewSwitch!;
     const preview = vi.spyOn(api, "previewSwitch");
     const apply = vi.spyOn(api, "apply");
     Object.defineProperty(window, "koedDesktop", {
@@ -55,13 +56,30 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
       )
     );
     expect(preview).not.toHaveBeenCalled();
-    return { preview, submit: screen === "onboarding" ? proceed : apply, api };
+    return {
+      preview,
+      check,
+      submit: screen === "onboarding" ? proceed : apply,
+      api
+    };
+  }
+  async function selectProcessing(name: string) {
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[role="combobox"]')!.click()
+    );
+    const option = [
+      ...container.querySelectorAll<HTMLElement>('[role="option"]')
+    ].find((item) => item.textContent?.trim() === name);
+    await act(async () => option!.click());
   }
   async function review(target: string, name: string) {
     if (screen === "onboarding") {
       await act(async () => radio(target).click());
       await click("Review");
-    } else await click("Review " + name);
+    } else {
+      await selectProcessing(name);
+      await click("Apply");
+    }
   }
   it.each([
     ["from-gguf", "mlx-metal", "MLX on Metal", "MLX"],
@@ -73,17 +91,57 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
       const { preview, submit } = await render(scenario);
       const current = scenario === "from-gguf" ? "gguf-metal" : "mlx-metal";
       if (screen === "onboarding") expect(radio(current).checked).toBe(true);
-      await review(target, name);
+      if (screen === "settings") {
+        expect(container.querySelector(".acceleration-switch")).toBeNull();
+        expect(button("Apply")?.disabled).toBe(true);
+        await selectProcessing(name);
+        expect(preview).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
+        expect(
+          container.querySelector(".acceleration-model")?.textContent
+        ).toContain(engine === "MLX" ? "MLX 8-bit" : "GGUF Q8_0");
+        expect(container.textContent).toContain("Apply checks compatibility");
+        await click("Apply");
+        expect(button("Apply")).toBeUndefined();
+      } else await review(target, name);
+      expect(submit).not.toHaveBeenCalled();
       expect(preview).toHaveBeenCalledWith(target, "a".repeat(64), "stopped");
-      expect(container.textContent).toContain("2 verified sources");
       expect(container.textContent).toContain(
-        engine === "MLX" ? "755 MB to download" : "Model cached"
+        "You’ll keep all your stored memories."
       );
-      expect(container.textContent).toContain("free space required");
+      expect(container.textContent).not.toContain("verified source");
+      if (screen === "settings") {
+        const model = container.querySelector(".acceleration-model")!;
+        if (engine === "MLX") {
+          expect(model.textContent).toContain("Download · 720 MiB");
+          expect(model.querySelector("small")?.textContent).toBe(
+            "Requires 1,188 MiB free"
+          );
+        } else {
+          expect(model.textContent).toContain("Ready to switch");
+          expect(model.textContent).not.toMatch(/download|MiB free/i);
+        }
+        expect(
+          container.querySelector(".acceleration-switch")?.textContent
+        ).not.toMatch(/download|MiB free/i);
+      } else {
+        expect(container.textContent).toContain(
+          engine === "MLX" ? "755 MB to download" : "Model cached"
+        );
+        expect(container.textContent).toContain("free space required");
+      }
       expect(container.textContent).not.toContain("won’t be able");
       await click("Cancel");
       expect(submit).not.toHaveBeenCalled();
       if (screen === "onboarding") expect(radio(current).checked).toBe(true);
+      else {
+        expect(button("Apply")?.disabled).toBe(true);
+        expect(
+          container.querySelector('[role="combobox"]')?.textContent
+        ).toContain(
+          scenario === "from-gguf" ? "GGUF on Metal" : "MLX on Metal"
+        );
+      }
       await review(target, name);
       expect(preview).toHaveBeenCalledTimes(2);
       await click("Switch to " + engine);
@@ -95,6 +153,49 @@ describe.each(["onboarding", "settings"])("%s runtime review", (screen) => {
       });
     }
   );
+  if (screen === "settings") {
+    it("locks the dropdown until Apply finishes checking the new engine", async () => {
+      const { preview, check, submit } = await render("from-mlx");
+      let resume!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      preview.mockImplementationOnce(async (...args) => {
+        await pending;
+        return check(...args);
+      });
+      await review("gguf-cpu", "GGUF on CPU");
+      expect(
+        container.querySelector<HTMLButtonElement>('[role="combobox"]')
+          ?.disabled
+      ).toBe(true);
+      expect(button("Apply")).toBeUndefined();
+      expect(button("Switch to GGUF")).toBeUndefined();
+      expect(container.textContent).toContain("Checking this Mac");
+      await act(async () => resume());
+      expect(preview).toHaveBeenCalledTimes(1);
+      expect(submit).not.toHaveBeenCalled();
+      expect(button("Switch to GGUF")?.disabled).toBe(false);
+    });
+    it("applies GGUF hardware changes directly even when MLX is available", async () => {
+      const { preview, submit } = await render("from-gguf");
+      await selectProcessing("GGUF on CPU");
+      await click("Apply");
+      expect(submit).toHaveBeenCalledWith({
+        preference: "cpu",
+        expectedRevision: "a".repeat(64),
+        installCuda: false
+      });
+      await selectProcessing("GGUF on Metal");
+      await click("Apply");
+      expect(submit).toHaveBeenLastCalledWith({
+        preference: "auto",
+        expectedRevision: "1".padStart(64, "0"),
+        installCuda: false
+      });
+      expect(preview).not.toHaveBeenCalled();
+    });
+  }
   it("keeps unverifiable historical sources on GGUF", async () => {
     const { submit } = await render("from-gguf&check=history");
     await review("mlx-metal", "MLX on Metal");

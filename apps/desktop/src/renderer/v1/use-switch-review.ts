@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type {
   AccelerationChoice,
+  AccelerationSnapshot,
   SwitchTarget,
   SwitchPreview
 } from "@koed-labs/server";
@@ -11,6 +12,27 @@ export const targetName = {
   "gguf-metal": "GGUF on Metal",
   "gguf-cpu": "GGUF on CPU"
 };
+
+export function macProcessingChoices(
+  snapshot: AccelerationSnapshot,
+  targets: SwitchTarget[]
+) {
+  const mlx = snapshot.model.runtimeKind === "swift-mlx";
+  const current: SwitchTarget = mlx
+    ? "mlx-metal"
+    : snapshot.preference === "cpu"
+      ? "gguf-cpu"
+      : "gguf-metal";
+  const options = [current, ...targets];
+  if (!mlx && current === "gguf-metal") options.push("gguf-cpu");
+  else if (
+    !mlx &&
+    snapshot.hardware.state === "available" &&
+    snapshot.hardware.backend === "metal"
+  )
+    options.push("gguf-metal");
+  return { current, options };
+}
 
 const size = (bytes: number) =>
   Math.ceil(bytes / 1_000_000).toLocaleString() + " MB";
@@ -81,9 +103,6 @@ export function useSwitchReview(status: ReturnType<typeof useAcceleration>) {
   const coverage = !changed && result?.coverage;
   const counts = coverage
     ? [
-        coverage.verified.toLocaleString() +
-          " verified " +
-          (coverage.verified === 1 ? "source" : "sources"),
         coverage.team && coverage.team + " Team items",
         coverage.claims && coverage.claims + " active claims"
       ]
@@ -124,6 +143,15 @@ export function useSwitchReview(status: ReturnType<typeof useAcceleration>) {
     notice,
     check,
     cancel,
-    review: { target, checking: !result, error, detail, counts, costs, choice }
+    review: {
+      target,
+      checking: !result,
+      error,
+      detail,
+      counts,
+      costs,
+      choice,
+      plan
+    }
   };
 }
