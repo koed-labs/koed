@@ -1,5 +1,19 @@
 # Koed
 
+## 1.11.0
+
+### Minor Changes
+
+- 19fe124: Koed Desktop now shows a progress bar and a single percentage in the update notice. Once Koed verifies the download, the notice offers **Restart to update**.
+
+- ec996e3: Fresh installs on Apple silicon running macOS 26 or later now default to Swift MLX when Metal, model and inference checks pass. Desktop shows MLX and CPU download sizes. Existing installs keep their current engine. You can switch between MLX and GGUF on CPU or Metal from Desktop or the CLI without re-embedding verified local memories. Koed checks compatibility before each switch. Personal Device Sync checks signed peer results separately.
+
+### Patch Changes
+
+- c29fd98: Live Conversation badges show the summary above the last captured request and reply. Each excerpt has its own placeholder. Each preview ends with one ellipsis.
+
+- c29fd98: During onboarding, Koed replaces its previous MCP Server entries and Capture Hooks in Grok Build and Codex. After Pi lists the new Koed package, Koed removes old registrations. Koed keeps unrelated configuration and hooks. Claude Code can report the entry even when the MCP Server responds slowly.
+
 ## 1.10.1
 
 ### Patch Changes
