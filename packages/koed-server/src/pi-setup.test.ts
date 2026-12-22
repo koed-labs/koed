@@ -11,7 +11,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hasStalePiPackages, reconcilePiPackages } from "./pi-profile.js";
 import * as shared from "@koed-labs/shared";
 import {
   parsePiModelListOutput,
@@ -791,3 +793,132 @@ esac
     );
   });
 });
+
+it("onboarding prunes only old Koed packages after Pi verifies the active registration", async () => {
+  const root = mkdtempSync(resolve(tmpdir(), "koed-pi-replace-"));
+  temporaryDirectories.push(root);
+  const profile = resolve(root, "custom");
+  const file = resolve(profile, "settings.json");
+  const home = resolve(root, "current");
+  const target = resolve(home, "integrations/pi");
+  const old = resolve(root, "old/integrations/pi");
+  const user = resolve(root, ".koed-dev-user/integrations/pi");
+  const source = resolve(root, "packages/mcp-server/integrations/pi");
+  const environment: NodeJS.ProcessEnv = {
+    HOME: root,
+    KOED_REPO_ROOT: root,
+    KOED_HOME: home,
+    PI_CODING_AGENT_DIR: profile,
+    KOED_PI_EXECUTABLE: process.execPath
+  };
+  mkdirSync(profile);
+  for (const dir of [source, old, user]) {
+    mkdirSync(join(dir, "extensions"), { recursive: true });
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: dir === user ? "other" : "@koed-labs/pi-integration",
+        pi: { extensions: ["./extensions/koed.mjs"] }
+      })
+    );
+    writeFileSync(join(dir, "extensions/koed.mjs"), "export {};");
+  }
+  const unrelated = [
+    "npm:koed-theme",
+    { source: "./local", extensions: ["keep"] },
+    user,
+    "../other/integrations/pi"
+  ];
+  const settings = {
+    theme: "dark",
+    packages: [
+      ...unrelated,
+      old,
+      "../.koed-dev-567/integrations/pi",
+      target,
+      "../current/integrations/pi"
+    ]
+  };
+  const before = JSON.stringify(settings);
+  writeFileSync(file, before);
+  let listed = target;
+  const run = () =>
+    setupPi(environment, ((_cmd: string, args: string[]) =>
+      spawnResult(
+        args[0] === "--version" ? "1.1.0" : args[0] === "list" ? listed : ""
+      )) as never);
+  expect(hasStalePiPackages(environment, target)).toBe(true);
+  expect((await run()).ok).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  environment.KOED_ONBOARDING_DEFER_HISTORY = "1";
+  listed = "";
+  expect((await run()).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  listed = target;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await run()).ok).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      theme: "dark",
+      packages: [...unrelated, target]
+    });
+    expect(hasStalePiPackages(environment, target)).toBe(false);
+  }
+  expect(existsSync(join(old, "extensions/koed.mjs"))).toBe(true);
+});
+
+it.each(["relative", "absolute", "file URL", "home"])(
+  "resolves Pi's bare relative registration with a %s old package",
+  (oldPath) => {
+    const profile = mkdtempSync(resolve(tmpdir(), "koed-pi-relative-"));
+    temporaryDirectories.push(profile);
+    const environment = { HOME: profile, PI_CODING_AGENT_DIR: profile };
+    const file = join(profile, "settings.json");
+    const old = "old/integrations/pi";
+    const current = "new/integrations/pi";
+    const target = resolve(profile, current);
+    for (const dir of [old, current]) {
+      mkdirSync(resolve(profile, dir), { recursive: true });
+      writeFileSync(
+        resolve(profile, dir, "package.json"),
+        JSON.stringify({
+          name: "@koed-labs/pi-integration",
+          pi: { extensions: ["./extensions/koed.mjs"] }
+        })
+      );
+    }
+    const keep = [
+      "other/integrations/pi",
+      "npm:theme",
+      "file://remote-host/.koed/integrations/pi",
+      pathToFileURL(resolve(profile, "other/integrations/pi")).href,
+      "~/other/integrations/pi",
+      "git:github.com/user/.koed-dev/integrations/pi",
+      {
+        source: "https://example.com/.koed/integrations/pi",
+        extensions: ["keep"]
+      },
+      oldPath === "relative"
+        ? current
+        : { source: current, extensions: ["./extensions/koed.mjs"] }
+    ];
+    const previous = {
+      relative: old,
+      absolute: resolve(profile, old),
+      "file URL": pathToFileURL(resolve(profile, old)).href,
+      home: `~/${old}`
+    }[oldPath];
+    writeFileSync(
+      file,
+      JSON.stringify({ theme: "dark", packages: [previous, ...keep] })
+    );
+    expect(hasStalePiPackages(environment, target)).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      reconcilePiPackages(environment, target);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        theme: "dark",
+        packages: keep
+      });
+      expect(hasStalePiPackages(environment, target)).toBe(false);
+    }
+  }
+);

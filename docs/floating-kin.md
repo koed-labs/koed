@@ -71,9 +71,11 @@ look, the widget uses it. Otherwise it shows the default Project Kin.
 Click a Conversation chip to see its captured context on the same surface,
 without reopening the Koed window from the desktop overlay. The dialog shows
 when the Conversation was last captured and, when available, its title, Project,
-and short excerpts of the latest captured request and reply. A reply captured
-before the latest request is labeled **Previous captured reply**. The preview
-uses no model and does not indicate whether the AI Client is still working.
+and short excerpts of the latest captured request and reply. The summary card
+appears above **Last Captured Request** and **Last Captured Reply**. Each
+excerpt has its own loading placeholder and ends with an ellipsis. A reply
+that predates the latest request is marked **Before this request**. The
+preview uses no model and does not indicate whether the AI Client is still working.
 Click the Conversation title to open that Conversation in Koed Desktop. From
 the desktop overlay this brings the Koed window forward first.
 Choose **Summarize conversation** for a brief on the latest captured work.

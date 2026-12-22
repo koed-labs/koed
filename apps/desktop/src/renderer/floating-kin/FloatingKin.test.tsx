@@ -338,8 +338,9 @@ describe("Floating Kin", () => {
       "Release tooling",
       "Captured 12s ago",
       "Which checks are outstanding?",
-      "Previous captured reply",
-      "The typecheck passed."
+      "Last Captured Reply",
+      "Before this request",
+      "The typecheck passed…"
     ]) {
       expect(panel.textContent).toContain(text);
     }
@@ -384,6 +385,56 @@ describe("Floating Kin", () => {
     expect(bridge.summarize).not.toHaveBeenCalled();
   });
 
+  it("keeps the summary above both labelled excerpts as the preview loads", async () => {
+    await import("../v1/conversation/ConversationSummaryCard.js");
+    bridge.onPresentation = (listener) => {
+      listener({ placement: "desktop", revision: 7 });
+      return () => {};
+    };
+    bridge.openSummarySettings = vi.fn();
+    bridge.recentConversationSummary = {
+      read: vi.fn(async () => ({
+        summary: answered,
+        hasNewEvidence: false,
+        hasModelChanged: false,
+        newEvidenceCount: 0
+      })),
+      refresh: vi.fn()
+    };
+    const fresh = deferred<Awaited<ReturnType<FloatingKinBridge["preview"]>>>();
+    vi.mocked(bridge.preview).mockReturnValueOnce(fresh.promise);
+    await render();
+    await click("Conversation 1");
+    await act(async () => vi.dynamicImportSettled());
+    const panel = mount.querySelector('[role="dialog"]')!;
+    const card = panel.querySelector(".v1-conversation-summary.is-popover")!;
+    const sections = [...panel.querySelectorAll(".fk-preview")];
+    expect(card.nextElementSibling).toBe(sections[0]);
+    expect(sections[0]?.nextElementSibling).toBe(sections[1]);
+    expect(
+      sections.map((section) => section.querySelector("h3")?.textContent)
+    ).toEqual(["Last Captured Request", "Last Captured Reply"]);
+    for (const section of sections) {
+      expect(section.getAttribute("aria-busy")).toBe("true");
+      expect(section.querySelector(".fk-preview-loading")).not.toBeNull();
+    }
+    await act(async () =>
+      fresh.resolve({
+        title: "Ready",
+        projectName: null,
+        request: { text: "**Run** the tests...", occurredAt: asOf },
+        reply: { text: "Running…", occurredAt: asOf }
+      })
+    );
+    expect(card.nextElementSibling).toBe(sections[0]);
+    expect(sections[0]?.nextElementSibling).toBe(sections[1]);
+    expect(
+      sections.map((section) => section.querySelector("p")?.textContent)
+    ).toEqual(["Run the tests…", "Running…"]);
+    expect(panel.querySelector(".fk-preview-loading")).toBeNull();
+    expect(panel.textContent).not.toContain("Before this request");
+  });
+
   it("keeps the latest captured request and reply beside the shared summary during a refresh", async () => {
     await import("../v1/conversation/ConversationSummaryCard.js");
     bridge.onPresentation = (listener) => {
@@ -415,7 +466,7 @@ describe("Floating Kin", () => {
     const snippets = [...panel.querySelectorAll(".fk-preview")];
     expect(
       snippets.map((section) => section.querySelector("p")?.textContent)
-    ).toEqual(["Which checks are outstanding?", "The typecheck passed."]);
+    ).toEqual(["Which checks are outstanding?…", "The typecheck passed…"]);
     expect(card.textContent).toContain(answered.captured);
     expect(card.textContent).toContain("1 item since summary");
     expect(
@@ -448,7 +499,15 @@ describe("Floating Kin", () => {
     });
     await render();
     await click("Conversation 1");
-    expect(mount.textContent).toContain("Old request");
+    expect(mount.textContent).toContain("Old request…");
+    expect(mount.textContent).toContain("No reply captured yet.");
+    expect(mount.querySelectorAll(".fk-preview-loading")).toHaveLength(1);
+    expect(
+      mount
+        .querySelector(".fk-preview-loading")
+        ?.closest("section")
+        ?.querySelector("h3")?.textContent
+    ).toBe("Last Captured Reply");
     await click("Close summary");
     const fresh = deferred<Awaited<ReturnType<FloatingKinBridge["preview"]>>>();
     vi.mocked(bridge.preview).mockReturnValueOnce(fresh.promise);
@@ -493,6 +552,17 @@ describe("Floating Kin", () => {
     await act(async () => fresh.resolve(null));
     expect(mount.querySelector(".fk-preview-loading")).toBeNull();
     expect(mount.textContent).not.toContain("Old request in A");
+  });
+
+  it("stops showing loading blocks when the preview read fails", async () => {
+    vi.mocked(bridge.preview).mockRejectedValueOnce(new Error("Unavailable"));
+    await render();
+    await click("Conversation 1");
+    expect(mount.querySelector(".fk-panel .fk-skeleton")).toBeNull();
+    expect(mount.textContent).not.toContain("Loading captured context…");
+    expect(mount.querySelector("#fk-panel-title")?.textContent).toBe(
+      "Conversation"
+    );
   });
 
   it("shows a summary's error instead of the loading note while the preview loads", async () => {

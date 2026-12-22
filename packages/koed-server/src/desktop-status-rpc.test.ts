@@ -93,6 +93,17 @@ const runSetup = async (
 };
 
 describe("private Desktop AI Client setup", () => {
+  it.each(["setup-pi", "repair-pi"])(
+    "forwards onboarding mode for %s",
+    async (action) => {
+      const { environment, capability } = await runSetup(action, true);
+      expect(setup.pi).toHaveBeenLastCalledWith(
+        { ...environment, KOED_ONBOARDING_DEFER_HISTORY: "1" },
+        undefined,
+        { desktopRuntimeCapability: capability }
+      );
+    }
+  );
   it.each([
     ["setup", "cli"],
     ["repair", "cli"],

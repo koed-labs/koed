@@ -1,3 +1,4 @@
+import { hasStalePiPackages } from "./pi-profile.js";
 import { manageGrokBuild } from "./grok-build-product.js";
 import { supportsGrokBuild } from "./grok-build-platform.js";
 import type { KoedAppRuntime } from "./app-runtime.js";
@@ -30,6 +31,7 @@ import {
 } from "./app-runtime.js";
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
+import { stripUnmarkedCodexBlock } from "./codex-config-block.mjs";
 import { parseCodexOwnershipBlock } from "./codex-ownership-marker.js";
 import { bundledEmbeddingDiagnostics } from "./acceleration-health.js";
 import { installedEmbeddingRuntime } from "./embedding-selection.js";
@@ -61,6 +63,7 @@ import {
   CLAUDE_HOOK_EVENTS,
   claudeAuthenticationState,
   claudeMcpEntryIsKoedOwned,
+  lookupClaudeMcp,
   claudeProcessEnvironment,
   hasClaudeKoedHook,
   isSupportedClaudeCodeVersion,
@@ -668,7 +671,13 @@ export const inspectClaudeCode = async (
     (eventName) =>
       !hasClaudeKoedHook(settings.hooks?.[eventName], runtime.captureHook)
   );
-  const mcp = runClaude(["mcp", "get", mcpName], 10_000);
+  const mcp = lookupClaudeMcp(
+    deps.spawnSync,
+    executable,
+    mcpName,
+    childEnvironment,
+    environment
+  );
   if (
     !mcp.error &&
     mcp.status === 0 &&
@@ -1345,13 +1354,26 @@ export const inspectCodex = async (
   const mcpEnvBlock = tomlSection(ownedBlock, `mcp_servers.${mcpName}.env`);
   const configured = ownership.kind === "valid" && Boolean(mcpBlock);
   if (!configured) {
+    let existingIntegration = false;
+    try {
+      existingIntegration =
+        ownership.kind === "absent" &&
+        /^[A-Za-z0-9_-]+$/.test(mcpName) &&
+        stripUnmarkedCodexBlock(content, mcpName) !== content;
+    } catch {
+      // An unrelated server with this name is not a Koed installation.
+    }
     try {
       const installation = inspectCodexInstallation(environment, deps);
       return {
         ...notConfigured(
           "Codex is installed but Koed is not configured in Codex.",
           "Run the Codex-specific setup action.",
-          { ...installation, codexConfigPath }
+          {
+            ...installation,
+            codexConfigPath,
+            ...(existingIntegration ? { existingIntegration } : {})
+          }
         ),
         configured: false,
         detected: true
@@ -3552,6 +3574,15 @@ export const collectKoedServerStatus = async (
   const codexStatus = withCaptureConnection("codex", codex);
   const claudeCodeStatus = withCaptureConnection("claude", claudeCode);
   const piStatus = withCaptureConnection("pi", pi);
+  if (
+    piStatus.detected &&
+    hasStalePiPackages(
+      runtimeEnvironment,
+      resolve(paths.koedHome, "integrations/pi")
+    )
+  ) {
+    piStatus.details = { ...piStatus.details, existingIntegration: true };
+  }
   const antigravityStatus = withCaptureConnection("antigravity", antigravity);
   const antigravityAppStatus = withCaptureConnection(
     "antigravity-app",

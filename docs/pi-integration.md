@@ -90,6 +90,15 @@ CLI expose protected setup, check, repair, and remove actions. Removal deletes
 only Koed's stable package and registry entry. The next ordinary `pi` startup
 loads the integration; no wrapper or separate extension command is needed.
 
+During Desktop onboarding, Koed checks the active global profile for older
+Koed packages. Koed resolves local paths relative to the profile's
+`settings.json` file, including paths Pi saves without a leading `./`. It also
+resolves `file://` URLs and expands `~/` to the user's home directory.
+Once Pi lists the new package, Koed removes duplicate
+registrations and stale references to Koed packages, including missing
+packages under standard Koed development homes. It keeps unrelated packages
+and settings and leaves files in other Koed homes in place.
+
 Koed canonicalizes the Pi executable before invoking it. On Windows, npm command shims are resolved to the verifiable Pi Node entry point and are never passed directly to process-spawn APIs. Koed passes a bounded
 setup environment containing profile/system essentials plus `KOED_HOME`, not
 Koed API Tokens, database credentials, or provider keys. Setup checks model

@@ -385,7 +385,9 @@ export function hasKoedInstallation(
   if (!status || status.diagnostic) return false;
   return providers.some((id) => {
     if (id === "grok-build")
-      return grokEntries(status).some((entry) => entry.configured);
+      return grokEntries(status).some(
+        (entry) => entry.configured || entry.existingIntegration
+      );
     if (id === "antigravity") {
       const integration = antigravityIntegrationStatus(status);
       return integration?.configured || integration?.details.needsRepair;
@@ -398,7 +400,10 @@ export function hasKoedInstallation(
         claude?.details?.mcpEntryConflict === true
       );
     }
-    return status[id]?.configured;
+    return (
+      status[id]?.configured ||
+      status[id]?.details?.existingIntegration === true
+    );
   });
 }
 
@@ -457,6 +462,11 @@ export function clientCommand(
     if (integration?.details.captureConnected) return "check_antigravity";
     return integration?.configured ? "repair_antigravity" : "setup_antigravity";
   }
+  if (
+    (id === "pi" || id === "codex") &&
+    status?.[id]?.details?.existingIntegration === true
+  )
+    return `repair_${id}` as const;
   const client = status?.aiClients?.[id];
   const missingRegistration = client?.capabilities.some((c) =>
     c.diagnostics.some((d) => d.code === "instance_not_registered")

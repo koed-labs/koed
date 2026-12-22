@@ -19,6 +19,7 @@ import {
   piExecutableSearchDirectories,
   piExecutableSearchPath
 } from "@koed-labs/shared";
+import { reconcilePiPackages } from "./pi-profile.js";
 import { installPiPackageTransaction } from "./pi-package-transaction.mjs";
 import { resolveKoedServerPaths } from "./paths.js";
 import {
@@ -548,6 +549,8 @@ export const setupPi = async (
           configHome: environment.PI_CODING_AGENT_DIR
         });
         if (!registered) registrationError = "Pi registration failed.";
+        else if (environment.KOED_ONBOARDING_DEFER_HISTORY === "1")
+          reconcilePiPackages(environment, target);
       } catch (error) {
         registrationError =
           error instanceof Error ? error.message : String(error);

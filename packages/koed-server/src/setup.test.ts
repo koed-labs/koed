@@ -1,3 +1,4 @@
+import { renderCodexBlock } from "./codex-config-block.mjs";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   removeCodexIntegration,
   repairCodexIntegration,
@@ -1505,4 +1506,237 @@ describe("Codex setup wrapper", () => {
       "http://localhost:43300"
     );
   });
+});
+
+function codexOnboardingFixture() {
+  const root = tempDir();
+  mkdirSync(resolve(root, "config"));
+  writeFileSync(
+    resolve(root, "config/local-app-credential.json"),
+    JSON.stringify({ apiToken: "local" })
+  );
+  writeMcpRuntimeArtifacts(root);
+  const config = resolve(root, "config.toml");
+  const writes = vi.fn(writeFileSync);
+  const repair = () =>
+    repairCodexIntegration({
+      environment: {
+        KOED_HOME: root,
+        KOED_REPO_ROOT: root,
+        CODEX_HOME: root,
+        CODEX_CONFIG_PATH: config,
+        KOED_ONBOARDING_DEFER_HISTORY: "1"
+      },
+      writeFileSync: writes,
+      resolveCodexExecutable: () => process.execPath,
+      registerAiClient: () => true
+    });
+  const previous = renderCodexBlock({
+    nodeCommand: "node",
+    mcpName: "koed",
+    mcpCliPath: resolve(root, "old/mcp-server/dist/cli.js"),
+    captureHookPath: resolve(root, "old/mcp-server/dist/capture-hook.js"),
+    koedHome: resolve(root, "old")
+  }).replace(/^# (>>>|<<<) koed$/gm, "");
+  const other =
+    '# keep this\n[mcp_servers.koed_tools]\ncommand = "unrelated"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "mine"\n';
+  return {
+    config,
+    instructions: resolve(root, "AGENTS.md"),
+    repair,
+    writes,
+    previous,
+    other
+  };
+}
+
+it.each([
+  'mcp_servers.koed.command = "unrelated"\nmcp_servers.koed.args = ["one"]',
+  '[mcp_servers]\nkoed = { command = "unrelated", args = ["one"] }',
+  'mcp_servers = { "koed" = { command = "unrelated" } }',
+  '[mcp_servers."koed"]\ncommand = "unrelated"',
+  "hooks = { Stop = [] }",
+  "invalid = ["
+])(
+  "rejects conflicting Codex TOML before writing either profile file: %s",
+  async (input) => {
+    const { config, instructions, repair, writes } = codexOnboardingFixture();
+    writeFileSync(config, input);
+    writeFileSync(instructions, "User instructions\n");
+    expect(await repair()).toMatchObject({
+      ok: false,
+      state: "needs_attention"
+    });
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+    expect(readFileSync(instructions, "utf8")).toBe("User instructions\n");
+  }
+);
+
+it("onboarding replaces unmarked Codex tables and hooks and preserves other entries", async () => {
+  const { config, repair, previous, other } = codexOnboardingFixture();
+  writeFileSync(config, other + previous + '[other]\nfoo = "bar"\n');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await repair()).ok).toBe(true);
+    const result = readFileSync(config, "utf8");
+    expect(result).toContain(other);
+    expect(result).toContain('[other]\nfoo = "bar"');
+    expect(result).not.toContain("old/mcp-server");
+    expect(result.split("[mcp_servers.koed]")).toHaveLength(2);
+    expect(result.split("capture-hook.js")).toHaveLength(8);
+  }
+  for (const collision of [
+    '[mcp_servers.koed]\ncommand = "unrelated"\n',
+    previous.replace("enabled = true", "enabled = false")
+  ]) {
+    writeFileSync(config, other + collision);
+    expect((await repair()).ok).toBe(false);
+    expect(readFileSync(config, "utf8")).toBe(other + collision);
+  }
+});
+
+it.each(["hooks only", "different server runtime"])(
+  "onboarding keeps one current Codex hook per event with %s",
+  async (scenario) => {
+    const { config, repair, previous, other } = codexOnboardingFixture();
+    const input =
+      scenario === "hooks only"
+        ? previous.slice(previous.indexOf("[[hooks."))
+        : previous.replace(
+            "old/mcp-server/dist/cli.js",
+            "new/mcp-server/dist/cli.js"
+          );
+    const neighbor =
+      '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "keep"\n';
+    writeFileSync(config, other + input + neighbor);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await repair()).ok).toBe(true);
+      const result = readFileSync(config, "utf8");
+      expect(result).toContain(other);
+      expect(result).toContain(neighbor);
+      expect(result).not.toContain("old/mcp-server");
+      const events = result
+        .split("[[hooks.")
+        .filter((block) => block.includes("capture-hook.js"))
+        .map((block) => block.split(".")[0]);
+      expect(events).toEqual([
+        "PreToolUse",
+        "SessionStart",
+        "UserPromptSubmit",
+        "PostToolUse",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop"
+      ]);
+    }
+  }
+);
+
+it.each(["edited timeout", "extra command"])(
+  "onboarding leaves an ambiguous Codex hook untouched: %s",
+  async (scenario) => {
+    const { config, repair, previous, other, writes } =
+      codexOnboardingFixture();
+    const hooks = previous.slice(previous.indexOf("[[hooks."));
+    const input =
+      other +
+      (scenario === "edited timeout"
+        ? hooks.replace("timeout = 10", "timeout = 17")
+        : hooks +
+          '[[hooks.SubagentStop.hooks]]\ntype = "command"\ncommand = "mine"\n');
+    writeFileSync(config, input);
+    expect((await repair()).ok).toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+  }
+);
+
+it.each(["alone", "with unrelated entries"])(
+  "onboarding recovers after codex mcp remove leaves the hooks and closing marker: %s",
+  async (scenario) => {
+    const { config, repair, other } = codexOnboardingFixture();
+    const kept = scenario === "alone" ? "" : other;
+    writeFileSync(config, kept);
+    expect((await repair()).ok).toBe(true);
+    const installed = readFileSync(config, "utf8");
+    // Codex removes the server tables together with the opening marker.
+    const removed =
+      kept + installed.slice(installed.indexOf("[[hooks.PreToolUse]]"));
+    expect(removed).not.toContain("# >>> koed");
+    writeFileSync(config, removed);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await repair()).ok).toBe(true);
+      const result = readFileSync(config, "utf8");
+      expect(result).toContain(kept);
+      expect(result.split("[mcp_servers.koed]")).toHaveLength(2);
+      expect(result.split("# >>> koed")).toHaveLength(2);
+      expect(result.split("# <<< koed")).toHaveLength(2);
+      expect(result.split("capture-hook.js")).toHaveLength(8);
+    }
+
+    // Removal must work from the same state.
+    writeFileSync(config, removed);
+    const root = resolve(config, "..");
+    expect(
+      removeCodexIntegration({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          CODEX_HOME: root,
+          CODEX_CONFIG_PATH: config
+        }
+      }).ok
+    ).toBe(true);
+    expect(readFileSync(config, "utf8").trim()).toBe(kept.trim());
+  }
+);
+
+it.each(["missing hook", "edited hook", "unrelated server", "second marker"])(
+  "onboarding rejects an ambiguous orphaned closing marker: %s",
+  async (scenario) => {
+    const { config, repair, previous, writes } = codexOnboardingFixture();
+    const hooks = previous.slice(previous.indexOf("[[hooks.")).trimEnd();
+    const input =
+      {
+        "missing hook": hooks.slice(hooks.indexOf("[[hooks.SessionStart]]")),
+        "edited hook": hooks.replace("timeout = 10", "timeout = 17"),
+        "unrelated server": `mcp_servers.koed.command = "unrelated"\n${hooks}`,
+        "second marker": `# <<< koed\n${hooks}`
+      }[scenario] + "\n# <<< koed\n";
+    writeFileSync(config, input);
+    expect((await repair()).ok).toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+  }
+);
+
+it.each(["event table", "hooks table", "marked profile"])(
+  "onboarding reports an inline Koed hook instead of adding a duplicate: %s",
+  async (scenario) => {
+    const { config, repair, previous, writes } = codexOnboardingFixture();
+    const command = /^command = (.*capture-hook.*)$/m.exec(previous)![1];
+    const inline = `hooks = [{type = "command", command = ${command}, timeout = 30}]`;
+    let input = `[[hooks.Stop]]\n${inline}\n`;
+    if (scenario === "hooks table") input = `[hooks]\nStop = [{${inline}}]\n`;
+    if (scenario === "marked profile") {
+      expect((await repair()).ok).toBe(true);
+      input += readFileSync(config, "utf8");
+      writes.mockClear();
+    }
+    writeFileSync(config, input);
+    const result = await repair();
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain("Codex Capture Hook");
+    expect(writes).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(input);
+  }
+);
+
+it("onboarding keeps unrelated inline hooks", async () => {
+  const { config, repair } = codexOnboardingFixture();
+  const input =
+    '[[hooks.Stop]]\nhooks = [{type = "command", command = "mine"}]\n';
+  writeFileSync(config, input);
+  expect((await repair()).ok).toBe(true);
+  expect(readFileSync(config, "utf8")).toContain(input);
 });

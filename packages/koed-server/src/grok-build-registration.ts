@@ -71,7 +71,9 @@ function parse(text: string | null) {
   }
 }
 
-export function grokBuildFiles(spec: GrokBuildRegistrationSpec) {
+export function grokBuildFiles(
+  spec: Pick<GrokBuildRegistrationSpec, "profile" | "installation">
+) {
   return spec.installation === "cli"
     ? {
         mcp: path.join(spec.profile, "config.toml"),
@@ -109,23 +111,125 @@ function tomlBlock({ command, args, env }: McpEntry) {
   return [...lines, "# <<< Koed Grok Build MCP", ""].join("\n");
 }
 
-function cliFiles(
-  spec: GrokBuildRegistrationSpec,
-  before: GrokBuildFiles,
-  install: boolean
+// Recognize only the shapes emitted by registrationSpec. Never execute the
+// previous command or rely on the old runtime still being on disk.
+const absolute = z.string().refine((value) => path.isAbsolute(value));
+const generatedMcp = z.strictObject({
+  command: absolute,
+  args: z.tuple([
+    absolute.refine((value) => value.endsWith("/mcp-server/dist/cli.js"))
+  ]),
+  env: z.strictObject({
+    KOED_HOME: absolute,
+    KOED_GROK: z.enum(["cli", "desktop"]),
+    ELECTRON_RUN_AS_NODE: z.literal("1").optional()
+  })
+});
+
+function generatedHook(command: unknown, installation: GrokBuildInstallation) {
+  if (typeof command !== "string") return false;
+  const match =
+    /^(?:ELECTRON_RUN_AS_NODE=1 )?'\/(?:[^']|'\\'')+' '\/(?:[^']|'\\'')*\/mcp-server\/dist\/capture-hook\.js' '--source=grok-build-(cli|desktop)' '--koed-home' '\/(?:[^']|'\\'')+'$/.exec(
+      command
+    );
+  return match?.[1] === installation;
+}
+
+// Parse the few generated assignments, then require an exact round trip.
+// A user edit anywhere inside the marked block remains a conflict.
+function previousCliBlock(text: string) {
+  const start = text.indexOf("\n" + marker + "\n");
+  if (start < 0 || /"""|'''/.test(text)) return;
+  const end = text.indexOf("\n# <<< Koed Grok Build MCP\n", start);
+  if (end < 0) return;
+  const lines = text.slice(start, end).split("\n");
+  const read = (key: string): unknown => {
+    const prefix = key + " = ";
+    const line = lines.find((line) => line.startsWith(prefix));
+    return line && JSON.parse(line.slice(prefix.length));
+  };
+  const parsed = generatedMcp.safeParse({
+    command: read("command"),
+    args: read("args"),
+    env: {
+      KOED_HOME: read("KOED_HOME"),
+      KOED_GROK: read("KOED_GROK"),
+      ...(lines.some((line) => line.startsWith("ELECTRON_RUN_AS_NODE = "))
+        ? { ELECTRON_RUN_AS_NODE: read("ELECTRON_RUN_AS_NODE") }
+        : {})
+    }
+  });
+  if (!parsed.success || parsed.data.env.KOED_GROK !== "cli") return;
+  const block = tomlBlock(parsed.data);
+  return text.startsWith(block, start) ? block : undefined;
+}
+
+export function hasGrokBuildEntry(
+  installation: GrokBuildInstallation,
+  files: GrokBuildFiles
 ) {
-  const hooks = {
+  if (installation === "cli")
+    return (
+      !!previousCliBlock(files.mcp ?? "") ||
+      !!previousCliHook(parse(files.hooks))
+    );
+  const servers = object.safeParse(parse(files.mcp).mcpServers).data;
+  const hooks = object.safeParse(parse(files.hooks).hooks).data;
+  return (
+    generatedMcp.safeParse(servers?.koed).data?.env.KOED_GROK === "desktop" ||
+    desktopEvents.some((event) => {
+      const entries = hooks?.[event];
+      return (
+        Array.isArray(entries) &&
+        entries.some((entry: unknown) =>
+          generatedHook(object.safeParse(entry).data?.command, "desktop")
+        )
+      );
+    })
+  );
+}
+
+function previousCliHook(existing: Record<string, unknown>) {
+  const stop = object.safeParse(existing.hooks).data?.Stop;
+  const command = z
+    .tuple([z.object({ hooks: z.tuple([z.object({ command: z.string() })]) })])
+    .safeParse(stop).data?.[0].hooks[0].command;
+  return (
+    !!command &&
+    generatedHook(command, "cli") &&
+    isDeepStrictEqual(existing, cliHooks(command))
+  );
+}
+
+function cliHooks(command: string) {
+  return {
     hooks: Object.fromEntries(
       Object.keys(cliEvents).map((event) => [
         event,
-        [{ hooks: [{ type: "command", command: spec.hookCommand }] }]
+        [{ hooks: [{ type: "command", command }] }]
       ])
     )
   };
-  if (before.hooks !== null && !isDeepStrictEqual(parse(before.hooks), hooks))
-    return conflict();
+}
+
+function cliFiles(
+  spec: GrokBuildRegistrationSpec,
+  before: GrokBuildFiles,
+  install: boolean,
+  onboarding: boolean
+) {
+  const hooks = cliHooks(spec.hookCommand);
+  const existing = parse(before.hooks);
+  const sameHooks = isDeepStrictEqual(existing, hooks);
+  if (before.hooks !== null && !sameHooks) {
+    if (!onboarding || !previousCliHook(existing)) return conflict();
+  }
   const block = tomlBlock(spec.mcp);
-  const current = before.mcp ?? "";
+  let current = before.mcp ?? "";
+  if (onboarding && !current.includes(block)) {
+    const prior = previousCliBlock(current);
+    if (prior) current = current.replace(prior, () => block);
+  }
   const remainder = current.replace(block, "");
   if (remainder.includes(marker)) return conflict();
   if (
@@ -138,22 +242,26 @@ function cliFiles(
     return { mcp: present ? remainder || null : before.mcp, hooks: null };
   return {
     mcp: present ? current : current + block,
-    hooks: before.hooks ?? json(hooks)
+    hooks: sameHooks ? before.hooks : json(hooks)
   };
 }
 
 function desktopFiles(
   spec: GrokBuildRegistrationSpec,
   before: GrokBuildFiles,
-  install: boolean
+  install: boolean,
+  onboarding: boolean
 ) {
   const config = parse(before.mcp);
   const servers = object.parse(
     config.mcpServers === undefined ? {} : config.mcpServers
   );
+  const sameMcp = isDeepStrictEqual(servers.koed, spec.mcp);
   if (
     Object.hasOwn(servers, "koed") &&
-    !isDeepStrictEqual(servers.koed, spec.mcp)
+    !sameMcp &&
+    (!onboarding ||
+      generatedMcp.safeParse(servers.koed).data?.env.KOED_GROK !== "desktop")
   )
     return conflict();
   const settings = parse(before.hooks);
@@ -168,6 +276,21 @@ function desktopFiles(
     const entries = z
       .array(z.unknown())
       .parse(hooks[event] === undefined ? [] : hooks[event]);
+    if (onboarding) {
+      const others = entries.filter((entry) => {
+        const candidate = object.safeParse(entry).data;
+        if (!candidate || !generatedHook(candidate.command, "desktop"))
+          return !isDeepStrictEqual(entry, command);
+        if (Object.keys(candidate).length !== 1) return conflict();
+        return false;
+      });
+      const next = [...others, command];
+      if (!isDeepStrictEqual(entries, next)) {
+        hooks[event] = next;
+        changed = true;
+      }
+      continue;
+    }
     const others = entries.filter(
       (entry) => !isDeepStrictEqual(entry, command)
     );
@@ -185,7 +308,7 @@ function desktopFiles(
     else if (others.length) hooks[event] = others;
     else delete hooks[event];
   }
-  const mcpChanged = install !== Object.hasOwn(servers, "koed");
+  const mcpChanged = install ? !sameMcp : Object.hasOwn(servers, "koed");
   if (install) servers.koed = spec.mcp;
   else delete servers.koed;
   return {
@@ -198,12 +321,13 @@ function desktopFiles(
 export function planGrokBuildRegistration(
   spec: GrokBuildRegistrationSpec,
   before: GrokBuildFiles,
-  operation: "install" | "remove"
+  operation: "install" | "remove" | "onboard"
 ) {
   return (spec.installation === "cli" ? cliFiles : desktopFiles)(
     spec,
     before,
-    operation === "install"
+    operation !== "remove",
+    operation === "onboard"
   );
 }
 

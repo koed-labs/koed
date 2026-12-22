@@ -1,6 +1,8 @@
 import {
-  renderCodexBlock,
-  stripReorderedCodexBlock
+  appendCodexBlock,
+  stripOrphanedCodexHooks,
+  stripReorderedCodexBlock,
+  stripUnmarkedCodexBlock
 } from "./codex-config-block.mjs";
 import {
   spawnSync as nodeSpawnSync,
@@ -159,13 +161,13 @@ const restoreManagedFile = (
 
 const tomlString = (value: string): string => JSON.stringify(value);
 
-const configureCodexIntegration = ({
+const planCodexIntegration = ({
   paths,
   environment,
   apiUrl,
   readFileSync,
-  writeFileSync,
-  mkdirSync,
+  existing,
+  existingInstructions,
   existsSync,
   memoryGuidanceEnabled,
   resolveRuntime
@@ -174,12 +176,12 @@ const configureCodexIntegration = ({
   environment: NodeJS.ProcessEnv;
   apiUrl: string;
   readFileSync: typeof nodeReadFileSync;
-  writeFileSync: typeof nodeWriteFileSync;
-  mkdirSync: typeof nodeMkdirSync;
+  existing: string;
+  existingInstructions: string;
   existsSync: typeof nodeExistsSync;
   memoryGuidanceEnabled: boolean;
   resolveRuntime: typeof resolveKoedAppRuntime;
-}): { command: string; stdout: string } => {
+}) => {
   const runtime = resolveRuntime(paths, environment, existsSync);
   const missing = [runtime.mcpCli, runtime.captureHook].filter(
     (path) => !existsSync(path)
@@ -198,16 +200,10 @@ const configureCodexIntegration = ({
       `${environment.CODEX_HOME ?? `${homedir()}/.codex`}/config.toml`
   );
   const codexInstructionsPath = resolveCodexGlobalInstructionsPath(environment);
-  const existing = existsSync(codexConfigPath)
-    ? String(readFileSync(codexConfigPath, "utf8"))
-    : "";
   if (!/^[A-Za-z0-9_-]+$/.test(mcpName))
     throw new Error("MEMORY_MCP_NAME must be a TOML bare server name.");
 
   const guidancePath = resolveCodexGuidancePath(runtime.mcpCli);
-  const existingInstructions = existsSync(codexInstructionsPath)
-    ? String(readFileSync(codexInstructionsPath, "utf8"))
-    : "";
   let nextInstructions: string;
   if (memoryGuidanceEnabled) {
     if (!existsSync(guidancePath)) {
@@ -230,21 +226,16 @@ const configureCodexIntegration = ({
     captureHookPath: runtime.captureHook,
     koedHome: paths.koedHome
   };
-  const withoutPrevious = stripCodexOwnershipBlock(
+  const stripped = stripCodexOwnershipBlock(
     stripReorderedCodexBlock(existing, config)
   );
-  const koedBlock = renderCodexBlock(config);
-  mkdirSync(dirname(codexConfigPath), { recursive: true, mode: 0o700 });
-  writeFileSync(
-    codexConfigPath,
-    `${withoutPrevious.trimEnd()}\n\n${koedBlock}`
-  );
-  mkdirSync(dirname(codexInstructionsPath), { recursive: true, mode: 0o700 });
-  if (nextInstructions !== existingInstructions) {
-    writeFileSync(codexInstructionsPath, nextInstructions, { mode: 0o600 });
-  }
-
+  const withoutPrevious =
+    environment.KOED_ONBOARDING_DEFER_HISTORY === "1"
+      ? stripUnmarkedCodexBlock(stripped, mcpName)
+      : stripped;
   return {
+    nextConfig: appendCodexBlock(withoutPrevious, config),
+    nextInstructions,
     command,
     stdout: [
       "Codex integration configured.",
@@ -338,7 +329,11 @@ export const removeCodexIntegration = ({
     );
     let nextConfig = configSnapshot.content;
     if (configSnapshot.content !== null) {
-      const parsed = parseCodexOwnershipBlock(configSnapshot.content);
+      const content = stripOrphanedCodexHooks(
+        configSnapshot.content,
+        environment.MEMORY_MCP_NAME ?? "koed"
+      );
+      const parsed = parseCodexOwnershipBlock(content);
       if (parsed.kind === "malformed") throw new Error(parsed.reason);
       if (
         parsed.kind === "valid" &&
@@ -348,7 +343,7 @@ export const removeCodexIntegration = ({
           "Codex Koed ownership block does not contain expected MCP and Supported Capture Hook configuration."
         );
       }
-      const withoutKoed = stripCodexOwnershipBlock(configSnapshot.content);
+      const withoutKoed = stripCodexOwnershipBlock(content);
       if (withoutKoed !== configSnapshot.content) {
         nextConfig = withoutKoed.trimEnd() + "\n";
       }
@@ -547,25 +542,24 @@ const configureCodexProfile = (
   let instructionsSnapshot: ManagedFileSnapshot | undefined;
   try {
     assertAiClientRegistryWritable(integrationEnvironment);
-    registrySnapshot = captureAiClientRegistry(integrationEnvironment);
-    configSnapshot = captureManagedFile(
+    const originalConfig = captureManagedFile(
       codexConfigPath,
       existsSync,
       readFileSync
     );
-    instructionsSnapshot = captureManagedFile(
+    const originalInstructions = captureManagedFile(
       codexInstructionsPath,
       existsSync,
       readFileSync
     );
     const codexExecutablePath = resolveCodexExecutable(integrationEnvironment);
-    const result = configureCodexIntegration({
+    const result = planCodexIntegration({
       paths,
       environment: integrationEnvironment,
       apiUrl,
       readFileSync,
-      writeFileSync,
-      mkdirSync,
+      existing: originalConfig.content ?? "",
+      existingInstructions: originalInstructions.content ?? "",
       existsSync,
       memoryGuidanceEnabled: resolveKoedServerConfig(
         paths,
@@ -574,6 +568,22 @@ const configureCodexProfile = (
       ).codexGlobalMemoryGuidanceEnabled,
       resolveRuntime
     });
+    // Only roll back files whose writes started. Validation failures must
+    // leave the profile and registry untouched.
+    mkdirSync(dirname(codexConfigPath), { recursive: true, mode: 0o700 });
+    configSnapshot = originalConfig;
+    writeFileSync(codexConfigPath, result.nextConfig);
+    if (result.nextInstructions !== (originalInstructions.content ?? "")) {
+      mkdirSync(dirname(codexInstructionsPath), {
+        recursive: true,
+        mode: 0o700
+      });
+      instructionsSnapshot = originalInstructions;
+      writeFileSync(codexInstructionsPath, result.nextInstructions, {
+        mode: 0o600
+      });
+    }
+    registrySnapshot = captureAiClientRegistry(integrationEnvironment);
     const registered = registerAiClient({
       environment: integrationEnvironment,
       driverId: "codex",

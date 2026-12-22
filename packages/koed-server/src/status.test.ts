@@ -3073,6 +3073,11 @@ describe("Claude Code integration status", () => {
       settingsPath
     });
     expect(commands).toHaveLength(3);
+    expect(commands.map(({ env }) => env?.MCP_TIMEOUT)).toEqual([
+      undefined,
+      "5000",
+      undefined
+    ]);
     expect(commands.every(({ command }) => command === process.execPath)).toBe(
       true
     );

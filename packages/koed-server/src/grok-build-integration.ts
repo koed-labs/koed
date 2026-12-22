@@ -28,6 +28,7 @@ import {
 } from "./ai-client-authorization.js";
 import {
   grokBuildFiles,
+  hasGrokBuildEntry,
   grokBuildRegistrationFingerprint,
   planGrokBuildRegistration,
   type GrokBuildRegistrationSpec
@@ -159,10 +160,26 @@ export function readGrokBuildRegistration(
   }
 }
 
+export function hasNativeGrokBuildEntry(
+  installation: GrokBuildInstallation,
+  profile: string
+) {
+  try {
+    const files = grokBuildFiles({ installation, profile });
+    return hasGrokBuildEntry(installation, {
+      mcp: snapshot(files.mcp),
+      hooks: snapshot(files.hooks)
+    });
+  } catch {
+    return false;
+  }
+}
+
 function preflight(
   koedHome: string,
   specs: readonly GrokBuildRegistrationSpec[],
-  operation: "install" | "remove"
+  operation: "install" | "remove",
+  onboarding = false
 ) {
   if (
     !specs.length ||
@@ -213,10 +230,15 @@ function preflight(
     const before = { hooks: snapshot(paths.hooks), mcp: snapshot(paths.mcp) };
     // Compose both plans in memory so the existing transaction can roll
     // back the entire upgrade if any native entry conflicts or fails verification.
-    const base = previous
-      ? planGrokBuildRegistration(previous, before, "remove")
-      : before;
-    const after = planGrokBuildRegistration(spec, base, operation);
+    const base =
+      previous && !onboarding
+        ? planGrokBuildRegistration(previous, before, "remove")
+        : before;
+    const after = planGrokBuildRegistration(
+      spec,
+      base,
+      onboarding ? "onboard" : operation
+    );
     for (const key of ["hooks", "mcp"] as const)
       edits.push({ file: paths[key], before: before[key], after: after[key] });
   }
@@ -313,7 +335,7 @@ async function install(
             grokBuildRevision(koedHome) !== expectedRevision
           )
             throw conflict();
-          edits = preflight(koedHome, specs, "install");
+          edits = preflight(koedHome, specs, "install", history === "pending");
           apply(edits, written);
         });
         return Promise.resolve({ ok: true, koedHome });

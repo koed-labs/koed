@@ -378,6 +378,39 @@ const run = async () => {
       `!!document.querySelector('button[aria-label="Settings"]')`,
       "Settings"
     );
+    await waitFor(
+      "!!document.querySelector('.v1-home-today strong')",
+      "the Today footer"
+    );
+    const checkHomeFooter = async () => {
+      await paint();
+      const offsets = await evaluate(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const centre = box => box.top + box.height / 2;
+        const history = rect('.sidebar-history');
+        const footer = rect('.v1-home-inspector');
+        return [
+          history.top - footer.top,
+          history.bottom - footer.bottom,
+          centre(history) - centre(rect('.history-copy')),
+          centre(footer) - centre(rect('.v1-home-today'))
+        ];
+      })()`);
+      assert.ok(
+        offsets.every((offset) => Math.abs(offset) < 1),
+        `History and Today should align and centre their contents (offsets ${offsets})`
+      );
+    };
+    await checkHomeFooter();
+    window.setContentSize(960, 640);
+    await checkHomeFooter();
+    await evaluate(`(() => {
+      const home = document.querySelector('.v1-home');
+      home.scrollTop = home.scrollHeight;
+    })()`);
+    await checkHomeFooter();
+    window.setContentSize(1440, 1000);
+    await paint();
     // The validation profile starts with no clients. Give History a list to scroll.
     await evaluate(`(() => {
       const api = window.koedDesktop;

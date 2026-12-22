@@ -138,7 +138,6 @@ export function SidebarSections({
                 : `Projects ${Math.round(split)}%, Anchors ${100 - Math.round(split)}%`
           }
           title="Drag to resize. Double-click to reset to 50/50."
-          data-resizing={preview !== null || undefined}
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0 || drag.current) return;
             const handle = event.currentTarget;

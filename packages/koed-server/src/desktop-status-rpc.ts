@@ -36,6 +36,10 @@ export const createDesktopStatusRpcHandler = (options: {
 }): ((message: unknown) => boolean) => {
   const dependencies = { desktopRuntimeCapability: options.capability };
   const setupOptions = { ...dependencies, environment: options.environment };
+  const clientEnvironment = (onboarding: boolean) =>
+    onboarding
+      ? { ...options.environment, KOED_ONBOARDING_DEFER_HISTORY: "1" }
+      : options.environment;
   const grokBuild = (
     operation: "setup" | "repair",
     installation: "cli" | "desktop" | "both",
@@ -44,9 +48,7 @@ export const createDesktopStatusRpcHandler = (options: {
     manageGrokBuild(
       operation,
       installation === "both" ? ["cli", "desktop"] : [installation],
-      deferHistory
-        ? { ...options.environment, KOED_ONBOARDING_DEFER_HISTORY: "1" }
-        : options.environment,
+      clientEnvironment(deferHistory),
       options.capability
     );
   const antigravityPreference = (action: AntigravityPreferenceAction) =>
@@ -121,10 +123,18 @@ export const createDesktopStatusRpcHandler = (options: {
     "repair-grok-build-desktop": (_startup: boolean, defer: boolean) =>
       grokBuild("repair", "desktop", defer),
     "setup-codex": (_startup: boolean, deferHistory: boolean) =>
-      connect(deferHistory, "codex", () => setupCodex(setupOptions)),
+      connect(deferHistory, "codex", () =>
+        setupCodex({
+          ...dependencies,
+          environment: clientEnvironment(deferHistory)
+        })
+      ),
     "repair-codex": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "codex", () =>
-        repairCodexIntegration(setupOptions)
+        repairCodexIntegration({
+          ...dependencies,
+          environment: clientEnvironment(deferHistory)
+        })
       ),
     "setup-claude": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "claude", () =>
@@ -146,11 +156,11 @@ export const createDesktopStatusRpcHandler = (options: {
       ),
     "setup-pi": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "pi", () =>
-        setupPi(options.environment, undefined, dependencies)
+        setupPi(clientEnvironment(deferHistory), undefined, dependencies)
       ),
     "repair-pi": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "pi", () =>
-        setupPi(options.environment, undefined, dependencies)
+        setupPi(clientEnvironment(deferHistory), undefined, dependencies)
       ),
     "setup-antigravity": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "antigravity", () =>

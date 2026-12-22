@@ -182,3 +182,48 @@ it("requires the effective user entry and every native hook in the selected CLI 
       verifyGrokBuildCli(cli, { ...inspection, hooks: bad }, [listed])
     ).toBe(false);
 });
+
+it.each([cli, desktop])(
+  "onboarding refuses customized $installation entries",
+  (spec) => {
+    const prior = {
+      ...spec,
+      mcp: {
+        command: "/bin/node",
+        args: ["/old/mcp-server/dist/cli.js"],
+        env: { KOED_HOME: "/old", KOED_GROK: spec.installation }
+      },
+      hookCommand:
+        "'/bin/node' '/old/mcp-server/dist/capture-hook.js' '--source=grok-build-" +
+        spec.installation +
+        "' '--koed-home' '/old'"
+    };
+    const files = planGrokBuildRegistration(prior, empty, "install");
+    for (const partial of [
+      { ...empty, mcp: files.mcp },
+      { ...empty, hooks: files.hooks }
+    ]) {
+      expect(planGrokBuildRegistration(spec, partial, "onboard")).toEqual(
+        planGrokBuildRegistration(spec, empty, "install")
+      );
+    }
+    const mcp =
+      spec.installation === "cli"
+        ? files.mcp!.replace(
+            "[mcp_servers.koed]",
+            "[mcp_servers.koed]\ncustom = true"
+          )
+        : files.mcp!.replace('"command":', '"custom": true, "command":');
+    expect(() =>
+      planGrokBuildRegistration(spec, { ...files, mcp }, "onboard")
+    ).toThrow();
+    const hooks = files.hooks!.replace(
+      '"command":',
+      '"timeout": 32, "command":'
+    );
+    expect(() =>
+      planGrokBuildRegistration(spec, { ...files, hooks }, "onboard")
+    ).toThrow();
+    expect(() => planGrokBuildRegistration(spec, files, "remove")).toThrow();
+  }
+);

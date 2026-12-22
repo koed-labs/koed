@@ -303,7 +303,7 @@ export function ClientSetup({
             : "We couldn’t connect just yet. Connect at least one AI Client to continue."
           : "Everyone’s connected. Next, choose how much history to import."
         : scanning
-          ? "Kin’s finding your AI Clients. We’ll tick each one as it appears."
+          ? "Koed is looking for compatible clients on your machine."
           : scanError
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length

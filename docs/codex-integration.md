@@ -42,6 +42,22 @@ approval rules for Memory Answer submission, result collection, cancellation,
 and workspace discovery. The `Stop` Capture Hook remains a content-free capture
 signal; it does not deliver recalled answers.
 
+Desktop onboarding can recover generated MCP Server tables and Capture Hooks
+when the Koed markers are missing. If an entry under the configured name
+cannot be identified safely, onboarding leaves the configuration intact
+and reports a conflict. Koed validates the proposed TOML before writing
+`config.toml` or `AGENTS.md`. This includes server names defined with dotted
+keys and inline tables.
+
+Onboarding checks each unmarked Capture Hook separately from the MCP Server.
+It replaces complete generated hook pairs even if the server was removed or
+now uses a different runtime. It keeps unrelated hooks and stops if a Koed
+hook was edited or shares its event entry with another command. It also stops
+if a Koed hook is defined in an inline array or table.
+
+If `codex mcp remove` leaves the generated hooks and the closing Koed marker,
+setup and removal recover when all seven hooks are present and unedited.
+
 Re-running setup updates only Koed-owned configuration and replaces older
 Memory Answer delivery hooks with explicit MCP task collection. The legacy
 `--deferred-recall` and `--blocking-recall` flags remain accepted but are
