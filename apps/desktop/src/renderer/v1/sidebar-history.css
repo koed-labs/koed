@@ -68,7 +68,7 @@
     display: flex;
     align-items: center;
     min-height: var(--v1-footer-height);
-    margin-bottom: var(--v1-footer-inset);
+    padding-block-end: var(--v1-footer-padding-bottom);
     padding-inline: 9px;
     border-top: 1px solid var(--v1-hairline);
   }

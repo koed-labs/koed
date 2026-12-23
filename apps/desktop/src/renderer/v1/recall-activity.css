@@ -21,7 +21,7 @@
   display: flex;
   flex-direction: column;
   overflow: auto;
-  padding: 20px 28px 24px;
+  padding: 20px 28px 0;
   color: var(--v1-fg);
   font-size: 13px;
 }
@@ -667,7 +667,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-top: 12px;
+  min-height: var(--v1-footer-height);
+  padding-block-end: var(--v1-footer-padding-bottom);
   color: var(--v1-muted);
   font-size: 10px;
 }
@@ -750,7 +751,7 @@
 }
 @media (max-width: 680px) {
   .recall-page {
-    padding: 16px;
+    padding: 16px 16px 0;
   }
   .recall-page-heading h1 {
     font-size: 25px;
@@ -768,6 +769,7 @@
   }
   .recall-page-footer {
     flex-wrap: wrap;
+    padding-block: 12px 16px;
   }
   .recall-outcome {
     white-space: normal;

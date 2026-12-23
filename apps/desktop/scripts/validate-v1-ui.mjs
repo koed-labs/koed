@@ -389,16 +389,24 @@ const run = async () => {
         const centre = box => box.top + box.height / 2;
         const history = rect('.sidebar-history');
         const footer = rect('.v1-home-inspector');
+        const home = document.querySelector('.v1-home');
+        const bounds = home.getBoundingClientRect();
+        const stage = rect('.v1-home-stage');
         return [
+          stage.top - bounds.top + home.scrollTop,
+          stage.left - bounds.left,
+          bounds.left + home.clientWidth - stage.right,
+          innerHeight - footer.bottom,
+          innerHeight - history.top - 65,
+          innerHeight - rect('.history-trigger').bottom - 9,
           history.top - footer.top,
           history.bottom - footer.bottom,
-          centre(history) - centre(rect('.history-copy')),
-          centre(footer) - centre(rect('.v1-home-today'))
+          centre(rect('.history-copy')) - centre(rect('.v1-home-today'))
         ];
       })()`);
       assert.ok(
         offsets.every((offset) => Math.abs(offset) < 1),
-        `History and Today should align and centre their contents (offsets ${offsets})`
+        `Home should fill the pane, with History and Today aligned 65px from the bottom and 9px below the History button (offsets ${offsets})`
       );
     };
     await checkHomeFooter();

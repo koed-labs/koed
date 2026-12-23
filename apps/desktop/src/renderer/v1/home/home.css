@@ -9,7 +9,6 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-  padding: 20px 28px 32px;
   background: var(--v1-bg);
 }
 .v1-home h1 {
@@ -257,7 +256,6 @@
   justify-content: flex-end;
   align-items: center;
   padding: 24px 24px 28px;
-  border-radius: 28px;
   overflow: hidden;
   background:
     radial-gradient(
@@ -910,10 +908,6 @@ button.v1-home-pill[data-repair]:hover {
 }
 
 /* Startup stays quiet until services have had a chance to become ready. */
-.v1-home[data-mood="loading"],
-.v1-home[data-mood="attention"] {
-  padding: 16px 22px 20px;
-}
 .v1-home-startup,
 .v1-home-recovery {
   background:
@@ -1030,12 +1024,7 @@ button.v1-home-pill[data-repair]:hover {
   margin-top: 12px;
 }
 @media (max-width: 650px) {
-  .v1-home[data-mood="loading"],
-  .v1-home[data-mood="attention"] {
-    padding: 10px;
-  }
   .v1-home-stage.v1-home-startup {
-    border-radius: 18px;
     padding: 45px 12px 40px;
     min-height: 420px;
   }
@@ -1048,7 +1037,6 @@ button.v1-home-pill[data-repair]:hover {
   }
   .v1-home-stage.v1-home-recovery {
     padding: 15px;
-    border-radius: 18px;
   }
   .v1-home-recovery-kin .v1-pixelkin {
     width: 190px !important;
@@ -1073,8 +1061,6 @@ button.v1-home-pill[data-repair]:hover {
 }
 
 .v1-home:has(.v1-home-inspector) {
-  margin-block-end: var(--v1-footer-inset);
-  padding-block-end: 0;
   scroll-padding-block-end: var(--v1-footer-height);
 }
 
@@ -1098,6 +1084,7 @@ button.v1-home-pill[data-repair]:hover {
   flex: none;
   align-self: stretch;
   height: var(--v1-footer-height);
+  padding-block-end: var(--v1-footer-padding-bottom);
   margin: calc(28px - var(--v1-footer-height)) -24px -28px;
   align-content: safe center;
   overflow: auto;
@@ -1118,13 +1105,12 @@ button.v1-home-pill[data-repair]:hover {
   overflow: auto;
 }
 .v1-home-inspector .v1-project-roll-up:not(:first-child) {
-  align-items: flex-end;
-  justify-content: center;
-  flex-direction: column;
-  padding: 6px 16px 6px 0;
+  align-items: center;
+  padding-inline-start: 0;
 }
-.v1-home-inspector .v1-project-roll-up:first-child {
-  padding-block-start: 0.75rem;
+.v1-home-inspector .v1-project-roll-up,
+.v1-home-inspector .v1-project-roll-preview {
+  padding-block: 0;
 }
 .v1-home-roll {
   width: 32px;
@@ -1184,10 +1170,10 @@ button.v1-home-pill[data-repair]:hover {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 18px;
+  padding-inline: 18px;
   color: var(--v1-muted);
   font-size: 0.8125rem;
-  line-height: 1.55;
+  line-height: 1.4;
 }
 .v1-home-overview strong {
   font-size: 0.9rem;
@@ -1255,8 +1241,7 @@ button.v1-home-pill[data-repair]:hover {
 @container (max-width: 510px) {
   .v1-home-overview:not(.v1-home-today) {
     gap: 8px;
-    padding: 6px 12px;
-    line-height: 1.4;
+    padding-inline: 12px;
     font-size: 12px;
   }
   .v1-home-overview-copy > div {
@@ -1297,7 +1282,7 @@ button.v1-home-pill[data-repair]:hover {
 
 /* Keep the title and Quick Read on single lines even beside Roll up. */
 .v1-home-inspector .v1-project-coin-preview > .v1-project-conversation {
-  padding-block: 8px;
+  padding-block: 0;
 }
 .v1-home-inspector .v1-project-conversation-head h3 button {
   display: block;
