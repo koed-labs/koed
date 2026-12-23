@@ -31003,6 +31003,98 @@ describeDb("memory repository visibility", () => {
   it("batches canonical historical tool pairs and preserves their transcript identity", () =>
     checkToolOutput(true, true, true));
 
+  it("preserves Memory Event fields through ordinary insert and Projection refresh", async () => {
+    const owner = await repo.createUser({
+      email: `event-fields-${randomUUID()}@example.test`
+    });
+    const actor = { userId: owner.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID()
+    });
+    const input = {
+      sessionId: session.id,
+      projectId: "field-mapping",
+      actor: "user" as const,
+      eventType: "captured" as const,
+      rawEventType: "user_message",
+      visibility: "personal" as const,
+      sourceRuntime: "codex" as const,
+      captureMethod: "transcript" as const,
+      idempotencyKey: `projection:field-mapping:${randomUUID()}`,
+      sourceHash: "initial-source-hash",
+      content: "Archive approval is required.",
+      sealReason: "turn_complete",
+      capturedAt: "2026-04-02T03:04:05.000Z",
+      sourceEventTime: "2026-04-01T01:02:03.000Z",
+      sourceSequence: 47,
+      metadata: {
+        includeInEmbedding: false,
+        includeInLcm: true,
+        projectionPolicyKey: "policy-initial",
+        projectionPolicyRevision: 12,
+        projectionVersion: "algorithm-initial"
+      }
+    };
+    const event = await repo.createMemoryEvent(actor, input);
+    const fields = async () =>
+      (
+        await pool.query<Record<string, unknown>>(
+          "select * from memory_events where id=$1",
+          [event.id]
+        )
+      ).rows[0];
+    expect(await fields()).toMatchObject({
+      actor_user_id: owner.id,
+      owner_user_id: owner.id,
+      visibility: "personal",
+      event_type: "captured",
+      source_runtime: "codex",
+      capture_method: "transcript",
+      session_id: session.id,
+      turn_id: null,
+      idempotency_key: input.idempotencyKey,
+      source_hash: input.sourceHash,
+      payload: {
+        actor: "user",
+        content: input.content,
+        metadata: input.metadata
+      },
+      token_count: expect.any(Number) as unknown,
+      seal_reason: input.sealReason,
+      captured_at: new Date(input.capturedAt),
+      source_event_time: new Date(input.sourceEventTime),
+      source_sequence: "47",
+      include_in_embedding: false,
+      include_in_lcm: true,
+      projection_policy_key: "policy-initial",
+      projection_policy_revision: "12",
+      projection_algorithm_version: "algorithm-initial",
+      token_counter: expect.any(String) as unknown
+    });
+    const refreshed = await repo.createMemoryEvent(actor, {
+      ...input,
+      sourceHash: "refreshed-source-hash",
+      sourceSequence: 53,
+      metadata: {
+        includeInEmbedding: true,
+        includeInLcm: false,
+        projectionPolicyKey: "policy-refreshed",
+        projectionPolicyRevision: 19,
+        projectionVersion: "algorithm-refreshed"
+      }
+    });
+    expect(refreshed.id).toBe(event.id);
+    expect(await fields()).toMatchObject({
+      source_hash: "refreshed-source-hash",
+      source_sequence: "53",
+      include_in_embedding: true,
+      include_in_lcm: false,
+      projection_policy_key: "policy-refreshed",
+      projection_policy_revision: "19",
+      projection_algorithm_version: "algorithm-refreshed"
+    });
+  });
+
   const checkHistoricalReplay = async (
     repository: MemorySourceRepository,
     texts: string[]
@@ -31053,9 +31145,11 @@ describeDb("memory repository visibility", () => {
           source_order: number | null;
           work_class: string | null;
           dispatched_at: Date | null;
+          event_fields: Record<string, unknown>;
         }>(
           `select e.id, e.source_hash, ci.source_sequence, link.source_order,
-                job.work_class, job.dispatched_at
+                job.work_class, job.dispatched_at,
+                to_jsonb(e) - 'updated_at' - 'payload' as event_fields
          from memory_events e
          left join memory_event_sources link on link.memory_event_id = e.id
          left join conversation_items ci on ci.id = link.conversation_item_id
@@ -31073,6 +31167,19 @@ describeDb("memory repository visibility", () => {
         source_order: 0,
         work_class: "historical_import_backfill",
         dispatched_at: null
+      });
+      expect(row.event_fields).toMatchObject({
+        actor_user_id: owner.id,
+        owner_user_id: owner.id,
+        visibility: "personal",
+        event_type: "captured",
+        source_runtime: "codex",
+        capture_method: "api",
+        session_id: session.id,
+        token_count: expect.any(Number) as unknown,
+        include_in_embedding: true,
+        include_in_lcm: true,
+        token_counter: expect.any(String) as unknown
       });
     }
     const replay = async () => {

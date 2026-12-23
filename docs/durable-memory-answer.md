@@ -111,7 +111,9 @@ support. This setting does not change the calling AI Client's delivery mode,
 access checks or ability to inspect the final Evidence Bundle.
 
 The worker can cite a source after it receives the complete inline body or
-reads all its pages. Complete observations supply a stable `evidence_index`
+reads all its pages. The progressive worker can cite any source it finishes
+reading, even when the direct delivery item limit is smaller than the source
+list. Complete observations supply a stable `evidence_index`
 for the current synthesis attempt. Later searches and expansions can add
 sources without invalidating earlier references in that attempt. During a
 validation retry, the worker must observe the source again before citing it.

@@ -16150,6 +16150,7 @@ describe("account and access flows", () => {
     return {
       app,
       forwardedBatches,
+      repository,
       artifactId,
       runId,
       sessionId,
@@ -16458,8 +16459,20 @@ describe("account and access flows", () => {
         });
         expect(fixture.forwardedBatches).toHaveLength(1);
         pressure = false;
+        const offsetLookup = vi.spyOn(
+          fixture.repository,
+          "listConversationSourceSegments"
+        );
+        const indexLookup = vi.spyOn(
+          fixture.repository,
+          "listConversationSourceSegmentsByIndex"
+        );
         const response = await fixture.postBatch(next);
         expect(response.statusCode, response.body).toBe(200);
+        expect(offsetLookup).toHaveBeenCalledTimes(1);
+        expect(indexLookup).not.toHaveBeenCalled();
+        offsetLookup.mockRestore();
+        indexLookup.mockRestore();
         expect(response.json()).toMatchObject({
           sourceOffset: range.sourceOffset
         });
@@ -16483,6 +16496,58 @@ describe("account and access flows", () => {
       }
     }
   );
+
+  it("continues a large Codex page through the journal reader without losing its cursor", async () => {
+    const line = Buffer.from(
+      JSON.stringify({
+        type: "event_msg",
+        timestamp: "2026-08-17T00:00:00.000Z",
+        payload: { type: "user_message", message: "x".repeat(300_000) }
+      }) + "\n"
+    );
+    const fixture = await startJournalRangeImport({
+      aiClient: "codex",
+      sourceRuntime: "codex",
+      sourceKind: "codex",
+      artifactFormat: "codex_rollout_jsonl",
+      lines: [line]
+    });
+    try {
+      const range = {
+        kind: "journal_range",
+        threadKind: "conversation",
+        expectedSourceOffset: 0,
+        sourceOffset: line.length,
+        segmentIndex: 0,
+        lastVerifiedDigest: fixture.journalDigest
+      };
+      const page = await fixture.postBatch({
+        ...range,
+        codexPage: {
+          maxBatchRows: 100,
+          maxBatchBytes: 1_000_000,
+          maxBatchRuntimeMs: 1000
+        }
+      });
+      expect(page.statusCode, page.body).toBe(422);
+      expect(page.json()).toMatchObject({
+        code: "historical_import_page_needs_client"
+      });
+      expect(fixture.forwardedBatches).toHaveLength(0);
+      const imported = await fixture.postBatch(range);
+      expect(imported.statusCode, imported.body).toBe(200);
+      expect(fixture.forwardedBatches).toMatchObject([
+        {
+          expectedSourceOffset: 0,
+          sourceOffset: line.length,
+          sourceLine: 1,
+          items: [{ rawText: "x".repeat(300_000) }]
+        }
+      ]);
+    } finally {
+      await fixture.app.close();
+    }
+  });
 
   it("imports a Codex journal range that starts in the segment before the named one", async () => {
     // The journal cuts segments at record ends, so a pending event can end

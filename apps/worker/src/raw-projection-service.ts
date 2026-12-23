@@ -39,6 +39,14 @@ interface HistoricalBatchResult {
   report: ProjectionReport;
 }
 
+type ProjectedEventDispatch =
+  | { mode: "await_completion" }
+  | {
+      mode: "overlap";
+      // Resolves when dispatch starts; the pass must join before dependent work.
+      start(dispatch: () => Promise<unknown>): Promise<void>;
+    };
+
 interface ProjectionWakeClient {
   query(sql: string): Promise<unknown>;
   on(
@@ -64,6 +72,7 @@ export interface RawProjectionServiceConfig {
     sessionId?: string,
     finalize?: boolean
   ): Promise<unknown>;
+  // Resolves only after queue dispatch completes, not event processing.
   enqueueProjectedMemoryEventProcessing(
     actor: { userId: string },
     scopes: Awaited<
@@ -128,7 +137,8 @@ const projectActors = async (
   workClass: "live_capture_projection" | "historical_import_backfill",
   input: { limit: number; maxBytes?: number; maxRuntimeMs?: number },
   actorLimit: number,
-  pendingProgress: Set<string>
+  pendingProgress: Set<string>,
+  dispatch: ProjectedEventDispatch
 ): Promise<ProjectionReport> => {
   const report = emptyProjectionReport();
   const actors = await config.repository.listConversationProjectionActors({
@@ -141,10 +151,13 @@ const projectActors = async (
       { ...input, workClass, includeProgressedSessionIds: true }
     );
     for (const id of result.progressedSessionIds ?? []) pendingProgress.add(id);
-    await config.enqueueProjectedMemoryEventProcessing(
-      actor,
-      result.memoryEventScopes
-    );
+    const enqueue = () =>
+      config.enqueueProjectedMemoryEventProcessing(
+        actor,
+        result.memoryEventScopes
+      );
+    if (dispatch.mode === "overlap") await dispatch.start(enqueue);
+    else await enqueue();
     addProjectionResult(report, result);
   }
   return report;
@@ -316,7 +329,8 @@ const runHistoricalBatch = async (
   decision: HistoricalAdmissionDecision,
   start: () => void,
   finish: () => void,
-  pendingProgress: Set<string>
+  pendingProgress: Set<string>,
+  dispatch: ProjectedEventDispatch
 ): Promise<HistoricalBatchResult> => {
   if (!decision.admitted) {
     return { decision, report: emptyProjectionReport() };
@@ -339,7 +353,8 @@ const runHistoricalBatch = async (
         maxRuntimeMs: config.historicalImport.maxRuntimeMs
       },
       config.historicalImport.maxConcurrency,
-      pendingProgress
+      pendingProgress,
+      dispatch
     );
     return { decision, report };
   } finally {
@@ -472,7 +487,8 @@ export const createRawProjectionService = (
           "live_capture_projection",
           { limit: config.batchLimit },
           config.actorLimit,
-          historySessions
+          historySessions,
+          { mode: "await_completion" }
         )
       );
       // Recovery must not race a dispatch for the same outbox rows.
@@ -502,20 +518,18 @@ export const createRawProjectionService = (
       );
       // Each Projection transaction has already committed its outbox. Take
       // the progress snapshot before the next pass adds more sessions.
-      const historicalConfig: RawProjectionServiceConfig = overlap
+      const historicalDispatch: ProjectedEventDispatch = overlap
         ? {
-            ...config,
-            enqueueProjectedMemoryEventProcessing: (actor, scopes) =>
-              followUp.submit(async () => {
-                await reconcileHistoricalProgress(() =>
-                  config.enqueueProjectedMemoryEventProcessing(actor, scopes)
-                );
+            mode: "overlap",
+            start: (dispatch) =>
+              followUp.startAfterPrevious(async () => {
+                await reconcileHistoricalProgress(dispatch);
               })
           }
-        : config;
+        : { mode: "await_completion" };
       historical = await timed("historicalProjection", () =>
         runHistoricalBatch(
-          historicalConfig,
+          config,
           decision,
           () => {
             activeHistoricalBatches += 1;
@@ -523,7 +537,8 @@ export const createRawProjectionService = (
           () => {
             activeHistoricalBatches -= 1;
           },
-          historySessions
+          historySessions,
+          historicalDispatch
         )
       );
       if (!historical.report.projected || stopped) await followUp.finish();

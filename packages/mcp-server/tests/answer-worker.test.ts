@@ -144,6 +144,7 @@ const writeFakeDynamicMemoryAnswerAppServer = (
     answer?: Record<string, unknown>;
     capturePromptsPath?: string;
     captureToolResponsesPath?: string;
+    initialSourceCount?: number;
     directEvidence?: boolean;
     requiredPromptSnippets?: string[];
     retryPromptSnippets?: string[];
@@ -209,10 +210,11 @@ const sendFinal = (body) => {
   send({ method: "turn/completed", params: { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status: "completed", error: null, startedAt: 1, completedAt: 2, durationMs: 1000 } } });
 };
 
+let sourceNumber = 1;
 const readSource = (offset) => send({
   id: 9005,
   method: "item/tool/call",
-  params: { threadId, turnId, callId: "read-" + offset, namespace: "koed_memory", tool: "read_evidence", arguments: { source: 1, offset } }
+  params: { threadId, turnId, callId: "read-" + sourceNumber + "-" + offset, namespace: "koed_memory", tool: "read_evidence", arguments: { source: sourceNumber, offset } }
 });
 
 lineReader.on("line", (line) => {
@@ -374,7 +376,12 @@ lineReader.on("line", (line) => {
       readSource(page.next_offset);
       return;
     }
-    if (page.evidence_index !== 0) process.exit(74);
+    if (page.evidence_index !== sourceNumber - 1) process.exit(74);
+    if (sourceNumber < ${options.initialSourceCount ?? 1}) {
+      sourceNumber++;
+      readSource(0);
+      return;
+    }
     sendFinal(answer);
     return;
   }
@@ -454,6 +461,52 @@ it("lets the worker cite a complete initial source without opening it again", as
     expect(response.structuredAnswer).toMatchObject({
       required_source_numbers: [1]
     });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("can read and cite every offered progressive source under small direct evidence limits", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-progressive-"));
+  const evidence = Array.from({ length: 4 }, (_, i) => ({
+    sourceId: `runbook-${i}`,
+    sourceType: "memory_event",
+    sourceChunkIndex: 0,
+    visibility: "personal",
+    summaryText: `Start service ${i}.`
+  }));
+  try {
+    const response = await answerWithMemoryWorker(
+      { evidenceBundle: { query: "Which service starts last?", evidence } },
+      {
+        evaluationController: { scriptedFirstPass: false },
+        responseDetail: "with_evidence",
+        client: { search: async () => ({}), expand: async () => ({}) },
+        config: resolveMemoryAnswerWorkerTestConfig(directory, {
+          MEMORY_ANSWER_MAX_ATTEMPTS: "1",
+          MEMORY_ANSWER_MAX_CANDIDATES: "1",
+          MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "1",
+          MEMORY_ANSWER_MAX_SEARCHES: "2",
+          MEMORY_ANSWER_MAX_EXPANSIONS: "0",
+          MEMORY_CODEX_APP_SERVER_BINARY: writeFakeDynamicMemoryAnswerAppServer(
+            directory,
+            {
+              mode: "readInitialSource",
+              initialSourceCount: evidence.length,
+              answer: {
+                ...answerObject("Start service 3 last."),
+                evidence: [{ evidence_index: 3 }]
+              }
+            }
+          )
+        })
+      }
+    );
+    expect(
+      response.localMemoryWorker.usedFallback,
+      response.localMemoryWorker.errorMessage
+    ).toBe(false);
+    expect(response.evidence).toEqual([expect.objectContaining(evidence[3]!)]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -1370,58 +1423,74 @@ describe("memory answer worker", () => {
     }
   });
 
-  it("rejects a whole follow-up observation when the remaining prompt budget cannot admit it", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-event-tool-budget-")
-    );
-    try {
-      const capture = path.join(directory, "observations.jsonl");
-      const window = eventWindow();
-      const response = await answerWithMemoryWorker(
-        { evidenceBundle: { query: "What was decided?", evidence: [] } },
-        {
-          client: {
-            async search(input) {
-              return input.retrieval_stage === "score_scan"
-                ? {
-                    retrieval: { stages: [{ stage: "leaf_search", count: 1 }] }
-                  }
-                : { hits: [window] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_EVIDENCE_DELIVERY: "direct",
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_PROMPT_TOKENS: "4200",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                directEvidence: true,
-                mode: "partialStageNotFound",
-                captureToolResponsesPath: capture
-              })
-          })
-        }
+  it.each([
+    { evidence_index: 0 },
+    { source_type: "memory_event", source_id: "event-b", source_chunk_index: 0 }
+  ])(
+    "rejects a citation to a window withheld by the prompt budget: %j",
+    async (selection) => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "koed-event-tool-budget-")
       );
-      const observation = JSON.parse(
-        fs.readFileSync(capture, "utf8").trim()
-      ) as {
-        kind: string;
-        hits: unknown[];
-        state: { omittedSources: unknown[] };
-      };
-      expect(observation.kind).toBe("search_result");
-      expect(observation.hits).toEqual([]);
-      expect(observation.state.omittedSources).toHaveLength(3);
-      expect(response.evidenceBundle?.evidence).toEqual([]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
+      try {
+        const capture = path.join(directory, "observations.jsonl");
+        const window = eventWindow();
+        const response = await answerWithMemoryWorker(
+          { evidenceBundle: { query: "What was decided?", evidence: [] } },
+          {
+            client: {
+              async search(input) {
+                return input.retrieval_stage === "score_scan"
+                  ? {
+                      retrieval: {
+                        stages: [{ stage: "leaf_search", count: 1 }]
+                      }
+                    }
+                  : { hits: [window] };
+              },
+              async expand() {
+                return {};
+              }
+            },
+            responseDetail: "internal",
+            config: resolveMemoryAnswerWorkerTestConfig(directory, {
+              MEMORY_ANSWER_EVIDENCE_DELIVERY: "direct",
+              MEMORY_ANSWER_PROVIDER: "codex",
+              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
+              MEMORY_ANSWER_MAX_PROMPT_TOKENS: "4200",
+              MEMORY_CODEX_APP_SERVER_BINARY:
+                writeFakeDynamicMemoryAnswerAppServer(directory, {
+                  directEvidence: true,
+                  mode: "answerAfterSearch",
+                  answer: {
+                    ...answerObject("The decision was confirmed."),
+                    evidence: [selection]
+                  },
+                  captureToolResponsesPath: capture
+                })
+            })
+          }
+        );
+        const observation = JSON.parse(
+          fs.readFileSync(capture, "utf8").trim()
+        ) as {
+          kind: string;
+          hits: unknown[];
+          state: { omittedSources: unknown[] };
+        };
+        expect(observation.kind).toBe("search_result");
+        expect(observation.hits).toEqual([]);
+        expect(observation.state.omittedSources).toHaveLength(3);
+        expect(response.localMemoryWorker.usedFallback).toBe(true);
+        expect(response.localMemoryWorker.errorMessage).toContain(
+          "without resolvable supporting evidence"
+        );
+        expect(response.evidenceBundle?.evidence).toEqual([]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
     }
-  });
+  );
 
   it("deduplicates complete overlapping event windows with canonical neighbor citations and stable handles", async () => {
     const search = vi.fn(async () => ({

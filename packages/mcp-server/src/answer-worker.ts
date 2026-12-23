@@ -3752,14 +3752,11 @@ const createMemoryAnswerDynamicToolHandler = (
       const item = read.complete;
       let index: number | undefined;
       if (item !== undefined) {
+        const observed = mergeObservedEvidence(state.observedEvidence, [item]);
+        index = state.evidenceRegistry.observe(observed, [item])[0]
+          ?.evidence_index;
         state.observedSourceIds.add(Number(source));
-        state.observedEvidence = mergeObservedEvidence(state.observedEvidence, [
-          item
-        ]);
-        index = state.evidenceRegistry.observe(state.observedEvidence, [
-          item
-        ])[0]?.evidence_index;
-        state.evidence = state.observedEvidence;
+        state.evidence = state.observedEvidence = observed;
       }
       read.advance();
       return reply({
@@ -6009,8 +6006,15 @@ const runDynamicToolMemoryAnswer = async (
     limit: options.limit,
     evidence: initialBoundedEvidence.evidence,
     evidenceRegistry: new MemoryAnswerEvidenceRegistry(
-      Math.min(options.config.maxCandidates, options.config.maxEvidenceItems) *
-        (1 + options.config.maxSearches + options.config.maxExpansions),
+      // Progressive reads have their own source and read limits. Handles are
+      // allocated lazily and retired (never reused) across worker retries.
+      progressive
+        ? MAX_MEMORY_ANSWER_EVIDENCE_HANDLES
+        : Math.min(
+            options.config.maxCandidates,
+            options.config.maxEvidenceItems
+          ) *
+            (1 + options.config.maxSearches + options.config.maxExpansions),
       true
     ),
     ...(options.config.captureEvidenceReferenceAudit

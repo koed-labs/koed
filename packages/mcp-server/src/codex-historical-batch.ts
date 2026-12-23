@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { setImmediate } from "node:timers/promises";
 
 import {
   HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
@@ -120,7 +121,7 @@ export type HistoricalBatchCheckpoint = {
   itemCount: number;
 };
 
-export const buildCodexHistoricalBatch = (input: {
+type CodexHistoricalBatchInput = {
   bytes: Buffer;
   absoluteStartOffset: number;
   lineIndexOffset: number;
@@ -139,7 +140,9 @@ export const buildCodexHistoricalBatch = (input: {
    * every attempt at one batch, so looking further ahead does not renew it.
    */
   startedAt?: number;
-}) => {
+};
+
+function* codexHistoricalBatchSteps(input: CodexHistoricalBatchInput) {
   const now = input.now ?? (() => performance.now());
   const startedAt = input.startedAt ?? now();
   let localOffset = 0;
@@ -206,6 +209,7 @@ export const buildCodexHistoricalBatch = (input: {
       pageEnd = newline + 1;
       recordsInPage += 1;
       const pageBytes = input.bytes.subarray(localOffset, pageEnd);
+      yield pageBytes.byteLength;
       const atGrowthCap =
         pageBytes.byteLength >= input.config.maxBatchBytes ||
         recordsInPage >= input.config.maxBatchRows;
@@ -329,4 +333,35 @@ export const buildCodexHistoricalBatch = (input: {
     journalRangeBytes: 0,
     journalRangeAssistantMessagePreference: undefined
   };
+}
+
+export const buildCodexHistoricalBatch = (input: CodexHistoricalBatchInput) => {
+  const steps = codexHistoricalBatchSteps(input);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+};
+
+// Bound each synchronous parsing unit as well as the time between yields.
+// Larger unresolved units retain the importer's existing journal-reader path.
+const COOPERATIVE_PARSE_MAX_BYTES = 256 * 1024;
+const COOPERATIVE_SLICE_MS = 4;
+
+export const buildCodexHistoricalBatchCooperatively = async (
+  input: CodexHistoricalBatchInput
+) => {
+  const steps = codexHistoricalBatchSteps(input);
+  let sliceStarted = performance.now();
+  let step = steps.next();
+  while (!step.done) {
+    if (step.value > COOPERATIVE_PARSE_MAX_BYTES) {
+      throw new Error(oversizedRecordCode);
+    }
+    if (performance.now() - sliceStarted >= COOPERATIVE_SLICE_MS) {
+      await setImmediate();
+      sliceStarted = performance.now();
+    }
+    step = steps.next();
+  }
+  return step.value;
 };

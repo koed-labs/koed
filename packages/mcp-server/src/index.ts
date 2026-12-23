@@ -1605,16 +1605,18 @@ export class MemoryApiClient {
     } = {}
   ): Promise<T> {
     if (this.backgroundRequests) {
+      const journal =
+        path.startsWith("/v1/conversation-source-artifacts") ||
+        path === "/v1/memory/conversation-items/release-journal";
       const localBatch =
-        this.localImport &&
-        (path.startsWith("/v1/historical-import") ||
-          path.startsWith("/v1/conversation-source-artifacts"));
+        this.localImport && path.startsWith("/v1/historical-import");
       // Let the owning service retry its work. Do not replay writes here.
       return this.backgroundRequests.run(
         (signal) =>
           this.requestOnce<T>(method, path, body, { ...options, signal }),
         options.signal,
-        localBatch ? 0 : undefined
+        localBatch ? 0 : undefined,
+        journal ? "sourceJournal" : undefined
       );
     }
     const registration =

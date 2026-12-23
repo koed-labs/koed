@@ -1,20 +1,20 @@
-import { buildCodexHistoricalBatch } from "@koed-labs/mcp-server/codex-historical-batch";
+import { buildCodexHistoricalBatchCooperatively } from "@koed-labs/mcp-server/codex-historical-batch";
 import { historicalImportBatchSchema } from "./historical-import-schemas.js";
 
 export type CodexPage = Omit<
-  Parameters<typeof buildCodexHistoricalBatch>[0],
+  Parameters<typeof buildCodexHistoricalBatchCooperatively>[0],
   "now" | "startedAt" | "source"
 > & {
   source: Pick<
-    Parameters<typeof buildCodexHistoricalBatch>[0]["source"],
+    Parameters<typeof buildCodexHistoricalBatchCooperatively>[0]["source"],
     "sessionId" | "sourceSessionId" | "sourceFingerprint"
   >;
   segmentIndex: number;
   lastVerifiedDigest: string;
 };
 
-export const parseCodexPage = (input: CodexPage) => {
-  const page = buildCodexHistoricalBatch(input);
+export const parseCodexPage = async (input: CodexPage) => {
+  const page = await buildCodexHistoricalBatchCooperatively(input);
   if (!page.bytesConsumed) return;
   const times = page.items
     .map((item) => item.eventTime)

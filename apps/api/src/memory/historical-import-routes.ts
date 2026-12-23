@@ -3,6 +3,7 @@ import {
   grokBuildHistoryGrant
 } from "@koed-labs/mcp-server/grok-build-journal";
 import type {
+  ConversationSourceSegmentRecord,
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
   HistoricalImportSourceContext,
@@ -475,7 +476,8 @@ const journalRangeBatch = async (
   repo: MemorySourceRepository,
   userId: string,
   source: HistoricalImportSourceContext,
-  input: HistoricalJournalRangeInput
+  input: HistoricalJournalRangeInput,
+  selectedSegment?: ConversationSourceSegmentRecord
 ): Promise<HistoricalBatchInput> => {
   const adapter = Object.hasOwn(
     journalRangeAdapters,
@@ -514,14 +516,20 @@ const journalRangeBatch = async (
       "historical_import_segment_verification_failed",
       "Historical import segment verification failed"
     );
-  const [segment] = await repo.listConversationSourceSegmentsByIndex(actor, {
-    artifactId: source.artifactId,
-    afterSegmentIndex: input.segmentIndex - 1,
-    throughSegmentIndex: input.segmentIndex,
-    limit: 1
-  });
+  const segment =
+    selectedSegment ??
+    (
+      await repo.listConversationSourceSegmentsByIndex(actor, {
+        artifactId: source.artifactId,
+        afterSegmentIndex: input.segmentIndex - 1,
+        throughSegmentIndex: input.segmentIndex,
+        limit: 1
+      })
+    )[0];
   if (
     !segment ||
+    segment.artifactId !== source.artifactId ||
+    segment.segmentIndex !== input.segmentIndex ||
     segment.plaintextDigest !== input.lastVerifiedDigest ||
     input.sourceOffset <= segment.sourceStartOffset ||
     input.sourceOffset > segment.sourceEndOffset
@@ -612,9 +620,9 @@ const journalRangeBatch = async (
       );
     if (segments.length !== 1) throw fallback();
     const limits = input.codexPage;
-    let page: ReturnType<typeof parseCodexPage>;
+    let page: Awaited<ReturnType<typeof parseCodexPage>>;
     try {
-      page = parseCodexPage({
+      page = await parseCodexPage({
         segmentIndex: range.segmentIndex,
         lastVerifiedDigest: range.lastVerifiedDigest,
         bytes: records.subarray(
@@ -1052,7 +1060,8 @@ const ingestHistoricalBatch = async (
   sourceId: string,
   request: HistoricalBatchInput | HistoricalJournalRangeInput,
   receipt: boolean,
-  snapshot?: HistoricalImportSourceContext
+  snapshot?: HistoricalImportSourceContext,
+  selectedSegment?: ConversationSourceSegmentRecord
 ) => {
   const repo = context.requireRepository();
   const source = snapshot ?? (await requireSource(repo, userId, sourceId));
@@ -1086,7 +1095,8 @@ const ingestHistoricalBatch = async (
         repo,
         userId,
         source,
-        request
+        request,
+        selectedSegment
       )
     : request;
   checkConsent();
@@ -1201,7 +1211,8 @@ const advanceCodex = async (
       codexPage: input.codexPage
     },
     true,
-    source
+    source,
+    segment
   );
 };
 

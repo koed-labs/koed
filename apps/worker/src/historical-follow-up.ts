@@ -16,7 +16,8 @@ export const createHistoricalFollowUp = () => {
     get active() {
       return pending !== undefined;
     },
-    async submit(work: () => Promise<void>) {
+    // Wait for the previous task, then start this one. Join with finish().
+    async startAfterPrevious(work: () => Promise<void>) {
       await finish();
       pending = work();
       void pending.catch(() => undefined);

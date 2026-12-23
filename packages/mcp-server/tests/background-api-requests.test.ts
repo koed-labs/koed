@@ -153,6 +153,57 @@ describe("background Memory API requests", () => {
     client.closeBackgroundRequests();
   });
 
+  it("paces the journal quota and keeps its cooldown independent of memory reads", async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    const journalTimes: number[] = [];
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async (url) => {
+        if (String(url).includes("/v1/conversation-source-artifacts")) {
+          journalTimes.push(Date.now() - startedAt);
+          if (journalTimes.length === 5)
+            return new Response("{}", {
+              status: 429,
+              headers: { "retry-after": "1" }
+            });
+        }
+        return new Response("{}");
+      });
+    vi.stubGlobal("fetch", fetch);
+    const client = new MemoryApiClient({
+      apiUrl: "http://127.0.0.1:3300",
+      apiToken: "test",
+      requestClass: "background",
+      localBackgroundQueue: true
+    });
+    const journal = () =>
+      client.lookupConversationSourceArtifact({
+        sourceKind: "pi",
+        externalSessionId: "session"
+      });
+    const burst = [journal(), journal(), journal(), journal()];
+    for (const [index, request] of burst.entries()) {
+      await vi.advanceTimersByTimeAsync(index === 0 ? 0 : 100);
+      await request;
+    }
+    expect(journalTimes).toEqual([0, 100, 200, 300]);
+    const throttled = expect(journal()).rejects.toMatchObject({ status: 429 });
+    await vi.advanceTimersByTimeAsync(100);
+    await throttled;
+    const resumed = journal();
+    const unrelatedRead = client.getEffectiveCapturePolicy({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(6);
+    await unrelatedRead;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(journalTimes).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(1);
+    await resumed;
+    expect(journalTimes.at(-1)).toBe(1400);
+    client.closeBackgroundRequests();
+  });
+
   it("uses a shared 60-second fallback when retry advice is invalid and cancels on shutdown", async () => {
     vi.useFakeTimers();
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(

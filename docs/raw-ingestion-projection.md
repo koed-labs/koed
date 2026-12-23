@@ -68,10 +68,11 @@ of owner, encoding and text plus the count. Policy-filtered text, a different
 encoding, eviction or a restart can cause a miss; normal tokenization then
 applies. This does not trust counts from imported metadata.
 
-The local runtime can send serial Historical Import and source journal requests
-to its loopback API without a fixed delay after each. Cancellation, rate limits
-and server-directed cooldowns still apply. Remote and delegated clients keep
-the default 100 ms minimum start interval.
+The local runtime can send serial Historical Import requests to its loopback
+API without a fixed delay. Source journal requests keep a 100 ms minimum
+start interval and a separate queue so a journal cooldown does not delay
+unrelated background work. Remote and delegated clients keep the default
+100 ms minimum start interval. Cancellation and server rate limits still apply.
 
 The local Codex importer requests a resume lookup by artifact ID. While
 input remains, it reads the owner-scoped cursor and parser state without
@@ -98,8 +99,10 @@ the verified journal. The client supplies the saved offset, segment digest,
 thread context and page limits, not another copy of transcript content.
 The segment end is an upper bound: the transaction commits only through
 the last record the shared parser resolved. A new pass reads that cursor
-and rechecks admission. When the parser needs cross-segment lookahead
-or an oversized record, the importer uses the usual journal reader.
+and rechecks admission. The API yields between parsing steps to keep other
+requests moving. When the parser needs cross-segment lookahead or a larger
+record prefix than the API can process in one step, the importer uses the
+usual journal reader from the saved cursor.
 Canonical identity is based on
 provider thread, turn, item, and component identifiers; content hashes validate
 observations but never establish identity. Koed writes the canonical row and its
@@ -399,6 +402,10 @@ Pi persistent sessions use `sourceKind=pi`, `sourceRuntime=pi`,
 Watcher journals complete LF-terminated records, verifies only the terminal
 covered segment on each pass, consumes bounded journal pages, and advances its
 independent durable live cursor only after raw ingestion and Projection succeed.
+During Historical Import checkpoint recovery, a matching registered Pi journal
+can supply the live boundary for a pre-existing transcript. The watcher checks
+the source fingerprint and record boundary before resuming live Capture.
+Without a verified boundary it waits for the import selection.
 Activation and historical-frontier line counts stream from disk. Codex counts
 newline bytes in each buffer without decoding the text. The API verifies
 canonical Base64 by exact round trip and can parse a single verified journal

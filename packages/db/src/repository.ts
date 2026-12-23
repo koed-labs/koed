@@ -2950,8 +2950,7 @@ type EventWriteInput = Parameters<
   MemorySourceRepository["createMemoryEvent"]
 >[1];
 
-// Keep the column order aligned with the ordinary insert parameters. A page
-// may finish in several groups, but all groups share one transaction.
+// Both writers derive their parameters and insert columns from this order.
 const eventFields = [
   ["actor_user_id", "uuid"],
   ["owner_user_id", "uuid"],
@@ -2977,15 +2976,24 @@ const eventFields = [
   ["token_counter", "text"]
 ] as const;
 const eventColumns = eventFields.map(([name]) => name).join(", ");
+type EventField = (typeof eventFields)[number][0];
+const eventParameter = (name: EventField) =>
+  `$${eventFields.findIndex(([field]) => field === name) + 1}`;
+const eventValueSql = (name: string, type: string, parameter: number) => {
+  const value = `$${parameter}::${type}`;
+  return name === "captured_at" ? `coalesce(${value}, now())` : value;
+};
+const eventValuesSql = eventFields
+  .map(([name, type], index) => eventValueSql(name, type, index + 1))
+  .join(", ");
 const requestFields = [...eventFields, ["source_ids", "uuid[]"]] as const;
 
 const historicalEventSql = (size: number) => {
   // Parameter one is the shared evidence role.
   const rows = Array.from({ length: size }, (_, i) => {
-    const fields = requestFields.map(([name, type], j) => {
-      const value = `$${i * requestFields.length + j + 2}::${type}`;
-      return name === "captured_at" ? `coalesce(${value}, now())` : value;
-    });
+    const fields = requestFields.map(([name, type], j) =>
+      eventValueSql(name, type, i * requestFields.length + j + 2)
+    );
     return `(${fields.join(", ")})`;
   });
   return `with requested_events(${eventColumns}, source_ids) as materialized (values ${rows.join(",")}),
@@ -4007,30 +4015,33 @@ const buildMemorySourceRepository = (
         }
       );
     };
-    const upsertMemoryEventParams = [
-      actor.userId,
-      ownerUserId,
-      input.visibility,
-      input.eventType,
-      input.sourceRuntime ?? null,
-      input.captureMethod ?? "mcp",
-      input.sessionId ?? null,
-      input.turnId ?? null,
-      input.idempotencyKey ?? null,
-      input.sourceHash ?? null,
-      payloadForStorage,
-      tokenCount,
-      input.sealReason ?? null,
-      capturedAt,
-      sourceEventTime,
-      input.sourceSequence ?? null,
-      includeInEmbedding,
-      includeInLcm,
-      projectionPolicyKey,
-      projectionPolicyRevision,
-      projectionAlgorithmVersion,
-      tokenCounter
-    ];
+    const eventValues = {
+      actor_user_id: actor.userId,
+      owner_user_id: ownerUserId,
+      visibility: input.visibility,
+      event_type: input.eventType,
+      source_runtime: input.sourceRuntime ?? null,
+      capture_method: input.captureMethod ?? "mcp",
+      session_id: input.sessionId ?? null,
+      turn_id: input.turnId ?? null,
+      idempotency_key: input.idempotencyKey ?? null,
+      source_hash: input.sourceHash ?? null,
+      payload: payloadForStorage,
+      token_count: tokenCount,
+      seal_reason: input.sealReason ?? null,
+      captured_at: capturedAt,
+      source_event_time: sourceEventTime,
+      source_sequence: input.sourceSequence ?? null,
+      include_in_embedding: includeInEmbedding,
+      include_in_lcm: includeInLcm,
+      projection_policy_key: projectionPolicyKey,
+      projection_policy_revision: projectionPolicyRevision,
+      projection_algorithm_version: projectionAlgorithmVersion,
+      token_counter: tokenCounter
+    } satisfies Record<EventField, unknown>;
+    const upsertMemoryEventParams = eventFields.map(
+      ([name]) => eventValues[name]
+    );
     return {
       payload,
       suppressPlaintextPayload,
@@ -4164,30 +4175,30 @@ const buildMemorySourceRepository = (
       with refreshed as (
         update memory_events
         set
-          source_runtime = $5,
-          capture_method = $6,
-          session_id = coalesce($7, memory_events.session_id),
-          turn_id = coalesce($8, memory_events.turn_id),
-          source_hash = $10,
-          payload = $11,
-          include_in_embedding = $17,
-          include_in_lcm = $18,
-          projection_policy_key = $19,
-          projection_policy_revision = $20,
-          projection_algorithm_version = $21,
-          token_counter = $22,
-          token_count = $12,
-          seal_reason = coalesce($13, memory_events.seal_reason),
-          captured_at = coalesce($14::timestamptz, now()),
-          source_event_time = coalesce($15, memory_events.source_event_time),
-          source_sequence = coalesce($16, memory_events.source_sequence),
+          source_runtime = ${eventParameter("source_runtime")},
+          capture_method = ${eventParameter("capture_method")},
+          session_id = coalesce(${eventParameter("session_id")}, memory_events.session_id),
+          turn_id = coalesce(${eventParameter("turn_id")}, memory_events.turn_id),
+          source_hash = ${eventParameter("source_hash")},
+          payload = ${eventParameter("payload")},
+          include_in_embedding = ${eventParameter("include_in_embedding")},
+          include_in_lcm = ${eventParameter("include_in_lcm")},
+          projection_policy_key = ${eventParameter("projection_policy_key")},
+          projection_policy_revision = ${eventParameter("projection_policy_revision")},
+          projection_algorithm_version = ${eventParameter("projection_algorithm_version")},
+          token_counter = ${eventParameter("token_counter")},
+          token_count = ${eventParameter("token_count")},
+          seal_reason = coalesce(${eventParameter("seal_reason")}, memory_events.seal_reason),
+          captured_at = coalesce(${eventParameter("captured_at")}::timestamptz, now()),
+          source_event_time = coalesce(${eventParameter("source_event_time")}, memory_events.source_event_time),
+          source_sequence = coalesce(${eventParameter("source_sequence")}, memory_events.source_sequence),
           invalidated_at = null,
           invalidation_reason = null,
           updated_at = now()
-        where $9::text like 'projection:%'
-          and memory_events.idempotency_key = $9
-          and memory_events.visibility = $3::visibility_scope
-          and memory_events.owner_user_id = $2
+        where ${eventParameter("idempotency_key")}::text like 'projection:%'
+          and memory_events.idempotency_key = ${eventParameter("idempotency_key")}
+          and memory_events.visibility = ${eventParameter("visibility")}::visibility_scope
+          and memory_events.owner_user_id = ${eventParameter("owner_user_id")}
         returning
           id, owner_user_id, visibility, event_type, session_id, turn_id,
           token_count, seal_reason, created_at
@@ -4195,34 +4206,8 @@ const buildMemorySourceRepository = (
     const upsertMemoryEventSql = `
       ${refreshSql}
       inserted as (
-        insert into memory_events (
-          actor_user_id,
-          owner_user_id,
-          visibility,
-          event_type,
-          source_runtime,
-          capture_method,
-          session_id,
-          turn_id,
-          idempotency_key,
-          source_hash,
-          payload,
-          include_in_embedding,
-          include_in_lcm,
-          projection_policy_key,
-          projection_policy_revision,
-          projection_algorithm_version,
-          token_counter,
-          token_count,
-          seal_reason,
-          captured_at,
-          source_event_time,
-          source_sequence
-        )
-        select
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $17, $18, $19, $20, $21, $22, $12, $13,
-          coalesce($14::timestamptz, now()), $15, $16
+        insert into memory_events (${eventColumns})
+        select ${eventValuesSql}
         where not exists (select 1 from refreshed)
         on conflict do nothing
         returning
@@ -13384,7 +13369,9 @@ const buildMemorySourceRepository = (
                         .map((row) => row.source_id)
                 )
               );
-              if (scanOnly || !rawFallbackEnabled) {
+              // Fresh search excludes events represented by active leaves.
+              // Raw fallback must finish checking their embedding coverage.
+              if (scanOnly || checkCoverage || !rawFallbackEnabled) {
                 const [stages, scoped, raw] = await Promise.all([
                   primary,
                   scopedLeaves,

@@ -61,9 +61,11 @@ Raw fallback searches the original events and messages. A Personal search
 across all stages starts this work alongside the primary searches. Scoped
 leaf search starts when the parent summaries become available. A score scan
 needs fallback counts to select stages. An explicit request for raw fallback
-also waits for that stage.
+also waits for that stage. When Koed checks embedding coverage, it waits for
+raw fallback to check events already represented by an active LCM leaf.
+A complete leaf embedding does not establish coverage of those events.
 
-Once enough distinct primary results qualify, Koed returns them and cancels
+Otherwise, once enough distinct primary results qualify, Koed returns them and cancels
 any pending fallback. The stage records `cancelled: true`. Its duration ends
 at the cancellation request. It excludes background cleanup. If the primary
 results fall short, Koed waits for fallback and reports any error.

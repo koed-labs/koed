@@ -585,6 +585,40 @@ describe("raw Projection historical priority", () => {
     return setup;
   };
 
+  it("waits for dispatch completion before continuing an explicit run", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    options.enqueueProjectedMemoryEventProcessing.mockReturnValueOnce(blocked);
+    const completed = vi.fn();
+    const running = service.run().then(completed);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledOnce();
+      expect(completed).not.toHaveBeenCalled();
+      expect(repository.listSemanticMemoryRebuildActors).not.toHaveBeenCalled();
+      expect(
+        repository.reconcileHistoricalImportProgress
+      ).not.toHaveBeenCalled();
+      release();
+      await running;
+      expect(repository.listSemanticMemoryRebuildActors).toHaveBeenCalledOnce();
+      expect(repository.reconcileHistoricalImportProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionIds: ["first"] })
+      );
+    } finally {
+      release();
+      await running;
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("backs off repeated failures even when updates wake the worker", async () => {
     vi.useFakeTimers();
     const { service, options } = automaticHistory();
@@ -683,6 +717,9 @@ describe("raw Projection historical priority", () => {
       ).toHaveBeenCalledTimes(2);
       expect(options.getHistoricalAdmissionHealth).toHaveBeenCalledTimes(3);
       expect(
+        repository.reconcileHistoricalImportProgress
+      ).toHaveBeenCalledOnce();
+      expect(
         repository.tryAcquireHistoricalProjectionLease
       ).toHaveBeenCalledTimes(3);
       const stopped = vi.fn();
@@ -702,6 +739,50 @@ describe("raw Projection historical priority", () => {
           expect.objectContaining({ sessionIds: [session] })
         );
       }
+    } finally {
+      release();
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("joins overlapping dispatch before processing semantic rebuilds", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(blocked);
+    repository.listSemanticMemoryRebuildActors
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([{ userId: "historical-user" }]);
+    repository.processDueSemanticMemoryRebuilds.mockResolvedValue(
+      semanticRebuildResult([])
+    );
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(repository.listSemanticMemoryRebuildActors).toHaveBeenCalledTimes(
+        2
+      );
+      expect(
+        repository.processDueSemanticMemoryRebuilds
+      ).not.toHaveBeenCalled();
+      expect(
+        repository.reconcileHistoricalImportProgress
+      ).toHaveBeenCalledOnce();
+      const stopping = service.stop();
+      release();
+      await stopping;
+      expect(
+        repository.processDueSemanticMemoryRebuilds
+      ).toHaveBeenCalledOnce();
+      expect(repository.reconcileHistoricalImportProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionIds: ["second"] })
+      );
     } finally {
       release();
       await service.stop();

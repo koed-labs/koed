@@ -391,7 +391,29 @@ export const processPiTranscriptSignal = async (
     // A new path can be a copy of a Session already selected for history.
     const selected = liveOnly ? undefined : selectionFor?.(identity.id);
     const pending = state.pendingHistory?.[target];
-    if (selected === null && (baseline > 0 || ambiguousSession)) {
+    // A matching registered journal already fixes the live boundary, even
+    // while the Historical Import checkpoint cannot be recovered.
+    const recoveringArtifact =
+      selected === null &&
+      artifact?.sourceFingerprint === piSourceFingerprint(identity.id, target)
+        ? artifact
+        : undefined;
+    if (recoveringArtifact) {
+      const offset = recoveringArtifact.liveStartOffset;
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        offset > boundary ||
+        newlineTerminatedTranscriptBoundary(target, offset) !== offset
+      )
+        throw new Error("pi_session_invalid_history_boundary");
+      baseline = offset;
+    }
+    if (
+      selected === null &&
+      !recoveringArtifact &&
+      (baseline > 0 || ambiguousSession)
+    ) {
       // Preserve the first observed boundary for a Session outside the plan.
       // A later selection can still supply the authoritative prefix.
       if (!(await policyAllowsCapture(client, signal)))
@@ -406,6 +428,7 @@ export const processPiTranscriptSignal = async (
     if (
       !liveOnly &&
       selectionFor &&
+      !recoveringArtifact &&
       baseline > 0 &&
       pending?.sessionId === identity.id
     ) {
