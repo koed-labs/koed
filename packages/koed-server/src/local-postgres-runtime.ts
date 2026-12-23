@@ -418,7 +418,7 @@ export const startLocalPostgresRuntime = (
   // the host. PostgreSQL's initdb rejects that environment before it creates
   // its data directory, so use its universally available C locale for the
   // bundled local database.
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...environment,
     ...localPostgresEnv(runtime),
     LANG: "C",
@@ -601,22 +601,21 @@ export const startLocalPostgresRuntime = (
       };
     }
   }
+  const databaseArgs = [
+    "-h",
+    runtime.host,
+    "-p",
+    runtime.port,
+    "-U",
+    runtime.user,
+    "-d",
+    runtime.database,
+    "-v",
+    "ON_ERROR_STOP=1"
+  ];
   const extension = run(
     runtime.psqlBin,
-    [
-      "-h",
-      runtime.host,
-      "-p",
-      runtime.port,
-      "-U",
-      runtime.user,
-      "-d",
-      runtime.database,
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-c",
-      "CREATE EXTENSION IF NOT EXISTS vector"
-    ],
+    [...databaseArgs, "-c", "CREATE EXTENSION IF NOT EXISTS vector"],
     env,
     spawnSync
   );
@@ -633,6 +632,27 @@ export const startLocalPostgresRuntime = (
         paths: safeRuntimePaths(runtime)
       }
     };
+  }
+  // Probe the running server, not the psql build. SET lasts only for the
+  // probe connection; do not change database defaults or override Operators.
+  if (!env.PGOPTIONS?.trim()) {
+    const compression = run(
+      runtime.psqlBin,
+      [
+        ...databaseArgs,
+        "-X",
+        "-qAt",
+        "-c",
+        "SELECT source FROM pg_settings WHERE name = 'default_toast_compression'",
+        "-c",
+        "SET default_toast_compression = 'lz4'"
+      ],
+      env,
+      spawnSync
+    );
+    if (compression.status === 0 && compression.stdout.trim() === "default") {
+      env.DATABASE_URL += "?options=-cdefault_toast_compression%3Dlz4";
+    }
   }
   return {
     ok: true,

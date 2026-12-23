@@ -224,35 +224,20 @@ const decodeCanonicalBase64 = (encoded: string): Uint8Array => {
       { statusCode: 400 }
     );
   }
-  let padding = 0;
-  if (encoded.endsWith("==")) padding = 2;
-  else if (encoded.endsWith("=")) padding = 1;
-  const contentLength = encoded.length - padding;
-  for (let index = 0; index < encoded.length; index += 1) {
-    const code = encoded.charCodeAt(index);
-    const validContent =
-      (code >= 0x41 && code <= 0x5a) ||
-      (code >= 0x61 && code <= 0x7a) ||
-      (code >= 0x30 && code <= 0x39) ||
-      code === 0x2b ||
-      code === 0x2f;
-    if (
-      (index < contentLength && !validContent) ||
-      (index >= contentLength && code !== 0x3d)
-    ) {
-      throw Object.assign(
-        new Error("Conversation source segment encoding is invalid"),
-        { statusCode: 400 }
-      );
-    }
-  }
+  // Node's decoder is permissive. Exact round-trip equality also checks
+  // alphabet, padding and unused bits; classify errors only on a mismatch.
   const bytes = Buffer.from(encoded, "base64");
   if (
     bytes.byteLength > MAXIMUM_SEGMENT_BYTES ||
-    Buffer.from(bytes).toString("base64") !== encoded
+    bytes.toString("base64") !== encoded
   ) {
+    const validAlphabet = /^[A-Za-z0-9+/]*={0,2}$/.test(encoded);
     throw Object.assign(
-      new Error("Conversation source segment encoding is non-canonical"),
+      new Error(
+        validAlphabet
+          ? "Conversation source segment encoding is non-canonical"
+          : "Conversation source segment encoding is invalid"
+      ),
       { statusCode: 400 }
     );
   }

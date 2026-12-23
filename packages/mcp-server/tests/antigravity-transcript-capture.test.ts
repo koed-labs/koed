@@ -1487,33 +1487,36 @@ describe.skipIf(process.platform === "win32")(
         }, surface)
     );
 
-    it("resumes live Capture at the frozen frontier even with unfinished history", () =>
-      fixture(
-        async ({
-          pass,
-          file,
-          client,
-          retained,
-          projected,
-          registerHistoryFrontier
-        }) => {
-          const historical = line({
-            index: 0,
-            seconds: -10,
-            text: "Earlier request"
-          });
-          const live = line({ index: 1, seconds: 2, text: "Live request" });
-          registerHistoryFrontier(historical);
-          await writeFile(file, historical + live);
-          expect(await pass()).toBe(true);
-          expect(
-            client.createConversationSourceSuccessorGeneration
-          ).toHaveBeenCalledOnce();
-          expect(retained()).toBe(live);
-          expect(projected()).toEqual(["Live request"]);
-        },
-        "app"
-      ));
+    it.each(["app", "cli"] as const)(
+      "resumes %s live Capture at the frozen frontier even with unfinished history",
+      (surface) =>
+        fixture(
+          async ({
+            pass,
+            file,
+            client,
+            retained,
+            projected,
+            registerHistoryFrontier
+          }) => {
+            const historical = line({
+              index: 0,
+              seconds: -10,
+              text: "Earlier request"
+            });
+            const live = line({ index: 1, seconds: 2, text: "Live request" });
+            registerHistoryFrontier(historical);
+            await writeFile(file, historical + live);
+            expect(await pass()).toBe(true);
+            expect(
+              client.createConversationSourceSuccessorGeneration
+            ).toHaveBeenCalledOnce();
+            expect(retained()).toBe(live);
+            expect(projected()).toEqual(["Live request"]);
+          },
+          surface
+        )
+    );
     it("only captures App records covered by the completed-turn observation", () =>
       fixture(async ({ pass, file, client, projected }) => {
         const before = line({

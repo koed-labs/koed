@@ -10,7 +10,7 @@ export const resolveAutomaticHistoricalJournalBatchBytes = (
   env: NodeJS.ProcessEnv = process.env
 ): number => {
   const raw = env.MEMORY_HISTORICAL_IMPORT_JOURNAL_BATCH_BYTES?.trim();
-  if (!raw) return 1_048_576;
+  if (!raw) return 4_194_304;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1_024 || value > 4_194_304) {
     throw new Error(

@@ -143,6 +143,7 @@ export const beamConfigSchema = z.strictObject({
   auth_grant: z.string().min(1),
   reader: model,
   helper: model,
+  evidence_delivery: z.enum(["progressive", "direct"]).optional(),
   lcm: model,
   judge: model.default(defaultQaJudge),
   timeout_seconds: z.number().int().min(60).max(3600).default(900),
@@ -274,6 +275,11 @@ export async function resolveBeamConfig(file: string) {
       )
         throw new Error("Prepared Memory production source changed");
     }
+    if (
+      (parent.setup.configuration.evidence_delivery ?? "progressive") !==
+      (config.evidence_delivery ?? "progressive")
+    )
+      throw new Error("Continuation evidence delivery differs from producer");
     for (const role of ["reader", "helper", "lcm", "judge"] as const)
       if (
         hashValue(parent.setup.configuration[role]) !== hashValue(config[role])

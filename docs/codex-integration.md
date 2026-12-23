@@ -259,10 +259,27 @@ requests one complete discovery sweep: bounded pages continue automatically
 until the sweep completes, and a signal received during a sweep coalesces into
 one refreshed sweep afterward. This prevents a newly created Conversation from
 being hidden by an older directory snapshot. During initial activation, the
-same bounded continuation records the complete baseline before live capture
-begins. The watcher does not poll after activation: a missed filesystem
+watcher builds the baseline in memory across bounded pages. It publishes one
+atomic checkpoint before offering Historical Import or starting live Capture.
+An interruption before publication repeats discovery on restart. After
+activation, the watcher checkpoints a deferred file and its Conversation
+boundary together so a plain or compressed replacement can resume after restart.
+
+The watcher does not poll after activation: a missed filesystem
 notification is recovered by the next Hook signal, source event, explicit
 verification, or process restart through the same idempotent source cursor.
+
+If the watcher reports `codex_activation_checkpoint_unreadable`, restore
+access to the original checkpoint or a matching known-good copy. Do not
+delete the file. During recovery a missing file keeps the watcher on hold,
+and restarting without it can establish a fresh baseline. The watcher leaves
+the checkpoint untouched and retries on a subsequent scan. Historical Import also
+retries opening a frozen legacy selection that needs this activation date.
+Once repaired, it resumes from the saved selection boundaries. A missing optional
+root is normal, but `codex_discovery_directory_unreadable` holds the
+inventory and initial activation until a full scan succeeds. After activation,
+live Capture continues for readable roots. A retry rebuilds the inventory
+from the beginning. Neither error requires a restart.
 
 The TypeScript Supported Capture Hook is only a low-latency signal. It receives
 no API credentials and reads only bounded source-routing and lifecycle fields
@@ -459,7 +476,9 @@ optional MCP diagnostic tools such as `memory_access_check`, `memory_search`,
 and `memory_expand` require explicit development/operator environment flags and
 are not part of the normal agent-facing surface.
 
-The watcher reads only complete JSONL records. Its first bounded full discovery cycle is the activation baseline: every candidate file observed before activation is durably marked baseline even when parsing it fails, so a malformed file cannot block later live capture or be replayed as live after recovery. Baseline files register at their immutable complete-record frontier; files first observed after activation start with a zero frontier and are live from their first complete record. Restart resumes post-frontier growth from an independent durable live cursor and compares bounded SHA-256 first/last prefix sentinels plus offset; it never derives from or updates the historical checkpoint. Sentinel-covered prefix mutation, malformed complete records, and truncation fail visibly without advancing it; mutations outside sentinel windows are intentionally not detected by this bounded check. Partial trailing records hold the cursor. Capture Policy and Capture Pause are checked before session creation and every batch. Output converges through `codex-transcript-v1`, canonical raw ingestion, and Projection as Personal Memory only; the watcher grants no Team authority and performs no backend synthesis.
+The watcher reads only complete JSONL records. Its first bounded full discovery cycle is the activation baseline: every candidate file observed before activation is durably marked baseline even when parsing it fails, so a malformed file cannot block later live capture or be replayed as live after recovery. If a file grows during discovery, a filesystem hint or a resumed scan refreshes both the Historical Import candidate and the live baseline from the same complete record. When a regular plain transcript and its compressed copy coexist, activation uses the plain file for both discovery and filesystem hints. This keeps the two ranges adjacent regardless of which registers first. It does not expand the User's chosen history depth.
+
+Baseline files register at their immutable complete-record frontier; files first observed after activation start with a zero frontier and are live from their first complete record. Restart resumes post-frontier growth from an independent durable live cursor and compares bounded SHA-256 first/last prefix sentinels plus offset; it never derives from or updates the historical checkpoint. Sentinel-covered prefix mutation, malformed complete records, and truncation fail visibly without advancing it; mutations outside sentinel windows are intentionally not detected by this bounded check. Partial trailing records hold the cursor. Capture Policy and Capture Pause are checked before session creation and every batch. Output converges through `codex-transcript-v1`, canonical raw ingestion, and Projection as Personal Memory only; the watcher grants no Team authority and performs no backend synthesis.
 
 Captured-session titles and LCM summaries are processed by the Local AI Runtime
 through the provider selected for each flow. If that local service is

@@ -781,7 +781,8 @@ export interface HistoricalImportSourceIdentity {
   artifactId: string;
 }
 
-export interface HistoricalImportSourceRecord extends HistoricalImportCounters {
+export interface HistoricalImportSourceContext {
+  detectedProject: Record<string, unknown>;
   id: string;
   runId: string;
   ownerUserId: string;
@@ -800,6 +801,10 @@ export interface HistoricalImportSourceRecord extends HistoricalImportCounters {
   historicalCursorDigest: string | null;
   /** Bounded adapter-owned state used only to resume canonical historical parsing. */
   historicalCursorParserState: Record<string, unknown>;
+}
+
+export interface HistoricalImportSourceRecord
+  extends HistoricalImportCounters, HistoricalImportSourceContext {
   historicalCursorCurrentTurnId?: string;
   providerCursorOffset: number;
   providerCursorLine: number;
@@ -832,7 +837,6 @@ export interface HistoricalImportSourceRecord extends HistoricalImportCounters {
   retryCount: number;
   failureReason: string | null;
   nextRetryAt: string | null;
-  detectedProject: Record<string, unknown>;
   discoveredAt: string;
   eligibleAt: string | null;
   queuedAt: string | null;
@@ -2690,10 +2694,22 @@ export interface MemorySourceRepository
       nextRetryAt?: string | null;
     }
   ): Promise<HistoricalImportSourceRecord | null>;
+  prepareHistoricalImportSource(
+    actor: ActorContext,
+    input: { sourceId: string; runId: string }
+  ): Promise<boolean>;
   ingestHistoricalImportBatch(
     actor: ActorContext,
     input: HistoricalImportBatchWriteInput
   ): Promise<HistoricalImportBatchWriteResult>;
+  ingestHistoricalImportBatchReceipt(
+    actor: ActorContext,
+    input: HistoricalImportBatchWriteInput
+  ): Promise<{ itemCount: number; replayed: boolean }>;
+  getHistoricalImportSourceContext(
+    actor: ActorContext,
+    identity: string | HistoricalImportSourceIdentity
+  ): Promise<HistoricalImportSourceContext | null>;
   getHistoricalImportSource(
     actor: ActorContext,
     sourceId: string
@@ -2829,7 +2845,8 @@ export interface MemorySourceRepository
     curatedMemory: CuratedMemoryExportRecords;
   }>;
   listSourcesNeedingEmbeddings(
-    limit?: number
+    limit?: number,
+    options?: { localProjectionQueue?: string }
   ): Promise<EmbeddableSourceRecord[]>;
   getEmbeddableSource(
     sourceType: EmbeddableSourceType,

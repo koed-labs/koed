@@ -341,6 +341,13 @@ export const newlineTerminatedTranscriptBoundary = (
     throughOffset
   );
 
+const countLineFeeds = (bytes: Buffer): number => {
+  let count = 0;
+  for (let at = bytes.indexOf(10); at !== -1; at = bytes.indexOf(10, at + 1))
+    count++;
+  return count;
+};
+
 export const countTranscriptLines = async (
   transcriptPath: string,
   throughOffset: number
@@ -353,10 +360,7 @@ export const countTranscriptLines = async (
     highWaterMark: 256 * 1024
   });
   for await (const chunk of stream) {
-    const bytes = chunk as Buffer;
-    for (let index = 0; index < bytes.byteLength; index += 1) {
-      if (bytes[index] === 0x0a) lines += 1;
-    }
+    lines += countLineFeeds(chunk as Buffer);
   }
   return lines;
 };
@@ -1059,10 +1063,7 @@ const appendCodexTranscriptJournal = async (
       input.maxBytesPerBatch
     );
     if (bytes.byteLength > 0) {
-      const lineCount = bytes.reduce(
-        (count, byte) => count + (byte === 0x0a ? 1 : 0),
-        0
-      );
+      const lineCount = countLineFeeds(bytes);
       const appendResponse = await input.client
         .appendConversationSourceSegment(artifactId, {
           expectedProviderOffset: artifact.providerCursorOffset,

@@ -51,7 +51,10 @@ import {
 import { createClaudeHistoricalProviderAdapter } from "./claude-historical-import.js";
 import { startClaudeTranscriptWatcher } from "./claude-transcript-watcher.js";
 import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
-import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
+import {
+  piHistoryLookup,
+  startPiTranscriptWatcher
+} from "./pi-transcript-watcher.js";
 import { createGrokBuildHistoricalProvider } from "./grok-build-historical-import.js";
 import { startGrokBuildWatcher } from "./grok-build-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
@@ -479,7 +482,8 @@ export const startDefaultLocalAiRuntimeServices = async (
   }
   const backgroundClient = new MemoryApiClient({
     ...apiClient.config,
-    requestClass: "background"
+    requestClass: "background",
+    localBackgroundQueue: true
   });
   const lcmSummaryService = dependencies.startLcmSummaryService(
     backgroundClient,
@@ -763,7 +767,8 @@ export const startDefaultLocalAiRuntimeServices = async (
               )
             : dependencies.startPiTranscriptWatcher!(
                 backgroundClient,
-                liveEnvironment
+                liveEnvironment,
+                history ? piHistoryLookup(history) : undefined
               );
         return {
           stop: async () => {

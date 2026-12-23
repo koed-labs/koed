@@ -1,5 +1,5 @@
 import pg from "pg";
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle, type NodePgDatabase } from "./drizzle-runtime.js";
 import { env } from "@koed-labs/shared";
 import * as schema from "./schema.js";
 

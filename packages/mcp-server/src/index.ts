@@ -267,6 +267,7 @@ export interface McpServerConfig {
   authorizationProvider?: () => Promise<string>;
   requestTimeoutMs?: number;
   requestClass?: "managed-conversation" | "background";
+  localBackgroundQueue?: boolean;
 }
 
 export type LocalMemoryAgentFlowKey =
@@ -573,12 +574,17 @@ const rejectPersonalTeamSelection = (input: Record<string, unknown>): void => {
 export class MemoryApiClient {
   readonly config: McpServerConfig;
   private readonly backgroundRequests?: BackgroundApiRequestScheduler;
+  private readonly localImport: boolean;
 
   constructor(config: McpServerConfig = defaultConfig()) {
     this.config = { ...config, apiUrl: normalizeApiUrl(config.apiUrl) };
-    if (config.requestClass === "background") {
+    this.localImport =
+      config.requestClass === "background" &&
+      config.localBackgroundQueue === true &&
+      !config.authorizationProvider &&
+      isLoopbackHostname(new URL(this.config.apiUrl).hostname);
+    if (config.requestClass === "background")
       this.backgroundRequests = new BackgroundApiRequestScheduler();
-    }
   }
 
   closeBackgroundRequests(): void {
@@ -848,9 +854,11 @@ export class MemoryApiClient {
   }
 
   async lookupHistoricalImportSource(
-    artifactId: string
+    artifactId: string,
+    response?: "resume"
   ): Promise<Record<string, unknown>> {
     const params = new URLSearchParams({ artifactId });
+    if (response && this.localImport) params.set("response", response);
     return this.request(
       "GET",
       `/v1/historical-import-sources/lookup?${params.toString()}`
@@ -860,7 +868,14 @@ export class MemoryApiClient {
   async createHistoricalImportSource(
     input: Record<string, unknown>
   ): Promise<Record<string, unknown>> {
-    return this.request("POST", "/v1/historical-import-sources", input);
+    const resume = this.localImport && input.aiClient === "codex";
+    return this.request(
+      "POST",
+      resume
+        ? "/v1/historical-import-sources?response=resume"
+        : "/v1/historical-import-sources",
+      input
+    );
   }
 
   async historicalImportAdmission(): Promise<Record<string, unknown>> {
@@ -891,11 +906,12 @@ export class MemoryApiClient {
 
   async ingestHistoricalImportBatch(
     sourceId: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    response?: "receipt"
   ): Promise<Record<string, unknown>> {
     return this.request(
       "POST",
-      `/v1/historical-import-sources/${encodeURIComponent(sourceId)}/batches`,
+      `/v1/historical-import-sources/${encodeURIComponent(sourceId)}/batches${response === "receipt" ? "?response=receipt" : ""}`,
       input
     );
   }
@@ -1589,11 +1605,16 @@ export class MemoryApiClient {
     } = {}
   ): Promise<T> {
     if (this.backgroundRequests) {
+      const localBatch =
+        this.localImport &&
+        (path.startsWith("/v1/historical-import") ||
+          path.startsWith("/v1/conversation-source-artifacts"));
       // Let the owning service retry its work. Do not replay writes here.
       return this.backgroundRequests.run(
         (signal) =>
           this.requestOnce<T>(method, path, body, { ...options, signal }),
-        options.signal
+        options.signal,
+        localBatch ? 0 : undefined
       );
     }
     const registration =

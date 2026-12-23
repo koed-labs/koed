@@ -59,6 +59,7 @@ export const referenceConfigSchema = z
     auth_grant: z.string().min(1),
     reader: profile,
     helper: profile,
+    evidence_delivery: z.enum(["progressive", "direct"]).optional(),
     lcm: profile,
     judge: profile.default(defaultQaJudge),
     arms: z

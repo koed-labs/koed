@@ -545,6 +545,8 @@ export async function runReferenceCli(
         CACHE_STORE: "memory",
         RATE_LIMIT_STORE: "memory",
         MEMORY_CODEX_APP_SERVER_BINARY: runtime.binaries.codex.path,
+        MEMORY_ANSWER_EVIDENCE_DELIVERY:
+          config.evidence_delivery ?? "progressive",
         MEMORY_ANSWER_MODEL: config.helper.model,
         MEMORY_ANSWER_REASONING_EFFORT: config.helper.reasoning,
         MEMORY_ANSWER_HARD_TIMEOUT_MS: String(config.timeout_seconds * 1000),

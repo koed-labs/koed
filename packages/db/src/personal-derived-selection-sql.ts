@@ -1,4 +1,4 @@
-import type pg from "pg";
+import type { DatabaseRead } from "./cancellable-read.js";
 import { contributingCuratedMemorySourceSql } from "./curated-memory-source-roles.js";
 import {
   approvalConversationItemSql,
@@ -197,7 +197,7 @@ export const personalCuratedMemorySelectionSql = (
 
 /** Auxiliary links do not select sources or authorize retained metadata by themselves. */
 export const authorizedPersonalCuratedSourceIds = async (
-  pool: Pick<pg.Pool, "query">,
+  pool: DatabaseRead,
   selection: PersonalSourceSelection,
   assertionIds: string[],
   after: Date | null,
@@ -221,7 +221,7 @@ export const authorizedPersonalCuratedSourceIds = async (
 
 /** Repeat derived-source authorization immediately before decrypting a retained candidate. */
 export const authorizedPersonalDerivedEvidence = async (
-  pool: Pick<pg.Pool, "query">,
+  pool: DatabaseRead,
   selection: PersonalSourceSelection,
   rows: Array<{ source_type: string; source_id: string }>,
   after: Date | null,

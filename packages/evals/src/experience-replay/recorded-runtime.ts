@@ -393,6 +393,19 @@ export const createRecordedCliExperienceReplayDependencies = (
     curatedKey = key;
   }
   const runtimeEnvironment: NodeJS.ProcessEnv = {
+    ...(["true", "1"].includes(
+      environment.MEMORY_ANSWER_EVIDENCE_REFERENCE_AUDIT ?? ""
+    ) &&
+    ["true", "1"].includes(
+      environment.KOED_EXPERIENCE_REPLAY_REJECTED_CANDIDATE_AUDIT ?? ""
+    )
+      ? { KOED_EXPERIENCE_REPLAY_REJECTED_CANDIDATE_AUDIT: "true" }
+      : {}),
+    ...(["true", "1"].includes(
+      environment.MEMORY_ANSWER_EVIDENCE_REFERENCE_AUDIT ?? ""
+    )
+      ? { MEMORY_ANSWER_EVIDENCE_REFERENCE_AUDIT: "true" }
+      : {}),
     ...(environment.MEMORY_ANSWER_MAX_ATTEMPTS === undefined
       ? {}
       : {

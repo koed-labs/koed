@@ -1,3 +1,4 @@
+import { referenceError } from "../reference-memory/native-task.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MemoryApiClient,
@@ -186,6 +187,19 @@ describe("BEAM Memory Answer fallback diagnostics", () => {
     expect(error.diagnostics.localMemoryWorker.appServerExecutions).toEqual(
       original.localMemoryWorker.appServerExecutions
     );
+  });
+
+  it("keeps fallback counts and classification in a pending reference row", () => {
+    const result = response(true);
+    result.localMemoryWorker.failureKind = "resource_limit";
+    result.localMemoryWorker.searchCount = 4;
+    result.localMemoryWorker.errorMessage = "private prompt echo";
+    const pending = referenceError(new BeamMemoryAnswerFallbackError(result));
+    expect(JSON.parse(pending.cause!)).toEqual({
+      failureKind: "resource_limit",
+      searches: 4,
+      attempts: 1
+    });
   });
 
   it("only represents worker responses that actually used fallback", () => {

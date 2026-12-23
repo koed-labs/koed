@@ -112,7 +112,23 @@ export class BeamMemoryAnswerFallbackError extends Error {
   readonly tokenUsage: MemoryAnswerWorkerResponse["localMemoryWorker"]["tokenUsage"];
 
   constructor(result: MemoryAnswerWorkerResponse) {
-    super("BEAM Memory Answer used a fallback instead of the real worker");
+    // A pending reference row retains the cause, not the private worker response.
+    const worker = result.localMemoryWorker;
+    const cause = new Error(
+      JSON.stringify({
+        failureKind: worker.failureKind ?? "unknown",
+        citationFailure: worker.evidenceValidationDiagnostic?.reason,
+        attempts: worker.appServerExecutions?.length,
+        searches: worker.searchCount,
+        expansions: worker.expandCount,
+        candidates: worker.candidateCount,
+        promptTokens: worker.promptTokenEstimate,
+        evidenceTokens: worker.evidenceTokenEstimate
+      })
+    );
+    super("BEAM Memory Answer used a fallback instead of the real worker", {
+      cause
+    });
     if (!result.localMemoryWorker.usedFallback)
       throw new TypeError(
         "BeamMemoryAnswerFallbackError requires a fallback response"

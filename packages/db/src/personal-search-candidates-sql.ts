@@ -51,6 +51,7 @@ const sessionSummaryNodesSql = `session_summary_nodes as materialized (
 // provenance at one evaluation per node when a summary spans many chunks.
 const eligibleSummaryNodesSql = (
   domain: MemorySearchDomain,
+  stage: RetrievalStageName,
   filter: string
 ) => {
   const options = { correlatedApprovalLookup: domain === "session" };
@@ -79,7 +80,7 @@ const eligibleSummaryNodesSql = (
         ? "from session_summary_nodes candidate join memory_nodes node on node.id = candidate.id"
         : "from memory_nodes node"
     }
-    ${domain === "global" ? globalRepositoryContextJoinSql("summary", "$9", "$10") : ""}
+    ${domain === "global" ? globalRepositoryContextJoinSql("summary", "$9", "$10", stage === "leaf_search") : ""}
     where node.owner_user_id = $1
       and node.visibility = 'personal'
       and node.invalidated_at is null and node.personal_deleted_at is null
@@ -170,7 +171,7 @@ export function personalSearchCandidatesSql(
       ctes:
         requestedChildrenSql +
         (domain === "session" ? sessionSummaryNodesSql : "") +
-        eligibleSummaryNodesSql(domain, filter),
+        eligibleSummaryNodesSql(domain, stage, filter),
       // Keep the embedding lookup correlated so PostgreSQL starts with eligible nodes.
       from: `eligible_summary_nodes eligible_node
         join lateral (

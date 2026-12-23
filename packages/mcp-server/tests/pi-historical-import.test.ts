@@ -12,6 +12,7 @@ import {
 } from "@koed-labs/server";
 
 import { MemoryApiClient, MemoryApiError } from "../src/index.js";
+import { piSourceFingerprint } from "../src/pi-transcript-watcher.js";
 import { buildPiHistoricalJournalRange } from "../src/pi-session-parser.js";
 import {
   createPiHistoricalProviderAdapter,
@@ -113,6 +114,45 @@ describe("Pi historical transcript registration", () => {
         ]
       ]);
       expect(historicalImportAdmission).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([false, true])(
+    "keeps the frozen Pi source when a second copy is discovered (reverse %s)",
+    async (reverse) => {
+      const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-copy-"));
+      temporaryDirectories.push(koedHome);
+      const original = {
+        sourceSessionId: randomUUID(),
+        cwd: "/project",
+        transcriptPath: "/original.jsonl",
+        latestActivityAt: new Date(Date.now() - 5000).toISOString(),
+        frontierOffset: 100,
+        frontierLine: 1
+      };
+      const copy = { ...original, transcriptPath: "/copy.jsonl" };
+      const adapter = createPiHistoricalProviderAdapter({
+        client: {} as MemoryApiClient,
+        env: {}
+      });
+      delete adapter.discoverCandidates;
+      const seen: string[] = [];
+      adapter.processNextBatch = async ({ candidate, selection }) => {
+        if (candidate) seen.push(candidate.transcriptPath);
+        return { state: "waiting", selection };
+      };
+      const options = { adapter, koedHome, retryMs: 1000 };
+      const first = startHistoricalIngestionCoordinator(options);
+      first.offerCandidates([original]);
+      await first.stop();
+      const resumed = startHistoricalIngestionCoordinator(options);
+      try {
+        resumed.offerCandidates(reverse ? [copy, original] : [original, copy]);
+        await vi.waitFor(() => expect(seen).toHaveLength(1));
+        expect(seen).toEqual([original.transcriptPath]);
+      } finally {
+        await resumed.stop();
+      }
     }
   );
 
@@ -373,7 +413,7 @@ describe("Pi historical transcript registration", () => {
       });
       const candidate = {
         sourceSessionId,
-        transcriptPath,
+        transcriptPath: fs.realpathSync(transcriptPath),
         cwd,
         latestActivityAt: "2026-08-17T00:00:00.000Z",
         frontierOffset: frozenFrontier,
@@ -620,7 +660,10 @@ describe("Pi historical transcript registration", () => {
             providerCursorLine: 2,
             liveStartOffset: activationFrontier,
             liveStartLine: 2,
-            sourceFingerprint: "fingerprint"
+            sourceFingerprint: piSourceFingerprint(
+              sourceSessionId,
+              fs.realpathSync(transcriptPath)
+            )
           }
         })),
         appendConversationSourceSegment: vi.fn()
@@ -634,7 +677,7 @@ describe("Pi historical transcript registration", () => {
       });
       const candidate = {
         sourceSessionId,
-        transcriptPath,
+        transcriptPath: fs.realpathSync(transcriptPath),
         cwd,
         latestActivityAt: "2026-08-17T00:00:00.000Z",
         frontierOffset: invalidBoundary
@@ -760,7 +803,10 @@ describe("Pi automatic historical policy ordering", () => {
       providerCursorLine: 0,
       liveStartOffset: activationFrontier,
       liveStartLine: 11,
-      sourceFingerprint: "fingerprint"
+      sourceFingerprint: piSourceFingerprint(
+        sourceSessionId,
+        fs.realpathSync(transcriptPath)
+      )
     };
     const client = {
       effectiveCapturePolicy: vi.fn(async () => ({
@@ -794,7 +840,7 @@ describe("Pi automatic historical policy ordering", () => {
     });
     const candidate = {
       sourceSessionId,
-      transcriptPath,
+      transcriptPath: fs.realpathSync(transcriptPath),
       cwd,
       latestActivityAt: "2026-08-17T00:01:00.000Z",
       frontierOffset: discoveryFrontier,
@@ -928,6 +974,106 @@ describe("Pi bounded historical record representation", () => {
       timestamp: "2026-08-17T00:00:00.000Z",
       message: { role: "user", content: text }
     });
+
+  it.each([
+    { saved: true, missing: false },
+    { saved: false, missing: false },
+    { saved: true, missing: true },
+    { saved: false, missing: true }
+  ])(
+    "resumes the registered journal after a Pi transcript moves (%j)",
+    async ({ saved, missing }) => {
+      const prefix = messageRecord("prior", "Already imported");
+      const bytes = Buffer.from(
+        prefix + messageRecord("original", "Saved message")
+      );
+      const source = {
+        ...sourceFor(bytes),
+        historicalCursorOffset: Buffer.byteLength(prefix),
+        historicalCursorLine: 1
+      };
+      const original = {
+        sourceSessionId: source.sourceSessionId,
+        transcriptPath: "/fixtures/original.jsonl",
+        cwd: "/fixtures",
+        latestActivityAt: "2026-08-17T00:00:00.000Z",
+        frontierOffset: bytes.length,
+        frontierLine: saved ? 2 : -1
+      };
+      source.sourceFingerprint = piSourceFingerprint(
+        source.sourceSessionId,
+        original.transcriptPath
+      );
+      const { client, batches } = clientFor(source, bytes);
+      const effectiveCapturePolicy = vi.fn(async () => ({
+        policy: { visibility: "personal", captureState: "enabled" }
+      }));
+      const transitionHistoricalImportSource = vi.fn(async () => {
+        source.state = "completed";
+        return { source };
+      });
+      Object.assign(client, {
+        transitionHistoricalImportSource,
+        effectiveCapturePolicy,
+        historicalImportAdmission: async () => ({ admitted: true }),
+        lookupConversationSourceArtifact: async () => ({
+          artifact: {
+            id: source.artifactId,
+            sourceFingerprint: source.sourceFingerprint
+          }
+        }),
+        lookupHistoricalImportSource: async () => ({ source })
+      });
+      const adapter = createPiHistoricalProviderAdapter({ client, env: {} });
+      const [selection] = adapter.selectCandidates(
+        [original],
+        new Date("2026-08-18")
+      );
+      const result = await adapter.processNextBatch({
+        ...(missing
+          ? {}
+          : {
+              candidate: { ...original, transcriptPath: "/fixtures/copy.jsonl" }
+            }),
+        selection: {
+          ...selection!,
+          ...(saved ? { artifactId: source.artifactId } : {})
+        },
+        runId: source.runId
+      });
+      expect(result).toMatchObject({
+        state: "progress",
+        runId: source.runId,
+        selection: { artifactId: source.artifactId }
+      });
+      expect(effectiveCapturePolicy).toHaveBeenCalledWith({
+        sessionId: source.sessionId,
+        threadId: source.sourceSessionId
+      });
+      expect(batches).toHaveLength(1);
+      expect(batches[0]).toMatchObject({
+        expectedSourceOffset: Buffer.byteLength(prefix),
+        sourceOffset: bytes.length,
+        sourceLine: 2
+      });
+      source.historicalCursorOffset = bytes.length;
+      source.historicalCursorLine = 2;
+      const restart = createPiHistoricalProviderAdapter({ client, env: {} });
+      const resume = () =>
+        restart.processNextBatch({
+          selection: result.selection,
+          runId: source.runId
+        });
+      await expect(resume()).resolves.toMatchObject({ state: "completed" });
+      await expect(resume()).resolves.toMatchObject({ state: "completed" });
+      expect(transitionHistoricalImportSource).toHaveBeenCalledTimes(1);
+      expect(transitionHistoricalImportSource).toHaveBeenCalledWith(source.id, {
+        expectedState: "importing",
+        state: "completed"
+      });
+      expect(batches).toHaveLength(1);
+    }
+  );
 
   it.each([true, false])(
     "skips an existing Pi source with a saved partial record (artifact ID saved: %s)",

@@ -809,6 +809,20 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
         expect(scoped.metadata.hydrationCount).toBe(2);
         expect(scoped.results[0]!.observedReferences).toHaveLength(3);
       }
+      const projectScan = await repo.searchMemoryNodes(actor, {
+        query: "authorized summary",
+        scope: "personal",
+        searchDomain: "project",
+        repositoryContext: current,
+        projectId: repositoryScopeId(current)!,
+        sessionId: session.id,
+        retrievalStage: "score_scan",
+        projectStageBudget: 6,
+        limit: 3
+      });
+      const prepared = projectScan.projectStages?.leaf_search;
+      expect(prepared?.limit).toBe(2);
+      expect(prepared?.hits).toEqual((await search("project")).results);
       const defaultSession = await repo.searchMemoryNodes(actor, {
         query: "authorized summary",
         scope: "personal",

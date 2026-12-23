@@ -1,4 +1,5 @@
-import { Queue, Worker } from "bullmq";
+import type { Queue } from "bullmq";
+import { loadBullmq } from "./bullmq-runtime.js";
 import {
   createLocalWorkQueueRepository,
   type DbPool,
@@ -7,11 +8,14 @@ import {
 } from "@koed-labs/db";
 import {
   defaultKoedQueuePriority,
+  memoryEmbedQueueName,
+  workClassPriority,
   workerQueueNames,
   type KoedJobQueue,
   type KoedQueueBackend,
   type WorkerQueueName
 } from "@koed-labs/shared";
+import { settleAll } from "./settle-all.js";
 import type { EmbeddingQueueJobData } from "./job-workflows.js";
 
 interface WorkerQueueLogger {
@@ -126,6 +130,7 @@ export const createWorkerQueueProducer = <TJobData>(
     };
   }
 
+  const { Queue } = loadBullmq();
   const queue = new Queue<any, any, string>(name, {
     connection: createBullmqConnection(options.redisUrl)
   });
@@ -178,23 +183,21 @@ const createLocalQueueWorker = ({
   let stopped = false;
   let timer: NodeJS.Timeout | null = null;
   let current: Promise<void> | null = null;
+  let drainingHistory = false;
 
   const run = () => {
     current = tick();
     void current;
   };
 
-  const schedule = () => {
-    if (!stopped) {
-      timer = setTimeout(run, pollIntervalMs);
-    }
-  };
-
   const processJob = async (job: LocalWorkQueueJobRecord) => {
     const startedAt = new Date();
     try {
       const result = await handleJob(queueName, job.data);
-      await repository.complete({ id: job.id, lockToken: job.lockToken });
+      const completed = await repository.complete({
+        id: job.id,
+        lockToken: job.lockToken
+      });
       await recordTelemetry?.({
         queueName,
         data: job.data,
@@ -222,6 +225,7 @@ const createLocalQueueWorker = ({
         },
         "worker job completed"
       );
+      return completed;
     } catch (error) {
       const retry =
         isTransientError(error) && job.attemptCount < job.maxAttempts;
@@ -257,14 +261,29 @@ const createLocalQueueWorker = ({
           ? "worker job transient failure; local queue will retry"
           : "worker job failed"
       );
+      return false;
     }
   };
 
   const tick = async () => {
+    let nextDelay = pollIntervalMs;
+    const wasDrainingHistory = drainingHistory;
+    drainingHistory = false;
     try {
       const job = await repository.claim({ queueName, leaseMs });
-      if (job) {
-        await processJob(job);
+      if (job && (await processJob(job))) {
+        nextDelay = 0;
+        if (queueName === memoryEmbedQueueName) {
+          drainingHistory =
+            job.priority === workClassPriority("historical_import_backfill");
+          // An in-flight embedding cannot be preempted. Let an immediate Recall
+          // reach the service when a live message interrupted a history backlog.
+          if (
+            wasDrainingHistory &&
+            job.priority === workClassPriority("live_capture_projection")
+          )
+            nextDelay = Math.min(20, pollIntervalMs);
+        }
       }
     } catch (error) {
       logger.error(
@@ -276,7 +295,7 @@ const createLocalQueueWorker = ({
         "worker queue error"
       );
     } finally {
-      schedule();
+      if (!stopped) timer = setTimeout(run, nextDelay);
     }
   };
 
@@ -347,6 +366,7 @@ const reconcileBullmqLegacyPriorities = async (
   connection: ReturnType<typeof createBullmqConnection>,
   logger: WorkerQueueLogger
 ): Promise<void> => {
+  const { Queue } = loadBullmq();
   for (const queueName of queueNames) {
     const queue = new Queue(queueName, { connection });
     try {
@@ -382,6 +402,14 @@ export const createWorkerQueueRuntime = async ({
   leaseMs = 10 * 60 * 1000,
   recordTelemetry
 }: WorkerQueueRuntimeOptions): Promise<WorkerQueueRuntime> => {
+  const closeWorkers = async (workers: WorkerQueueRuntime["workers"]) => {
+    try {
+      await settleAll(workers.map(async (worker) => worker.close()));
+    } finally {
+      await lcmEmbedQueue.close();
+    }
+  };
+
   if (backend === "local") {
     const repository =
       localQueueRepository ??
@@ -431,13 +459,9 @@ export const createWorkerQueueRuntime = async ({
       workers,
       close: async () => {
         try {
-          await Promise.all(workers.map((worker) => worker.close()));
+          await closeWorkers(workers);
         } finally {
-          try {
-            await lcmEmbedQueue.close();
-          } finally {
-            await runtimeLease.release();
-          }
+          await runtimeLease.release();
         }
       }
     };
@@ -446,6 +470,7 @@ export const createWorkerQueueRuntime = async ({
   const connection = createBullmqConnection(redisUrl);
   await reconcileBullmqLegacyPriorities(workerQueueNames, connection, logger);
 
+  const { Worker } = loadBullmq();
   const workers = workerQueueNames.map((queueName) => {
     const worker = new Worker<unknown>(
       queueName,
@@ -585,9 +610,6 @@ export const createWorkerQueueRuntime = async ({
   return {
     lcmEmbedQueue,
     workers,
-    close: async () => {
-      await Promise.all(workers.map((worker) => worker.close()));
-      await lcmEmbedQueue.close();
-    }
+    close: () => closeWorkers(workers)
   };
 };

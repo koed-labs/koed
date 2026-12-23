@@ -2,9 +2,18 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
 import {
-  HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
-  HISTORICAL_IMPORT_BATCH_MAX_ITEMS
-} from "@koed-labs/shared";
+  buildCodexHistoricalBatch,
+  nextLineBoundary,
+  oversizedRecordCode,
+  refusedHistoryCodes,
+  type HistoricalBatchCheckpoint,
+  type HistoricalSource,
+  type CodexHistoricalIngestionConfig
+} from "./codex-historical-batch.js";
+export {
+  buildCodexHistoricalBatch,
+  type CodexHistoricalIngestionConfig
+} from "./codex-historical-batch.js";
 
 import {
   automaticHistoricalAdmission,
@@ -15,9 +24,11 @@ import {
   historicalBatchGate,
   historicalSourceExcludedByRange,
   isHistoricalSourceFrontierConflict,
+  resolveAutomaticHistoricalJournalBatchBytes,
   resumeHistoricalSourceExcludedByRange,
   skipAutomaticHistoricalSource,
-  skippedHistoricalSourceResult
+  skippedHistoricalSourceResult,
+  transitionAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import {
   CODEX_HISTORICAL_FRONTIER_CONFLICT,
@@ -28,10 +39,6 @@ import {
   type ConversationSourceSessionRegistration
 } from "./codex-transcript-journal.js";
 import {
-  buildCodexTranscriptConversationItems,
-  codexHistoricalImportItem,
-  parseTranscriptJournalBytes,
-  transcriptJournalParserState,
   type TranscriptContext,
   type TranscriptJournalParserState
 } from "./codex-transcript-parser.js";
@@ -60,31 +67,6 @@ export interface CodexHistoricalCandidate {
   projectName: string;
   projectFingerprint?: string;
 }
-
-export interface CodexHistoricalIngestionConfig {
-  maxBatchRows: number;
-  maxBatchBytes: number;
-  maxBatchRuntimeMs: number;
-  maxJournalBytesPerBatch: number;
-}
-
-type HistoricalSource = {
-  id: string;
-  runId: string;
-  artifactId: string;
-  sessionId: string;
-  sourceSessionId: string;
-  sourceFingerprint: string;
-  historicalCursorOffset: number;
-  historicalCursorLine: number;
-  historicalCursorParserState?: Record<string, unknown>;
-  registrationFrontierOffset: number;
-  state: string;
-  failureReason?: string | null;
-  rawIngestedRecordCount?: number;
-  semanticReady?: boolean;
-  lcmComplete?: boolean;
-};
 
 type SourceSegment = {
   id: string;
@@ -119,14 +101,14 @@ export const resolveCodexHistoricalIngestionConfig = (
   maxBatchRows: boundedInteger(
     env,
     "MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_ROWS",
-    100,
+    500,
     1,
     500
   ),
   maxBatchBytes: boundedInteger(
     env,
     "MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES",
-    1_000_000,
+    3_800_000,
     1_024,
     3_800_000
   ),
@@ -137,13 +119,7 @@ export const resolveCodexHistoricalIngestionConfig = (
     100,
     60_000
   ),
-  maxJournalBytesPerBatch: boundedInteger(
-    env,
-    "MEMORY_HISTORICAL_IMPORT_JOURNAL_BATCH_BYTES",
-    1_048_576,
-    1_024,
-    4_194_304
-  )
+  maxJournalBytesPerBatch: resolveAutomaticHistoricalJournalBatchBytes(env)
 });
 
 const objectValue = <T>(
@@ -164,7 +140,7 @@ const lookupSource = async (
 ): Promise<HistoricalSource | null> => {
   try {
     return objectValue<HistoricalSource>(
-      await client.lookupHistoricalImportSource(artifactId),
+      await client.lookupHistoricalImportSource(artifactId, "resume"),
       "source",
       "historical_source_response_missing"
     );
@@ -207,35 +183,6 @@ const journalRepairMustWait = (error: unknown): boolean =>
     error.message === CODEX_HISTORICAL_SOURCE_UNAVAILABLE ||
     error.message === "transcript_truncated");
 
-const transitionSourceOneStep = async (
-  client: MemoryApiClient,
-  source: HistoricalSource
-): Promise<HistoricalSource> => {
-  const next =
-    source.state === "discovered"
-      ? "eligible"
-      : source.state === "eligible"
-        ? "queued"
-        : source.state === "queued"
-          ? "importing"
-          : null;
-  if (!next) return source;
-  return objectValue<HistoricalSource>(
-    await client.transitionHistoricalImportSource(source.id, {
-      expectedState: source.state,
-      state: next
-    }),
-    "source",
-    "historical_source_transition_response_missing"
-  );
-};
-
-const historicalItem = codexHistoricalImportItem;
-
-const parserState = (
-  checkpoint: ReturnType<typeof parseTranscriptJournalBytes>["checkpoint"]
-): TranscriptJournalParserState => transcriptJournalParserState(checkpoint);
-
 const verifiedSegmentBytes = (
   response: Record<string, unknown>,
   segment: SourceSegment
@@ -254,68 +201,6 @@ const verifiedSegmentBytes = (
   return bytes;
 };
 
-const nextLineBoundary = (bytes: Buffer, maximum: number): number => {
-  const target = Math.min(bytes.byteLength, maximum);
-  if (target === bytes.byteLength) return target;
-  const before = bytes.lastIndexOf(0x0a, target - 1);
-  if (before >= 0) return before + 1;
-  const after = bytes.indexOf(0x0a, target);
-  if (after < 0) throw new Error("historical_record_exceeds_batch_limit");
-  return after + 1;
-};
-
-const historicalItemsFor = (
-  input: Parameters<typeof buildCodexHistoricalBatch>[0],
-  records: unknown[],
-  lineIndexOffset: number
-): ReturnType<typeof historicalItem>[] =>
-  buildCodexTranscriptConversationItems({
-    records,
-    indexOffset: lineIndexOffset,
-    sessionId: input.source.sessionId,
-    sourceSessionId: input.source.sourceSessionId,
-    sourceTransport: "historical_import",
-    sourceFingerprint: input.source.sourceFingerprint,
-    threadKind:
-      input.selection.adapterState?.threadKind === "subagent"
-        ? "subagent"
-        : "conversation",
-    ...(typeof input.selection.adapterState?.parentThreadId === "string"
-      ? { parentThreadId: input.selection.adapterState.parentThreadId }
-      : {})
-  }).map(historicalItem);
-
-const historicalBatchLimit = (
-  config: CodexHistoricalIngestionConfig,
-  items: ReturnType<typeof historicalItem>[]
-): "api" | "configured" | undefined => {
-  const bytes = Buffer.byteLength(JSON.stringify(items), "utf8");
-  if (
-    items.length > HISTORICAL_IMPORT_BATCH_MAX_ITEMS ||
-    bytes > HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES
-  ) {
-    return "api";
-  }
-  if (items.length > config.maxBatchRows || bytes > config.maxBatchBytes) {
-    return "configured";
-  }
-};
-
-const isMalformedRecordError = (error: unknown): boolean =>
-  error instanceof Error &&
-  /malformed complete JSONL record/.test(error.message);
-
-// The parser refuses a record that contradicts the state it resumed from: an
-// ordinal that does not advance, or a session header that changes the history
-// mode or the subagent boundary. The same bytes are refused on every pass, so
-// retrying cannot help.
-const refusedHistoryCodes = new Set([
-  "codex_transcript_invalid_ordinal",
-  "codex_transcript_history_mode_changed",
-  "codex_transcript_history_boundary_changed"
-]);
-
-const oversizedRecordCode = "historical_record_exceeds_batch_limit";
 const rejectedHistoricalBatchCodes = new Set([
   "observation_only_canonical_identity",
   "canonical_identity_incomplete",
@@ -340,212 +225,6 @@ const rejectedHistoricalBatchCode = (
       : undefined;
   if (typeof code === "string" && rejectedHistoricalBatchCodes.has(code))
     return code;
-};
-
-type HistoricalBatchCheckpoint = {
-  bytesConsumed: number;
-  sourceLine: number;
-  parserState: TranscriptJournalParserState;
-  malformedRecordCount: number;
-  itemCount: number;
-};
-
-export const buildCodexHistoricalBatch = (input: {
-  bytes: Buffer;
-  absoluteStartOffset: number;
-  lineIndexOffset: number;
-  prior: TranscriptJournalParserState;
-  source: HistoricalSource;
-  selection: HistoricalCandidateSelection;
-  config: CodexHistoricalIngestionConfig;
-  now?: () => number;
-  /**
-   * When the runtime budget started. The importer passes the same start to
-   * every attempt at one batch, so looking further ahead does not renew it.
-   */
-  startedAt?: number;
-}) => {
-  const now = input.now ?? (() => performance.now());
-  const startedAt = input.startedAt ?? now();
-  let localOffset = 0;
-  let line = input.lineIndexOffset;
-  let state = input.prior;
-  let malformedRecordCount = 0;
-  let items: ReturnType<typeof historicalItem>[] = [];
-  const prefixes: HistoricalBatchCheckpoint[] = [];
-  const context: TranscriptContext = {
-    threadKind:
-      input.selection.adapterState?.threadKind === "subagent"
-        ? "subagent"
-        : "conversation",
-    transcriptSessionId: input.source.sourceSessionId,
-    transcriptMetadata: {}
-  };
-  recordLoop: while (localOffset < input.bytes.byteLength) {
-    if (localOffset > 0) {
-      // Save resumable prefixes so a smaller upload keeps deferred records
-      // together with the records that resolved them.
-      prefixes.push({
-        bytesConsumed: localOffset,
-        sourceLine: line,
-        parserState: state,
-        malformedRecordCount,
-        itemCount: items.length
-      });
-    }
-    // A trailing event_msg/agent_message with no stable response_item yet
-    // must not become its own item: a later page could still supply the
-    // response_item that supersedes it, and the two have different source
-    // identities, so committing both would duplicate the same assistant
-    // turn. Grow this record's page one record at a time -- re-parsing with
-    // deferPageEndingAssistantEvent each time -- until the parser actually
-    // advances past localOffset (nothing was deferred, or a later record
-    // resolved it), we run out of available records (leave the deferred
-    // tail for the next batch, exactly like the live watcher), or growth
-    // hits the batch caps (force a non-deferred resolve so a source can
-    // never stall on this the way an oversized single record used to).
-    // Undated records wait for a dated one whatever the caps say, so a page
-    // that resolved nothing at the caps keeps growing: parsing the same
-    // bytes again cannot move it.
-    let pageEnd = localOffset;
-    let lastGoodPageEnd = localOffset;
-    let recordsInPage = 0;
-    for (;;) {
-      // Always try the first complete record. Bound every additional parse
-      // by the deadline shared with the caller's look-ahead attempts.
-      if (pageEnd > 0 && now() - startedAt >= input.config.maxBatchRuntimeMs)
-        break recordLoop;
-      const newline = input.bytes.indexOf(0x0a, pageEnd);
-      if (newline < 0) {
-        if (pageEnd === localOffset) {
-          throw new Error("historical_segment_record_incomplete");
-        }
-        break recordLoop;
-      }
-      pageEnd = newline + 1;
-      recordsInPage += 1;
-      const pageBytes = input.bytes.subarray(localOffset, pageEnd);
-      const atGrowthCap =
-        pageBytes.byteLength >= input.config.maxBatchBytes ||
-        recordsInPage >= input.config.maxBatchRows;
-      let parsed: ReturnType<typeof parseTranscriptJournalBytes>;
-      try {
-        parsed = parseTranscriptJournalBytes({
-          bytes: pageBytes,
-          absoluteStartOffset: input.absoluteStartOffset + localOffset,
-          lineIndexOffset: line,
-          prior: state,
-          context,
-          deferPageEndingAssistantEvent: !atGrowthCap
-        });
-      } catch (error) {
-        const refused =
-          error instanceof Error && refusedHistoryCodes.has(error.message);
-        if (!refused && !isMalformedRecordError(error)) throw error;
-        // The parser throws on the first record it cannot accept, in file
-        // order, so a page that only just started failing must be failing
-        // on the record most recently added to it: everything through
-        // lastGoodPageEnd already parsed cleanly on an earlier growth
-        // attempt (or there was no growth yet). Re-resolve that known-good
-        // prefix without deferral risk and commit it.
-        if (lastGoodPageEnd > localOffset) {
-          const goodParsed = parseTranscriptJournalBytes({
-            bytes: input.bytes.subarray(localOffset, lastGoodPageEnd),
-            absoluteStartOffset: input.absoluteStartOffset + localOffset,
-            lineIndexOffset: line,
-            prior: state,
-            context
-          });
-          const combined = [
-            ...items,
-            ...historicalItemsFor(input, goodParsed.records, line)
-          ];
-          if (refused) {
-            // The batch ends here, so the prefix follows the ordinary batch
-            // rules: it waits for the next batch when it does not fit with
-            // the items already collected, and the cursor moves only as far
-            // as the parser resolved, which stops before a record it still
-            // holds back.
-            const limit = historicalBatchLimit(input.config, combined);
-            if (limit && localOffset > 0) break recordLoop;
-            if (limit === "api") {
-              throw new Error(oversizedRecordCode, {
-                cause: error
-              });
-            }
-            localOffset =
-              goodParsed.checkpoint.offset - input.absoluteStartOffset;
-          }
-          items = combined;
-          state = parserState(goodParsed.checkpoint);
-          line = goodParsed.checkpoint.lineCount;
-        }
-        if (refused) {
-          // End the batch before the refused record, so every record the
-          // parser resolved ahead of it is committed. A batch that cannot
-          // commit anything ahead of the refused record fails, which marks
-          // the source as unimportable.
-          if (localOffset === 0) throw error;
-          break recordLoop;
-        }
-        // Treat the newly-added record as the isolated malformed one,
-        // exactly as a single-record page would have.
-        malformedRecordCount += 1;
-        localOffset = pageEnd;
-        line += 1;
-        continue recordLoop;
-      }
-      const resolvedThroughOffset = parsed.checkpoint.offset;
-      const pageAbsoluteEnd = input.absoluteStartOffset + pageEnd;
-      const resolvedNothing =
-        resolvedThroughOffset <= input.absoluteStartOffset + localOffset;
-      if (
-        resolvedThroughOffset < pageAbsoluteEnd &&
-        (!atGrowthCap || resolvedNothing)
-      ) {
-        // Still deferred: nothing new to commit yet. Keep growing the page.
-        lastGoodPageEnd = pageEnd;
-        continue;
-      }
-      const combined = [
-        ...items,
-        ...historicalItemsFor(input, parsed.records, line)
-      ];
-      const limit = historicalBatchLimit(input.config, combined);
-      if (limit && localOffset > 0) break recordLoop;
-      if (limit) {
-        // The first unit does not fit. Commit its resolved bytes by journal
-        // range, with the response preference the API needs to rebuild it.
-        return {
-          bytesConsumed: 0,
-          sourceLine: line,
-          parserState: state,
-          malformedRecordCount,
-          items: [],
-          prefixes,
-          journalRangeBytes: resolvedThroughOffset - input.absoluteStartOffset,
-          journalRangeAssistantMessagePreference:
-            parsed.checkpoint.assistantMessagePreference
-        };
-      }
-      items = combined;
-      state = parserState(parsed.checkpoint);
-      line = parsed.checkpoint.lineCount;
-      localOffset = resolvedThroughOffset - input.absoluteStartOffset;
-      break;
-    }
-  }
-  if (prefixes.at(-1)?.bytesConsumed === localOffset) prefixes.pop();
-  return {
-    bytesConsumed: localOffset,
-    sourceLine: line,
-    parserState: state,
-    malformedRecordCount,
-    items,
-    prefixes,
-    journalRangeBytes: 0,
-    journalRangeAssistantMessagePreference: undefined
-  };
 };
 
 // How many segments past the cursor's own one batch may read while it looks
@@ -576,6 +255,41 @@ const importNextBatch = async (input: {
     segment.sourceEndOffset <= input.source.historicalCursorOffset
   ) {
     throw new Error(missingJournalSegmentCode);
+  }
+  if (input.source.codexJournalPages && segment.sourceEndOffset <= frontier) {
+    const { maxBatchRows, maxBatchBytes, maxBatchRuntimeMs } = input.config;
+    const parentThreadId = input.selection.adapterState?.parentThreadId;
+    try {
+      await input.client.ingestHistoricalImportBatch(
+        input.source.id,
+        {
+          kind: "journal_range",
+          expectedSourceOffset: input.source.historicalCursorOffset,
+          sourceOffset: segment.sourceEndOffset,
+          segmentIndex: segment.segmentIndex,
+          lastVerifiedDigest: segment.plaintextDigest,
+          threadKind:
+            input.selection.adapterState?.threadKind === "subagent"
+              ? "subagent"
+              : "conversation",
+          ...(typeof parentThreadId === "string" ? { parentThreadId } : {}),
+          codexPage: { maxBatchRows, maxBatchBytes, maxBatchRuntimeMs }
+        },
+        "receipt"
+      );
+      return true;
+    } catch (error) {
+      if (!(error instanceof MemoryApiError)) throw error;
+      const code = rejectedHistoricalBatchCode(error);
+      if (code) return code;
+      if (
+        error.status !== 422 ||
+        (error.payload as { code?: string } | null)?.code !==
+          "historical_import_page_needs_client"
+      )
+        throw error;
+      // Unresolved records may need cross-segment lookahead or an oversized range.
+    }
   }
   const segmentBytes = verifiedSegmentBytes(
     await input.client.getConversationSourceSegmentContent(
@@ -723,19 +437,23 @@ const importNextBatch = async (input: {
       .filter((value): value is string => typeof value === "string")
       .sort();
     try {
-      await input.client.ingestHistoricalImportBatch(input.source.id, {
-        ...rangeEndingAt(cursor + checkpoint.bytesConsumed),
-        sourceLine: checkpoint.sourceLine,
-        parserState: checkpoint.parserState,
-        malformedRecordCount: checkpoint.malformedRecordCount,
-        ...(eventTimes[0]
-          ? {
-              sourceEventFrom: eventTimes[0],
-              sourceEventTo: eventTimes.at(-1)
-            }
-          : {}),
-        items
-      });
+      await input.client.ingestHistoricalImportBatch(
+        input.source.id,
+        {
+          ...rangeEndingAt(cursor + checkpoint.bytesConsumed),
+          sourceLine: checkpoint.sourceLine,
+          parserState: checkpoint.parserState,
+          malformedRecordCount: checkpoint.malformedRecordCount,
+          ...(eventTimes[0]
+            ? {
+                sourceEventFrom: eventTimes[0],
+                sourceEventTo: eventTimes.at(-1)
+              }
+            : {}),
+          items
+        },
+        "receipt"
+      );
       return true;
     } catch (error) {
       if (!(error instanceof MemoryApiError)) throw error;
@@ -888,6 +606,13 @@ export const createCodexHistoricalProviderAdapter = (input: {
   now?: () => number;
 }): HistoricalProviderAdapter<CodexHistoricalCandidate> => {
   const config = input.config ?? resolveCodexHistoricalIngestionConfig();
+  // One disposable continuation, never a cached policy or parser state.
+  let continuation:
+    | (Pick<
+        HistoricalSource,
+        "artifactId" | "id" | "runId" | "historicalCursorOffset"
+      > & { prepare?: boolean })
+    | undefined;
 
   const journalCandidatePrefix = async (
     candidate: CodexHistoricalCandidate,
@@ -936,6 +661,11 @@ export const createCodexHistoricalProviderAdapter = (input: {
   return {
     aiClient: "codex",
     legacyActivationAt: readCodexWatcherActivation,
+    // With this ID the first operation on restart is lookupSource, even
+    // without a candidate. A newly assigned ID must be checkpointed first.
+    canReplayCompletion: (previous, completed) =>
+      Boolean(previous.artifactId) &&
+      previous.artifactId === completed.artifactId,
     retryLegacyHistoricalPrefix: (selection) =>
       (selection.terminalState === "completed" &&
         selection.frontierOffset > 0) ||
@@ -973,6 +703,68 @@ export const createCodexHistoricalProviderAdapter = (input: {
     }): Promise<HistoricalProviderBatchResult> {
       let currentSelection = selection;
       const savedArtifactId = selection.artifactId;
+      const hint = continuation;
+      continuation = undefined;
+      if (
+        hint &&
+        savedArtifactId === hint.artifactId &&
+        hint.runId === runId &&
+        hint.historicalCursorOffset < selection.frontierOffset &&
+        !selection.rawExhausted
+      ) {
+        const { maxBatchRows, maxBatchBytes, maxBatchRuntimeMs } = config;
+        const { projectId, parentThreadId, threadKind } =
+          selection.adapterState ?? {};
+        try {
+          const response = await input.client.ingestHistoricalImportBatch(
+            hint.id,
+            {
+              kind: "advance_codex",
+              ...(hint.prepare ? { prepareRunId: hint.runId } : {}),
+              artifactId: savedArtifactId,
+              expectedSourceOffset: hint.historicalCursorOffset,
+              frontier: selection.frontierOffset,
+              threadId: selection.candidateId,
+              ...(typeof projectId === "string" && projectId
+                ? { projectId }
+                : {}),
+              threadKind:
+                threadKind === "subagent" ? "subagent" : "conversation",
+              ...(typeof parentThreadId === "string" ? { parentThreadId } : {}),
+              codexPage: { maxBatchRows, maxBatchBytes, maxBatchRuntimeMs }
+            },
+            "receipt"
+          );
+          if (typeof response.waitReason === "string")
+            return {
+              state: "waiting",
+              selection,
+              runId,
+              waitReason: response.waitReason
+            };
+          if (hint.prepare && response.prepared === true) {
+            continuation = { ...hint, prepare: false };
+            return { state: "progress", selection, runId };
+          }
+          const offset = response.sourceOffset;
+          if (
+            typeof offset === "number" &&
+            Number.isSafeInteger(offset) &&
+            offset > hint.historicalCursorOffset &&
+            offset <= selection.frontierOffset
+          ) {
+            if (offset === selection.frontierOffset)
+              return { state: "source_exhausted", selection, runId };
+            continuation = { ...hint, historicalCursorOffset: offset };
+            return { state: "progress", selection, runId };
+          }
+        } catch (error) {
+          // The ordinary reader handles cross-segment lookahead, oversized
+          // records and the established per-source rejection rules.
+          if (!(error instanceof MemoryApiError) || error.status !== 422)
+            throw error;
+        }
+      }
       if (!savedArtifactId && candidate) {
         const gate = await historicalBatchGate(input.client, selection, runId);
         if (gate) return gate;
@@ -1115,11 +907,19 @@ export const createCodexHistoricalProviderAdapter = (input: {
             diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
           };
         }
-        objectValue<HistoricalSource>(
+        const registered = objectValue<HistoricalSource>(
           created.response,
           "source",
           "historical_source_response_missing"
         );
+        if (registered.codexAdvance && registered.state === "discovered")
+          continuation = {
+            artifactId: registered.artifactId,
+            id: registered.id,
+            runId: registered.runId,
+            historicalCursorOffset: registered.historicalCursorOffset,
+            prepare: true
+          };
         return {
           state: "progress",
           selection: currentSelection,
@@ -1203,7 +1003,24 @@ export const createCodexHistoricalProviderAdapter = (input: {
         };
       }
       if (["discovered", "eligible", "queued"].includes(source.state)) {
-        await transitionSourceOneStep(input.client, source);
+        // One bounded metadata pass, like run setup. Each conditional PATCH
+        // uses the previous receipt. Yield before reading or importing data
+        // so the next batch checks policy and admission against fresh state.
+        const canAdvance = source.codexAdvance;
+        for (const expected of ["discovered", "eligible", "queued"]) {
+          if (source.state === expected)
+            source = await transitionAutomaticHistoricalSource(
+              input.client,
+              source
+            );
+        }
+        if (canAdvance && source.state === "importing")
+          continuation = {
+            artifactId: source.artifactId,
+            id: source.id,
+            runId: source.runId,
+            historicalCursorOffset: source.historicalCursorOffset
+          };
         return {
           state: "progress",
           selection: currentSelection,
@@ -1293,6 +1110,18 @@ export const createCodexHistoricalProviderAdapter = (input: {
           state: "progress",
           selection: currentSelection,
           runId: activeRunId
+        };
+      }
+      // A fresh lookup can already establish that completion would be denied.
+      // A positive (or missing) signal still requires the server transition.
+      if (source.semanticReady === false || source.lcmComplete === false) {
+        return {
+          state: "source_exhausted",
+          selection: currentSelection,
+          runId: activeRunId,
+          ...(source.semanticReady === true
+            ? { waitReason: "lcm_summary" as const }
+            : {})
         };
       }
       const completion = await completeAutomaticHistoricalSource(

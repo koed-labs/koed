@@ -18,6 +18,7 @@ import fs, {
   utimesSync,
   writeFileSync
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -1137,6 +1138,120 @@ describe("Codex Transcript Watcher source journal", () => {
     ).toThrow("too broad");
   });
 
+  it.each([
+    ["restart", "history"],
+    ["restart", "live"],
+    ["filesystem hint", "history"],
+    ["filesystem hint", "live"],
+    ["stale compressed hint", "history"],
+    ["stale compressed hint", "live"]
+  ])(
+    "keeps one complete boundary across a discovery %s with %s registered first",
+    async (mode, first) => {
+      const root = temporaryDirectory();
+      const transcript = transcriptPath(root, "rollout-z.jsonl");
+      const initial =
+        line(
+          sessionRecord("handoff", "/missing/project", "2025-12-01T00:00:00Z")
+        ) + line(userRecord("original"));
+      writeFileSync(transcript, initial);
+      writeFileSync(
+        transcriptPath(root, "rollout-a.jsonl"),
+        line(sessionRecord("other"))
+      );
+      const client = new FakeWatcherClient();
+      const config = watcherConfig(root, { maxFilesPerScan: 1 });
+      let selected:
+        | { frontierOffset: number; frontierLine: number }
+        | undefined;
+      const observer: CodexHistoricalCandidateObserver = {
+        offerCandidates(candidates) {
+          const entry = candidates.find((c) => c.sourceSessionId === "handoff");
+          if (entry)
+            selected ??= {
+              frontierOffset: entry.frontierOffset,
+              frontierLine: 3
+            };
+        },
+        selectionFor: (id) => (id === "handoff" ? selected : undefined)
+      };
+      const watch = vi.spyOn(fs, "watch");
+      // Node 26 can retain the named fs.watch binding across a default-export spy.
+      let watcher: ReturnType<typeof trackedWatcher>;
+      let rootWatcher: fs.FSWatcher;
+      try {
+        syncBuiltinESMExports();
+        watcher = trackedWatcher(client, config, observer);
+        const result = watch.mock.results[0];
+        if (result?.type !== "return")
+          throw new Error("Root watch was not installed");
+        rootWatcher = result.value;
+      } finally {
+        watch.mockRestore();
+        syncBuiltinESMExports();
+      }
+      await watcher.scanNow();
+      expect(watcher.snapshot().state).toBe("starting");
+      if (mode === "restart") await watcher.stop();
+      const middle = line(userRecord("during discovery", 2));
+      const live = line(userRecord("after activation", 3));
+      appendFileSync(transcript, middle + live.slice(0, 10));
+      if (mode === "restart") {
+        watcher = trackedWatcher(client, config, observer);
+      } else {
+        rootWatcher.emit(
+          "change",
+          "change",
+          path.relative(config.roots[0]!, transcript)
+        );
+        if (mode === "stale compressed hint") {
+          const compressed = `${transcript}.zst`;
+          writeFileSync(compressed, zstdCompressSync(Buffer.from(initial)));
+          rootWatcher.emit(
+            "change",
+            "change",
+            path.relative(config.roots[0]!, compressed)
+          );
+        }
+      }
+      for (let i = 0; i < 3 && watcher.snapshot().state === "starting"; i++)
+        await watcher.scanNow();
+      expect(watcher.snapshot().state).toBe("running");
+      const frontier = Buffer.byteLength(initial + middle);
+      expect(selected?.frontierOffset).toBe(frontier);
+      const registerHistory = () =>
+        journalCodexHistoricalPrefix({
+          client,
+          sourceSessionId: "handoff",
+          sourceSession: {
+            externalSessionId: "handoff",
+            sourceRuntime: "codex",
+            captureMethod: "api",
+            idempotencyKey: "handoff",
+            metadata: {}
+          },
+          transcriptPath: transcript,
+          context: { threadKind: "conversation", transcriptMetadata: {} },
+          maxBytesPerBatch: 64 * 1024,
+          liveStartOffset: frontier,
+          liveStartLine: 3
+        });
+      if (first === "history") await registerHistory();
+      appendFileSync(transcript, live.slice(10));
+      await watcher.scanNow();
+      if (first === "live") await registerHistory();
+      const artifact = client.artifacts.get("handoff")!;
+      expect(artifact).toMatchObject({
+        journalStartOffset: 0,
+        providerCursorOffset: frontier + Buffer.byteLength(live),
+        liveStartOffset: frontier
+      });
+      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+        "after activation"
+      ]);
+    }
+  );
+
   it("automatically completes a bounded activation cycle before ingesting live growth", async () => {
     const root = temporaryDirectory();
     const transcripts = Array.from({ length: 3 }, (_, index) => {
@@ -1172,6 +1287,42 @@ describe("Codex Transcript Watcher source journal", () => {
         .flat()
         .some((item) => item.rawText === "live after activation")
     );
+  });
+
+  it("rebuilds an interrupted discovery and resumes all files at the published boundary", async () => {
+    const root = temporaryDirectory();
+    const client = new FakeWatcherClient();
+    const files = Array.from({ length: 4 }, (_, i) => {
+      const file = transcriptPath(root, `rollout-${i}.jsonl`);
+      writeFileSync(file, line(sessionRecord(`resume-${i}`)));
+      return file;
+    });
+    const config = watcherConfig(root, { maxFilesPerScan: 2 });
+    const interrupted = trackedWatcher(client, config);
+    await interrupted.scanNow();
+    expect(interrupted.snapshot().state).toBe("starting");
+    await interrupted.stop();
+    for (const file of files) appendFileSync(file, line(userRecord("before")));
+    const restarted = trackedWatcher(client, config);
+    await restarted.scanNow();
+    expect(restarted.snapshot().state).toBe("starting");
+    for (let i = 0; i < 3 && restarted.snapshot().state === "starting"; i++)
+      await restarted.scanNow();
+    expect(restarted.snapshot().state).toBe("running");
+    await restarted.stop();
+    expect(client.itemBatches).toEqual([]);
+
+    for (const [i, file] of files.entries())
+      appendFileSync(file, line(userRecord(`after-${i}`, 2)));
+    const active = trackedWatcher(client, config);
+    await active.scanNow();
+    await active.scanNow();
+    expect(
+      client.itemBatches
+        .flat()
+        .map((item) => item.rawText)
+        .sort()
+    ).toEqual(files.map((_, i) => `after-${i}`));
   });
 
   it("refreshes a stale directory snapshot after a Hook wake during a bounded live sweep", async () => {
@@ -1681,40 +1832,44 @@ describe("Codex Transcript Watcher source journal", () => {
     expect(client.policyRequests).toHaveLength(1);
   });
 
-  it("resumes a baseline Conversation from its frontier after a compressed replacement", async () => {
-    const root = temporaryDirectory();
-    const plain = transcriptPath(root, "rollout-baseline-storage.jsonl");
-    const initial =
-      line(
-        sessionRecord(
-          "baseline-storage",
-          "/fixture/project",
-          "2026-01-01T00:00:00.000Z"
-        )
-      ) + line(userRecord("Before activation"));
-    writeFileSync(plain, initial);
-    const client = new FakeWatcherClient();
-    const first = trackedWatcher(client, watcherConfig(root));
-    await first.scanNow();
-    await first.stop();
-    expect(client.artifacts.size).toBe(0);
+  it.each(["before", "after"])(
+    "resumes from a compressed replacement when first discovered %s activation",
+    async (discovery) => {
+      const root = temporaryDirectory();
+      const plain = transcriptPath(root, "rollout-baseline-storage.jsonl");
+      const initial =
+        line(
+          sessionRecord(
+            "baseline-storage",
+            "/fixture/project",
+            "2026-01-01T00:00:00.000Z"
+          )
+        ) + line(userRecord("Before activation"));
+      const client = new FakeWatcherClient();
+      const first = trackedWatcher(client, watcherConfig(root));
+      if (discovery === "after") await first.scanNow();
+      writeFileSync(plain, initial);
+      await first.scanNow();
+      await first.stop();
+      expect(client.artifacts.size).toBe(0);
 
-    const appended = line(userRecord("After activation"));
-    writeFileSync(
-      `${plain}.zst`,
-      zstdCompressSync(Buffer.from(initial + appended))
-    );
-    unlinkSync(plain);
-    const restarted = trackedWatcher(client, watcherConfig(root));
-    await restarted.scanNow();
+      const appended = line(userRecord("After activation"));
+      writeFileSync(
+        `${plain}.zst`,
+        zstdCompressSync(Buffer.from(initial + appended))
+      );
+      unlinkSync(plain);
+      const restarted = trackedWatcher(client, watcherConfig(root));
+      await restarted.scanNow();
 
-    const artifact = client.artifacts.get("baseline-storage")!;
-    expect(artifact.liveStartOffset).toBe(Buffer.byteLength(initial));
-    expect(artifact.liveStartLine).toBe(2);
-    expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
-      "After activation"
-    ]);
-  });
+      const artifact = client.artifacts.get("baseline-storage")!;
+      expect(artifact.liveStartOffset).toBe(Buffer.byteLength(initial));
+      expect(artifact.liveStartLine).toBe(2);
+      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+        "After activation"
+      ]);
+    }
+  );
 
   it("defers a compressed replacement whose bytes before the frontier changed", async () => {
     const root = temporaryDirectory();
@@ -3002,6 +3157,151 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
   });
 
+  it("keeps live capture in readable roots while holding an incomplete inventory", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const client = new FakeWatcherClient();
+    const initial = trackedWatcher(client, config);
+    await initial.scanNow();
+    await initial.stop();
+    const offline = path.join(root, "offline");
+    writeFileSync(offline, "unavailable");
+    config.roots.unshift(path.join(offline, "sessions"));
+    writeFileSync(
+      transcriptPath(root),
+      line(sessionRecord("new-live")) + line(userRecord("live while offline"))
+    );
+    const offerCandidates = vi.fn();
+    const watcher = trackedWatcher(client, config, {
+      offerCandidates,
+      selectionFor: () => undefined
+    });
+    await watcher.scanNow();
+    expect(watcher.snapshot().lastErrorCode).toBe(
+      "codex_discovery_directory_unreadable"
+    );
+    expect(offerCandidates).not.toHaveBeenCalled();
+    expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+      "", // Session metadata
+      "live while offline"
+    ]);
+    rmSync(offline);
+    await watcher.scanNow();
+    expect(offerCandidates).toHaveBeenCalledTimes(1);
+    expect(client.itemBatches.flat()).toHaveLength(2);
+  });
+
+  it("rebuilds the entire inventory after a later discovery page fails", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root, { maxFilesPerScan: 1 });
+    const offline = path.join(root, "a-offline");
+    writeFileSync(offline, "unavailable");
+    config.roots.push(path.join(offline, "sessions"));
+    const file = transcriptPath(root);
+    writeFileSync(file, line(sessionRecord("removed")));
+    const offerCandidates =
+      vi.fn<CodexHistoricalCandidateObserver["offerCandidates"]>();
+    const watcher = trackedWatcher(new FakeWatcherClient(), config, {
+      offerCandidates,
+      selectionFor: () => undefined
+    });
+    await watcher.scanNow();
+    expect(watcher.snapshot().filesDiscovered).toBe(1);
+    await watcher.scanNow();
+    expect(watcher.snapshot().lastErrorCode).toBe(
+      "codex_discovery_directory_unreadable"
+    );
+    expect(offerCandidates).not.toHaveBeenCalled();
+    rmSync(file);
+    rmSync(offline);
+    mkdirSync(config.roots[1]!, { recursive: true });
+    writeFileSync(
+      path.join(config.roots[1]!, "rollout-restored.jsonl"),
+      line(sessionRecord("restored"))
+    );
+    await watcher.scanNow();
+    await watcher.scanNow();
+    expect(offerCandidates.mock.calls[0]?.[0]).toHaveLength(1);
+    expect(offerCandidates.mock.calls[0]?.[1]).toBe(true);
+  });
+
+  it.each(["root", "ancestor"])(
+    "holds discovery until an unreadable directory is available (%s)",
+    async (mode) => {
+      const root = temporaryDirectory();
+      const config = watcherConfig(root);
+      const missing = path.join(root, "offline");
+      writeFileSync(missing, "unavailable");
+      config.roots.push(
+        mode === "root" ? missing : path.join(missing, "sessions")
+      );
+      writeFileSync(transcriptPath(root), line(sessionRecord("healthy")));
+      const offerCandidates = vi.fn();
+      const watcher = trackedWatcher(new FakeWatcherClient(), config, {
+        offerCandidates,
+        selectionFor: () => undefined
+      });
+      await watcher.scanNow();
+      expect(watcher.snapshot()).toMatchObject({
+        state: "starting",
+        lastErrorCode: "codex_discovery_directory_unreadable"
+      });
+      expect(offerCandidates).not.toHaveBeenCalled();
+      rmSync(missing);
+      mkdirSync(config.roots[1]!, { recursive: true });
+      writeFileSync(
+        path.join(config.roots[1]!, "rollout-other.jsonl"),
+        line(sessionRecord("restored"))
+      );
+      await watcher.scanNow();
+      expect(watcher.snapshot().state).toBe("running");
+      expect(offerCandidates.mock.calls[0]?.[0]).toHaveLength(2);
+    }
+  );
+
+  it.each([
+    "{",
+    '{"version":5}',
+    '{"version":5,"baselineFileFrontiers":{"key":-1}}'
+  ])("resumes from a repaired activation checkpoint (%s)", async (broken) => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const file = transcriptPath(root);
+    writeFileSync(file, line(sessionRecord("recover")));
+    const client = new FakeWatcherClient();
+    const initial = trackedWatcher(client, config);
+    await initial.scanNow();
+    await initial.stop();
+    const checkpoint = path.join(
+      config.koedHome,
+      "state",
+      "codex-transcript-watcher.json"
+    );
+    const saved = readFileSync(checkpoint);
+    writeFileSync(checkpoint, broken);
+    appendFileSync(file, line(userRecord("during outage")));
+    const watcher = trackedWatcher(client, config);
+    await watcher.scanNow();
+    expect(watcher.snapshot()).toMatchObject({
+      state: "starting",
+      lastErrorCode: "codex_activation_checkpoint_unreadable"
+    });
+    expect(readFileSync(checkpoint, "utf8")).toBe(broken);
+    expect(client.itemBatches).toEqual([]);
+    rmSync(checkpoint);
+    await watcher.scanNow();
+    expect(watcher.snapshot().lastErrorCode).toBe(
+      "codex_activation_checkpoint_unreadable"
+    );
+    expect(fs.existsSync(checkpoint)).toBe(false);
+    writeFileSync(checkpoint, saved);
+    await watcher.scanNow();
+    expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+      "during outage"
+    ]);
+    expect(watcher.snapshot().lastErrorCode).toBeNull();
+  });
+
   it("offers an incomplete history inventory when the saved frontier lookup fails", async () => {
     const root = temporaryDirectory();
     const config = watcherConfig(root);
@@ -3009,7 +3309,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(
       path.join(stateDir, "codex-transcript-watcher.json"),
-      JSON.stringify({ version: 5, activatedAt: "2026-01-02T00:00:00.000Z" })
+      JSON.stringify({
+        version: 5,
+        baselineFileFrontiers: {},
+        activatedAt: "2026-01-02T00:00:00.000Z"
+      })
     );
     const sourceSessionId = "capture-retry";
     const earlier =

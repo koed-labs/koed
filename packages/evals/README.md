@@ -23,6 +23,8 @@ Native execution uses Luna profiles and the real Koed pipeline. See
 [reference pilots](../../docs/benchmark-reference-pilots.md) for
 source selection, scoring adaptations and limitations. LoCoMo is not enabled.
 
+For BEAM, LongMemEval QA and MemoryAgentBench, set `evidence_delivery` in the run configuration to `progressive` (default) or `direct` to select the Codex Memory Answer worker's evidence transport and search allowances. Record the setting when comparing runs. It does not change the grader.
+
 BEAM currently supports Codex pilot execution only. It is not admitted to the
 generic plan/run Docker scheduler. Read the BEAM runner's configuration and
 explicit paid-run safeguards before execution; listing and cataloging do not
