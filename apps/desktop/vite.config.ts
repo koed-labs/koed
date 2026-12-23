@@ -2,7 +2,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Plugin } from "vite";
+import { loadEnv, type Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { assertKoedReleaseVersion } from "../../packages/koed/release-version.mjs";
 
@@ -31,10 +31,34 @@ const desktopMetadataAssets = (): Plugin => ({
   }
 });
 
+function kinAccessoryFlags(mode: string) {
+  const root = loadEnv(
+    mode,
+    resolve(import.meta.dirname, "../.."),
+    "DESKTOP_KIN_"
+  );
+  const desktop = loadEnv(mode, import.meta.dirname, "KOED_KIN_");
+  function enabled(season: "CHRISTMAS" | "HALLOWEEN") {
+    const appKey = `KOED_KIN_${season}_ENABLED`;
+    const rootKey = `DESKTOP_KIN_${season}_ENABLED`;
+    const value =
+      process.env[appKey]?.trim() ||
+      process.env[rootKey]?.trim() ||
+      desktop[appKey]?.trim() ||
+      root[rootKey]?.trim();
+    return value === "true";
+  }
+  return {
+    __KOED_KIN_CHRISTMAS_ENABLED__: enabled("CHRISTMAS"),
+    __KOED_KIN_HALLOWEEN_ENABLED__: enabled("HALLOWEEN")
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   plugins: [desktopMetadataAssets(), react(), tailwindcss()],
   define: {
-    __KOED_DESKTOP_VERSION__: JSON.stringify(desktopVersion)
+    __KOED_DESKTOP_VERSION__: JSON.stringify(desktopVersion),
+    ...kinAccessoryFlags(mode)
   },
   base: "./",
   root: ".",

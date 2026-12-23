@@ -12,6 +12,11 @@ import { projectKinLook } from "../pixelkin/agent-kin.js";
 import { homeProjectEntries } from "../home/home-model.js";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog.js";
 
+vi.hoisted(() => {
+  vi.stubGlobal("__KOED_KIN_CHRISTMAS_ENABLED__", true);
+  vi.stubGlobal("__KOED_KIN_HALLOWEEN_ENABLED__", true);
+});
+
 // Groups start closed; open each one so its rows can be used.
 const openGroups = async () => {
   for (const toggle of document.querySelectorAll<HTMLElement>(
@@ -236,6 +241,17 @@ it("previews, discards and retries a Kin edit, then restores the saved Kin for a
       "Aviator"
     ]);
     await click(tile("Circle eyeglasses"));
+    await click(button("Seasonal"));
+    expect(accessoryNames()).toEqual([
+      "Santa hat",
+      "Elf hat",
+      "Reindeer antlers",
+      "Ghost sheet",
+      "Skull mask",
+      "Pumpkin mask",
+      "Devil horns"
+    ]);
+    await click(tile("Santa hat"));
     await click(button("Appearance"));
     await click(button(shape));
     await click(swatch());
@@ -255,14 +271,14 @@ it("previews, discards and retries a Kin edit, then restores the saved Kin for a
       colour: "#55cca3",
       personality: "curious"
     };
-    const kinItems = ["bowler", "circle_eyeglasses"];
+    const kinItems = ["circle_eyeglasses", "santa_hat"];
     expect(f.projects.get(projectId)!.meta.kin).toEqual(kin);
     expect(savedItems).toEqual(kinItems);
     await act(async () => root.render(null));
     await open();
     expect(button("Save changes").disabled).toBe(true);
     expect(
-      document.querySelector('[aria-label="Remove Classic bowler hat"]')
+      document.querySelector('[aria-label="Remove Santa hat"]')
     ).not.toBeNull();
     expect(
       document.querySelector('[aria-label="Remove Circle eyeglasses"]')

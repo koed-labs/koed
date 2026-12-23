@@ -28,6 +28,31 @@ For an AI Client connected to an existing backend without local backend
 dependencies, see [Headless Remote MCP](headless-remote-mcp.md). That opt-in path
 does not use the local dependency setup below.
 
+## Seasonal Project Kin accessories
+
+`pnpm env:sync` copies the defaults from `apps/desktop/.env.example` into the
+root `.env.example`. Run `pnpm env:setup` to add missing flags to the root
+`.env`. Vite maps each root setting to its Desktop name at startup or build time.
+
+| Root `.env` or GitHub Actions repository variable | Desktop build setting        |
+| ------------------------------------------------- | ---------------------------- |
+| `DESKTOP_KIN_CHRISTMAS_ENABLED`                   | `KOED_KIN_CHRISTMAS_ENABLED` |
+| `DESKTOP_KIN_HALLOWEEN_ENABLED`                   | `KOED_KIN_HALLOWEEN_ENABLED` |
+
+Both default to `false`. Set either or both to `true` to offer the corresponding
+accessories under **Project settings → Kin → Accessories → Seasonal**.
+
+```bash
+DESKTOP_KIN_CHRISTMAS_ENABLED=true pnpm desktop:start
+KOED_KIN_HALLOWEEN_ENABLED=true pnpm desktop:build
+```
+
+Shell settings take precedence over files. In the shell, `KOED_KIN_*` takes
+precedence over `DESKTOP_KIN_*`. In files, `KOED_KIN_*` in `apps/desktop/.env`
+takes precedence over `DESKTOP_KIN_*` in the root `.env`. Restart
+`pnpm desktop:dev` or rebuild Desktop to apply changes. Packaged apps keep
+the build settings.
+
 ## Remote MCP
 
 - `KOED_REMOTE_MCP_ENABLED`: exact `true` or `false`, default `false`. Enables

@@ -185,7 +185,10 @@ const projectShapes: readonly KinShape[] = [
 ];
 
 export const PROJECT_KIN_ACCESSORIES = PixelkinAccessories.filter(
-  (item) => item.unlockBit === undefined
+  (item) =>
+    item.unlockBit === undefined ||
+    (__KOED_KIN_CHRISTMAS_ENABLED__ && item.theme === "Christmas") ||
+    (__KOED_KIN_HALLOWEEN_ENABLED__ && item.theme === "Halloween")
 );
 const projectKinItemIds = new Set(PROJECT_KIN_ACCESSORIES.map(({ id }) => id));
 const projectKinItems = (items: readonly string[]) =>
