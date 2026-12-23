@@ -12,7 +12,11 @@ it("loads Project settings in a renderer without Node globals", async () => {
     format: "iife",
     globalName: "ProjectSettings",
     external: ["node:*"],
-    define: { "process.env.NODE_ENV": '"production"' }
+    define: {
+      "process.env.NODE_ENV": '"production"',
+      __KOED_KIN_CHRISTMAS_ENABLED__: String(__KOED_KIN_CHRISTMAS_ENABLED__),
+      __KOED_KIN_HALLOWEEN_ENABLED__: String(__KOED_KIN_HALLOWEEN_ENABLED__)
+    }
   });
   // A server-only import must not require Node during renderer startup.
   expect(
