@@ -2118,6 +2118,10 @@ describe("Home", () => {
   });
 
   it("holds the order while the pointer is over the stage, then re-ranks", async () => {
+    const spotlight = () =>
+      container
+        .querySelector<HTMLElement>(".v1-kin-spot")!
+        .style.getPropertyValue("--spot-light");
     await render({
       entries: [
         entry("a", "2026-11-03T11:00:00Z"),
@@ -2136,11 +2140,13 @@ describe("Home", () => {
     });
     await act(async () => vi.advanceTimersByTime(HOME_RERANK_MS * 2));
     expect(front("a")).toBe(true);
+    expect(spotlight()).toBe(projectKinLook("a").palette.base);
     await act(async () => {
       stage.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
     });
     await act(async () => vi.advanceTimersByTime(HOME_RERANK_MS));
     expect(front("b")).toBe(true);
+    expect(spotlight()).toBe(projectKinLook("b").palette.base);
   });
 
   it("feeds a Kin when its count rises, but not on first load", async () => {

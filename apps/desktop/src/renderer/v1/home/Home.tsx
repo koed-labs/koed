@@ -720,8 +720,9 @@ const placementStyle = (layout: StageLayout, index: number) => {
 };
 
 // The beam starts under the keycap row rather than behind it.
-const spotStyle = ({ spot }: StageLayout, top = 0) =>
+const spotStyle = ({ spot }: StageLayout, top = 0, colour?: string) =>
   ({
+    "--spot-light": colour,
     "--spot-top": `${top}px`,
     "--spot-x": `${spot.x}px`,
     "--spot-y": `${spot.bottom}px`,
@@ -887,7 +888,16 @@ function ProjectsStage({
   const guestSpin = kinSpin("global-recall");
   const GuestControl = onOpenRecall ? "button" : "div";
   // Kin render in a fixed order so a re-rank moves them instead of remounting.
-  const stageKin = entries.filter(({ id }) => onStage.includes(id));
+  const stageKin = entries
+    .filter(({ id }) => onStage.includes(id))
+    .map((entry) => ({
+      entry,
+      rank: onStage.indexOf(entry.id),
+      look: projectKinLook(entry.id, entry.kin, entry.kinItems)
+    }));
+  const lead = stageKin.find(({ rank }) => rank === 0);
+  const spotlight =
+    visit && guestRank === 0 ? chiefOfStaffBrand.look : lead?.look;
   return (
     <section
       ref={stageRef}
@@ -902,7 +912,7 @@ function ProjectsStage({
       <div
         className="v1-kin-spot"
         aria-hidden="true"
-        style={spotStyle(layout, box?.top)}
+        style={spotStyle(layout, box?.top, spotlight?.palette.base)}
       />
       <div className="v1-home-stage-top" ref={topRowRef}>
         {keycaps}
@@ -954,13 +964,11 @@ function ProjectsStage({
           </span>
         </GuestControl>
       )}
-      {stageKin.map((entry) => {
+      {stageKin.map(({ entry, rank, look }) => {
         // Keep the Project in its position, with drop and navigation disabled
         // while the Chief occupies its spot.
         const hidden = replaced?.id === entry.id;
-        const rank = onStage.indexOf(entry.id);
         const front = rank < 3;
-        const look = projectKinLook(entry.id, entry.kin, entry.kinItems);
         const feed = feeds.get(entry.id);
         const ago = formatHomeAgo(entry.latestAt, now);
         const spinProps = kinSpin(entry.id);

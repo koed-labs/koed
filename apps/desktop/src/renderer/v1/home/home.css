@@ -265,6 +265,22 @@
     ),
     var(--v1-rail);
 }
+/* Fade the lead Kin's beam into the Project colour on the floor. */
+.v1-home-stage-projects .v1-kin-spot::before {
+  background: radial-gradient(
+    ellipse 57% 72% at 50% 77%,
+    color-mix(in srgb, var(--spot-light) 13%, transparent),
+    transparent
+  );
+  mask-image: linear-gradient(transparent, black 32% 68%, transparent);
+}
+.v1-home-stage-projects .v1-kin-spot::after {
+  content: none;
+}
+.v1-home-stage-projects .v1-home-kin-shadow {
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.2), transparent);
+  filter: blur(3px);
+}
 .v1-home-kin {
   all: unset;
   /* A drag spins the Kin: stop the browser taking it over as a scroll, a
