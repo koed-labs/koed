@@ -216,7 +216,7 @@ appear above Home.
   offers its existing setup command, keeping that command's consent step, or
   its status message as manual guidance.
 - **Quiet stage** shows when Projects have loaded and none exist. It offers to
-  connect up to two detected AI Clients, the same step their keycaps offer.
+  connect up to two detected AI Clients through Settings.
 - **Projects** shows up to seven named Projects with Conversations. Recent
   activity puts a Kin in the spotlight. Soft colour beneath each Kin groups
   its Conversations. Up to seven recent coins lie in front of a foreground
@@ -263,17 +263,15 @@ appear above Home.
   is independent. Reduced motion keeps re-ranking without movement or tile
   drops.
 
-- **AI Client keycaps** list clients that are detected or configured. Their
-  health comes from the same reading as Settings: the client's integration
-  check (`status.codex`, `status.claudeCode`, `status.pi`) and its
-  `automatic_capture` readiness. A client needing attention also appears as a
-  warning offering its existing repair command. A configured client stays
-  listed when its snapshot is stale, shown as unsure; the version is shown for
-  a detected client that is not connected. A detected client's keycap offers
-  Connect (`setup_<client>`) and one needing attention offers Repair
-  (`repair_<client>`), each after the same consent step and wording as
-  Settings. Keycaps offer no actions while Attention is shown, since Koed must be
-  running again first.
+- **AI Client keycaps** list detected or configured AI Clients and use the same
+  health checks as Settings. Select a keycap to see the client's status in the
+  Home footer. The footer offers Connect for a detected client or Repair when
+  Koed can repair the integration. Both actions open Settings → AI models and
+  show the matching row's confirmation if the action is still available.
+  Koed waits for confirmation before changing the integration. The settings
+  icon for a healthy client and a double-click on a keycap open the same
+  page without a confirmation. A configured client stays listed
+  when its snapshot is stale. Keycaps are hidden while Attention is shown.
 
 - While connected AI Clients read recent Conversations, Home keeps the spinner
   until a Project appears. Progress shows finished and skipped Conversations.

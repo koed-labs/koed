@@ -16,13 +16,20 @@ import {
 } from "../../views/onboarding/setup-model.js";
 import {
   aiClientHealth,
+  clientConnectionAction,
+  type ClientConnectionAction,
   clientConnectionLabels,
   clientConnectionReasons,
   type savedMemoryModelProblems
 } from "../client-health.js";
 import { stageMagnets } from "../project-page/project-stage-model.js";
 import { historyCounts } from "../history-counts.js";
-import { clients, type ClientId } from "../onboarding/model.js";
+import {
+  clients,
+  grokConnectionAction,
+  grokEntries,
+  type ClientId
+} from "../onboarding/model.js";
 
 export type HomeProblem = {
   id: string;
@@ -162,9 +169,7 @@ export function selectHomeView(
       primary: listed.find(({ action }) => action) ?? null
     };
   }
-  // An AI Client that needs attention is flagged on its own keycap, with the
-  // Repair action there, so the warnings chip leaves it out rather than
-  // offering a second, competing repair.
+  // The keycap flags attention and the footer offers Repair. Avoid a duplicate warning.
   const warnings = problems.filter(({ id }) => !id.startsWith("client-"));
   const ingestion = homeIngestion(status);
   for (const client of ingestion.clients) {
@@ -364,11 +369,10 @@ export type HomeClient = {
   state: "connected" | "detected" | "unsure" | "attention";
   label: string;
   version: string | null;
-  repairable?: boolean;
+  action?: ClientConnectionAction | null;
   modelProblem?: boolean;
   detail?: string;
   detailAction?: string;
-  conflictingMcpName?: string | null;
 };
 
 const clientLabels: Record<HomeClient["state"], string> = {
@@ -380,10 +384,9 @@ const clientLabels: Record<HomeClient["state"], string> = {
 
 export const MODEL_UNAVAILABLE = "Memory Model unavailable";
 
-// What a keycap's pill says, and the reasons kept for its hover. An action
-// (Connect or Repair) takes the pill; otherwise a short state does.
-export const keycapPill = (client: HomeClient) => {
-  const action = client.state === "detected" || client.repairable === true;
+// Actionable states use the footer. Other warnings stay under the keycap.
+export const homeClientStatus = (client: HomeClient) => {
+  const action = client.action ?? null;
   const text = action
     ? null
     : client.state === "attention"
@@ -418,6 +421,11 @@ export function homeClients(
       !modelProblem
     )
       return [];
+    // A partially connected Grok Build can need Connect for a second installation.
+    const action =
+      id === "grok-build"
+        ? (grokConnectionAction(grokEntries(status))?.label ?? null)
+        : clientConnectionAction(health);
     const state: HomeClient["state"] =
       health.state === "needs_attention"
         ? "attention"
@@ -432,14 +440,13 @@ export function homeClients(
         name,
         state,
         modelProblem,
-        repairable: health.repairable,
+        action,
         label:
           state === "attention"
             ? (reason ?? clientLabels[state])
             : clientLabels[state],
         detail: health.diagnostic ?? undefined,
         detailAction: health.diagnosticAction ?? undefined,
-        conflictingMcpName: health.conflictingMcpName,
         version: state === "detected" ? health.version : null
       }
     ];
@@ -455,11 +462,10 @@ export const settlingHomeClients = (
     ...client,
     state: "unsure",
     label: clientLabels.unsure,
-    repairable: false,
+    action: null,
     modelProblem: false,
     detail: undefined,
     detailAction: undefined,
-    conflictingMcpName: undefined,
     version: null
   }));
 

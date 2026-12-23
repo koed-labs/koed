@@ -127,25 +127,6 @@
   color: var(--v1-muted);
   background: var(--v1-surface);
 }
-/* Keep the Connected marker distinct from the Codex keycap's green. */
-.v1-home-keycaps
-  li[data-state="connected"]:not([data-model-problem])
-  .v1-home-pill {
-  color: var(--v1-fg2);
-  background: var(--v1-surface);
-}
-.v1-home-keycaps
-  li[data-state="connected"]:not([data-model-problem])
-  .v1-home-pill::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  vertical-align: 1px;
-  background: var(--v1-heat-2);
-}
 .v1-home-keycaps li[data-state="attention"] .v1-home-pill,
 .v1-home-keycaps li[data-model-problem] .v1-home-pill {
   color: var(--v1-heat-3);
@@ -648,25 +629,6 @@ button.v1-home-host {
     animation: none;
   }
 }
-/* Connect or Repair, from a keycap or the quiet stage's caption. */
-button.v1-home-pill {
-  border: 0;
-  font-family: inherit;
-  font-size: 12px;
-  color: var(--v1-accent-text);
-  background: color-mix(in srgb, var(--v1-accent) 18%, transparent);
-  cursor: pointer;
-}
-button.v1-home-pill:hover {
-  background: color-mix(in srgb, var(--v1-accent) 30%, transparent);
-}
-button.v1-home-pill[data-repair] {
-  color: var(--v1-heat-3);
-  background: color-mix(in srgb, var(--v1-heat-3) 14%, transparent);
-}
-button.v1-home-pill[data-repair]:hover {
-  background: color-mix(in srgb, var(--v1-heat-3) 24%, transparent);
-}
 .v1-home-actions {
   position: relative;
   display: flex;
@@ -676,8 +638,7 @@ button.v1-home-pill[data-repair]:hover {
   margin-top: 18px;
 }
 .v1-home-primary,
-.v1-home-secondary,
-.v1-home-consent-actions button {
+.v1-home-secondary {
   min-height: 36px;
   padding: 0 14px;
   border: 1px solid var(--v1-border);
@@ -687,52 +648,12 @@ button.v1-home-pill[data-repair]:hover {
   font: inherit;
   cursor: pointer;
 }
-.v1-home-actions .v1-home-primary,
-.v1-home-consent-actions .v1-home-primary {
+.v1-home-actions .v1-home-primary {
   border-color: transparent;
   background: var(--v1-btn);
   color: var(--v1-btn-fg);
   font-weight: 600;
 }
-.v1-home-client-action button:disabled {
-  cursor: progress;
-  opacity: 0.7;
-}
-/* The consent step opens beside what was clicked: below a keycap, above the
-   caption's buttons. */
-.v1-home-consent {
-  position: absolute;
-  top: calc(100% + 10px);
-  left: 50%;
-  z-index: 10;
-  display: grid;
-  gap: 8px;
-  width: min(320px, 80vw);
-  padding: 14px 16px;
-  border: 1px solid var(--v1-border);
-  border-radius: 14px;
-  background: var(--v1-card);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.4);
-  transform: translateX(-50%);
-  font-size: 13px;
-  line-height: 1.45;
-  text-align: left;
-  color: var(--v1-muted);
-}
-.v1-home-consent strong {
-  color: var(--v1-fg);
-}
-.v1-home-actions .v1-home-consent {
-  top: auto;
-  bottom: calc(100% + 10px);
-}
-.v1-home-consent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
 /* Conversations in no Project lie on the floor as coins, flattened as if
    seen lying down; hover or focus names one. */
 .v1-home-floor {
@@ -1266,7 +1187,7 @@ button.v1-home-pill[data-repair]:hover {
   .v1-home-overview:not(.v1-home-today) > button {
     font-size: 12px;
   }
-  .v1-home-overview:not(.v1-home-today) > button svg {
+  .v1-home-overview .v1-home-project-arrow {
     display: none;
   }
   .v1-home-today {

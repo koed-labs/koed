@@ -174,10 +174,11 @@ export function GrokBuildRow({
             size="sm"
             variant="outline"
             disabled={disabled}
-            aria-label={actions[primary.operation] + " Grok Build"}
+            data-connection-action={primary.label}
+            aria-label={primary.label + " Grok Build"}
             onClick={() => choose(primary.operation, primary.targets)}
           >
-            {actions[primary.operation]}
+            {primary.label}
           </Button>
         )}
         <DropdownMenu>

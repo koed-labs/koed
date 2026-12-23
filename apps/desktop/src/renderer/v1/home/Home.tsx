@@ -11,39 +11,25 @@ import {
 } from "../coin/coin-physics.js";
 import {
   Fragment,
-  cloneElement,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
-  type ReactElement,
   type ReactNode,
   type RefObject
 } from "react";
-import {
-  Badge,
-  Button,
-  Dialog,
-  DialogTrigger,
-  Spinner,
-  Tooltip,
-  TooltipPopup,
-  TooltipTrigger
-} from "@koed-labs/ui";
-import { Power, X } from "lucide-react";
+import { Badge, Button, Dialog, DialogTrigger, Spinner } from "@koed-labs/ui";
+import { Power } from "lucide-react";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationClient } from "../conversation/presentation.js";
 import {
   integrationConsentArgs,
-  integrationConsentCopy,
-  integrationConsentDescription,
-  type IntegrationMutationCommand
+  integrationConsentDescription
 } from "../../views/preferences/integration-consent.js";
 import {
   COIN_BAND,
@@ -69,8 +55,8 @@ import { useRecallVisit, useReducedMotion } from "./use-recall-visit.js";
 import { useLiveRecall, type HomeRecall } from "./use-live-recall.js";
 import type { PixelkinCuriosity } from "../pixelkin/stage.js";
 import { useKinSpins } from "../pixelkin/use-kin-spin.js";
-import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
-import { antigravityProfileReady } from "../client-health.js";
+import type { ClientConnectionAction } from "../client-health.js";
+import { ClientHint } from "./ClientHint.js";
 import {
   ConnectionDetailsPopup,
   DiagnosticDisclosure,
@@ -89,7 +75,7 @@ import {
   historySummariesPending,
   homeHeat,
   rankHomeProjects,
-  keycapPill,
+  homeClientStatus,
   MODEL_UNAVAILABLE,
   type HomeClient,
   type HomeIngestion,
@@ -166,283 +152,17 @@ const useDismiss = (
   }, [open, root]);
 };
 
-// Long enough that sweeping the pointer across the keycaps doesn't flash
-// reasons, short enough that a deliberate hover still finds them.
-const HINT_DELAY_MS = 600;
+type OpenAiClient = (
+  id: ClientId,
+  opener: HTMLButtonElement,
+  action?: ClientConnectionAction | null
+) => void;
 
-// A keycap pill only ever names its action or a short state; the reason
-// behind it waits for a deliberate hover or keyboard focus.
-function Hinted({
-  reasons,
-  disabled,
-  trigger,
-  children
-}: {
-  reasons: readonly string[];
-  disabled?: boolean;
-  trigger: ReactElement<{ children?: ReactNode }>;
-  children: ReactNode;
-}) {
-  const descriptionId = useId();
-  if (!reasons.length) return cloneElement(trigger, undefined, children);
-  return (
-    <Tooltip disabled={disabled}>
-      <TooltipTrigger
-        delay={HINT_DELAY_MS}
-        render={trigger}
-        aria-describedby={descriptionId}
-      >
-        {children}
-      </TooltipTrigger>
-      {/* The popup mounts only while open; this keeps the reason announced. */}
-      <span id={descriptionId} hidden>
-        {reasons.join(" ")}
-      </span>
-      <TooltipPopup className="max-w-72">
-        <span className="grid gap-1">
-          {reasons.map((reason) => (
-            <span key={reason}>{reason}</span>
-          ))}
-        </span>
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-// A detected client can be connected and a client needing attention repaired.
-const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
-  client.id === "grok-build"
-    ? null
-    : client.state === "detected"
-      ? `setup_${client.id}`
-      : client.repairable
-        ? `repair_${client.id}`
-        : null;
-
-function ClientAction({
-  client,
-  statusStore,
-  onProfile,
-  variant,
-  label,
-  onOpen,
-  reasons = []
-}: {
-  client: HomeClient;
-  statusStore: DesktopStatusStore;
-  onProfile: () => void;
-  onOpen?: OpenAiClient;
-  // A pill under a keycap or a caption button.
-  variant: "pill" | "primary" | "secondary";
-  label?: string;
-  // Why the action is offered, shown on hover or focus.
-  reasons?: readonly string[];
-}) {
-  const command = clientCommand(client);
-  const [open, setOpen] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  useDismiss(root, (open && !detailsOpen) || error !== null, () => {
-    setOpen(false);
-    setError(null);
-  });
-  if (client.id === "grok-build" && onOpen)
-    return (
-      <button
-        type="button"
-        className={`v1-home-${variant}`}
-        aria-label="Manage Grok Build"
-        onClick={(event) => onOpen(client.id, event.currentTarget)}
-      >
-        {label ?? (client.repairable ? "Repair" : "Connect")}
-      </button>
-    );
-  if (!command) return null;
-  const connect = client.state === "detected";
-  const direct = command === "setup_antigravity";
-  const copy = integrationConsentCopy[command];
-  const run = async () => {
-    setOpen(false);
-    setBusy(true);
-    setError(null);
-    try {
-      if (direct) {
-        const { result, status } = await statusStore.runWithStatus<{
-          ok: boolean;
-          error?: string;
-          message?: string;
-          clientVersion?: string;
-        }>("setup_antigravity", { operatorConsented: true });
-        if (!result.ok)
-          throw new Error(
-            result.error ??
-              result.message ??
-              "Koed could not connect Antigravity."
-          );
-        // Only the CLI can run a Memory Model. The standalone App can capture on its own.
-        const cli = status?.antigravity?.configured ?? !!result.clientVersion;
-        if (cli && !antigravityProfileReady(status)) onProfile();
-        return;
-      }
-      const result = await statusStore.run<{ ok?: boolean; message?: string }>(
-        command,
-        integrationConsentArgs(command, client.conflictingMcpName)
-      );
-      if (result?.ok === false)
-        setError(result.message ?? "Nothing was changed.");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-      if (!direct) void statusStore.refresh();
-    }
-  };
-  return (
-    <div className="v1-home-client-action" ref={root}>
-      <Hinted
-        reasons={reasons}
-        disabled={open || error !== null}
-        trigger={
-          <button
-            type="button"
-            className={`v1-home-${variant}`}
-            ref={trigger}
-            data-repair={!connect || undefined}
-            disabled={busy}
-            aria-expanded={direct ? undefined : open}
-            aria-label={
-              label
-                ? undefined
-                : `${connect ? "Connect" : "Repair"} ${client.name}`
-            }
-            onClick={() => {
-              if (direct) return void run();
-              setError(null);
-              setOpen((value) => !value);
-            }}
-          />
-        }
-      >
-        {busy
-          ? connect
-            ? "Connecting…"
-            : "Repairing…"
-          : (label ?? (connect ? "Connect" : "Repair"))}
-      </Hinted>
-      {open && (
-        <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
-          <span className={connect ? undefined : "pr-6"}>
-            <strong>{copy.title}</strong>
-            {!connect && (
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                className="absolute top-1 right-1 size-7 border-0"
-                aria-label="Cancel repair"
-                onClick={() => {
-                  setOpen(false);
-                  trigger.current?.focus();
-                }}
-              >
-                <X />
-              </Button>
-            )}
-          </span>
-          <span>
-            {integrationConsentDescription(command, client.conflictingMcpName)}
-          </span>
-          <span className="v1-home-consent-actions">
-            <button
-              type="button"
-              className="v1-home-primary"
-              autoFocus
-              onClick={() => void run()}
-            >
-              {connect
-                ? copy.confirmLabel
-                : client.conflictingMcpName
-                  ? "Replace and repair"
-                  : "Repair"}
-            </button>
-            {connect ? (
-              <button type="button" onClick={() => setOpen(false)}>
-                Cancel
-              </button>
-            ) : (
-              client.detail && (
-                <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
-                  <DialogTrigger>View Details</DialogTrigger>
-                  <ConnectionDetailsPopup
-                    label={client.name}
-                    diagnostic={client.detail}
-                    action={client.detailAction}
-                  />
-                </Dialog>
-              )
-            )}
-          </span>
-        </span>
-      )}
-      {error !== null && (
-        <div className="v1-home-consent">
-          <strong role="alert">
-            Couldn’t {connect ? "connect" : "repair"} {client.name}
-          </strong>
-          <DiagnosticDisclosure key={error} detail={error} />
-          <span className="v1-home-consent-actions">
-            <button
-              type="button"
-              className="v1-home-primary"
-              onClick={() => {
-                if (direct) return void run();
-                setError(null);
-                setOpen(true);
-              }}
-            >
-              Try again
-            </button>
-            <button type="button" onClick={() => setError(null)}>
-              Close
-            </button>
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}
-
-type OpenAiClient = (id: ClientId, opener: HTMLButtonElement) => void;
-
-function KeycapPill({
-  client,
-  onOpen,
-  statusStore,
-  onProfile
-}: {
-  client: HomeClient;
-  statusStore: DesktopStatusStore;
-  onProfile: () => void;
-  onOpen?: OpenAiClient;
-}) {
-  const { action, text, reasons } = keycapPill(client);
-  if (action)
-    return (
-      <ClientAction
-        client={client}
-        statusStore={statusStore}
-        onProfile={onProfile}
-        onOpen={onOpen}
-        variant="pill"
-        reasons={reasons}
-      />
-    );
+function KeycapPill({ client }: { client: HomeClient }) {
+  const { text, reasons } = homeClientStatus(client);
   if (!text) return null;
   return (
-    <Hinted
+    <ClientHint
       reasons={reasons}
       trigger={
         <span
@@ -452,21 +172,17 @@ function KeycapPill({
       }
     >
       {text}
-    </Hinted>
+    </ClientHint>
   );
 }
 
 function Keycaps({
   clients,
-  statusStore,
-  onProfile,
   floor,
   onOpen
 }: {
   floor: Pick<FloorCoinsInput, "selection" | "select">;
   clients: readonly HomeClient[];
-  statusStore: DesktopStatusStore;
-  onProfile: () => void;
   onOpen?: OpenAiClient;
 }) {
   if (!clients.length) return null;
@@ -496,13 +212,8 @@ function Keycaps({
           >
             <AiClientLogo id={client.id} />
           </button>
-          <KeycapPill
-            onOpen={onOpen}
-            client={client}
-            statusStore={statusStore}
-            onProfile={onProfile}
-          />
-          {client.detail && !client.repairable && (
+          <KeycapPill client={client} />
+          {client.detail && !client.action && (
             <Dialog>
               <DialogTrigger
                 render={<Button size="sm" variant="ghost" />}
@@ -2479,26 +2190,7 @@ export type HomeProps = {
   onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
 };
 
-// Connecting removes the action and can switch Home to the import screen.
-// Keep the sign-in dialog mounted across both changes.
-export function Home(props: HomeProps) {
-  const [profileOpen, setProfileOpen] = useState(false);
-  const close = () => setProfileOpen(false);
-  return (
-    <>
-      <HomeContent {...props} onProfile={() => setProfileOpen(true)} />
-      {profileOpen && (
-        <AntigravityProfileDialog
-          open
-          statusStore={props.statusStore}
-          onClose={close}
-        />
-      )}
-    </>
-  );
-}
-
-function HomeContent(home: HomeProps & { onProfile: () => void }) {
+export function Home(home: HomeProps) {
   const {
     view,
     recall,
@@ -2506,7 +2198,6 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
     entries,
     agent,
     statusStore,
-    onProfile,
     onOpenProject,
     onOpenRecall,
     onOpenAiClient,
@@ -2628,16 +2319,10 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
   );
   // The next step on an empty stage is connecting a detected client.
   const connectable = clients
-    .filter(({ state }) => state === "detected")
+    .filter(({ action }) => action === "Connect")
     .slice(0, 2);
   const keycaps = (
-    <Keycaps
-      clients={clients}
-      floor={floor}
-      statusStore={statusStore}
-      onProfile={onProfile}
-      onOpen={onOpenAiClient}
-    />
+    <Keycaps clients={clients} floor={floor} onOpen={onOpenAiClient} />
   );
   if (view.kind === "empty")
     return (
@@ -2664,18 +2349,25 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
                     ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
                     : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
               </p>
-              {connectable.length > 0 && (
+              {onOpenAiClient && connectable.length > 0 && (
                 <div className="v1-home-actions">
                   {connectable.map((client, index) => (
-                    <ClientAction
+                    <button
                       key={client.id}
-                      onOpen={onOpenAiClient}
-                      client={client}
-                      statusStore={statusStore}
-                      onProfile={onProfile}
-                      variant={index === 0 ? "primary" : "secondary"}
-                      label={`Connect ${client.name}`}
-                    />
+                      type="button"
+                      className={
+                        index === 0 ? "v1-home-primary" : "v1-home-secondary"
+                      }
+                      onClick={(event) =>
+                        onOpenAiClient(
+                          client.id,
+                          event.currentTarget,
+                          "Connect"
+                        )
+                      }
+                    >
+                      Connect {client.name}
+                    </button>
                   ))}
                 </div>
               )}

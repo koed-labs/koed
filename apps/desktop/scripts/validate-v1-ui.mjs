@@ -417,8 +417,48 @@ const run = async () => {
       home.scrollTop = home.scrollHeight;
     })()`);
     await checkHomeFooter();
+    await click(".v1-home-kin", "");
+    assert.ok(
+      await evaluate(`(() => {
+        const footer = document.querySelector('.v1-home-inspector');
+        return !!footer.querySelector('.v1-home-overview-copy') &&
+          footer.scrollHeight === footer.clientHeight;
+      })()`),
+      "The selected Project should fit in the narrow Home footer without scrolling"
+    );
+    await click('.v1-home-keycap[data-client="codex"]', "");
+    await pointerClick('.v1-home-overview [aria-label="Connect Codex"]');
+    await waitFor(
+      `document.querySelector('.v1-settings-confirm')?.textContent.includes('Connect Codex?')`,
+      "the Codex connection confirmation in Settings"
+    );
+    await click(".v1-settings-confirm button", "Cancel");
+    await waitFor(
+      `document.activeElement === document.querySelector('.client-row[data-client="codex"] [data-connection-action="Connect"]')`,
+      "focus back on the Codex row action"
+    );
+    await click('button[aria-label="Close settings"]', "");
+    await waitFor(
+      `document.activeElement === document.querySelector('.v1-home-overview button')`,
+      "focus back on the Home footer"
+    );
     window.setContentSize(1440, 1000);
     await paint();
+    await click('button[aria-label="Recall activity"]', "");
+    await waitFor(
+      "!!document.querySelector('.recall-page-footer')",
+      "the Recall activity footer"
+    );
+    assert.ok(
+      await evaluate(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const divider = rect('.sidebar-history').top;
+        return ['.recall-activity-card', '.recall-chart-card'].every(
+          selector => Math.abs(rect(selector).bottom - divider) < 1
+        );
+      })()`),
+      "Both Recall activity cards should end at the History divider"
+    );
     // The validation profile starts with no clients. Give History a list to scroll.
     await evaluate(`(() => {
       const api = window.koedDesktop;
