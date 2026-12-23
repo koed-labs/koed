@@ -795,7 +795,7 @@ describe("Claude transcript watcher", () => {
     ).resolves.toEqual([]);
   });
 
-  it("rehydrates component cursors after restart and ingests only new records", async () => {
+  const checkLiveSuffix = async (mode: string) => {
     const { claudeHome, sourceSessionId, transcriptPath } = fixture();
     const firstUserId = randomUUID();
     const assistantId = randomUUID();
@@ -830,6 +830,10 @@ describe("Claude transcript watcher", () => {
       cursors: Record<string, { messageCount: number; updatedAt: string }>;
     };
     fs.appendFileSync(transcriptPath, secondLine);
+    if (mode === "first scan") {
+      state.activatedAt = "2026-08-11T12:00:00.500Z";
+      state.cursors = {};
+    }
     fs.utimesSync(
       transcriptPath,
       new Date("2026-08-11T12:00:01.000Z"),
@@ -928,7 +932,11 @@ describe("Claude transcript watcher", () => {
         KOED_HOME: path.join(claudeHome, "koed")
       })
     ).resolves.toEqual([]);
-  });
+  };
+  it.each(["restart", "first scan"])(
+    "captures only the live suffix on %s",
+    checkLiveSuffix
+  );
 
   it.each([
     "root",

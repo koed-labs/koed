@@ -64,6 +64,13 @@
       "when": 1797606194695,
       "tag": "0008_local_embedding_contract",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797737936255,
+      "tag": "0009_projection_and_recall",
+      "breakpoints": true
     }
   ]
 }

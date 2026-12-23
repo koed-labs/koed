@@ -54,6 +54,19 @@ a new interruption.
 
 ### Private Evidence Reference Diagnostics
 
+For an isolated replay only, set `MEMORY_ANSWER_EVIDENCE_REFERENCE_AUDIT=1`
+to record bounded reference metadata. Additionally setting
+`KOED_EXPERIENCE_REPLAY_REJECTED_CANDIDATE_AUDIT=1` permits capture of rejected
+answers, which can contain private text. Both options default off. Treat the
+temporary database, prepared archives and private output as sensitive; never
+use these settings for a shared deployment or publish the audit files.
+Ordinary citation failure diagnostics describe the mismatch without source text.
+
+Replay requests create-only registration of each native Conversation.
+The API checks for an existing identity under the same lock as capture,
+including when the existing Conversation is not yet searchable. On collision,
+replay fails instead of updating or adopting that Conversation.
+
 Recorded replays automatically retain bounded, numeric Memory Answer budget
 receipts under `private/memory-budget-receipts/` before temporary database
 cleanup. They reuse the existing authorized question read, without extra API

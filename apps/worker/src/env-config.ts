@@ -353,14 +353,14 @@ export const resolveWorkerEnv = (
       maxRows: boundedIntEnv(
         environment,
         "MEMORY_HISTORICAL_IMPORT_BATCH_ROWS",
-        100,
+        500,
         1,
         1000
       ),
       maxBytes: boundedIntEnv(
         environment,
         "MEMORY_HISTORICAL_IMPORT_BATCH_BYTES",
-        1_000_000,
+        4_000_000,
         1,
         10_000_000
       ),

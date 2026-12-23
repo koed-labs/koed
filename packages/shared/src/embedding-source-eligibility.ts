@@ -30,16 +30,28 @@ const approvalActivityMetadataSql = (metadata: string): string => `(
  */
 export const semanticMemoryEventEligibleSql = (
   alias: MemoryEventAlias,
-  correlatedLookup = false
+  correlatedLookup: boolean | "dispatch" = false
 ): string => `
   not ${approvalActivityMetadataSql(
-    `coalesce(${alias}.payload -> 'metadata', '{}'::jsonb)`
+    correlatedLookup === "dispatch"
+      ? "activity.metadata"
+      : `coalesce(${alias}.payload -> 'metadata', '{}'::jsonb)`
   )}
   and not exists (
     select 1
     from memory_event_sources approval_source
-    join conversation_items approval_item
-      on approval_item.id = approval_source.conversation_item_id
+    ${
+      correlatedLookup === "dispatch"
+        ? `cross join lateral (
+          -- Extract large JSON values once for all approval predicates.
+          select ci.metadata #> '{}' as metadata
+          from conversation_items ci
+          where ci.id = approval_source.conversation_item_id
+          offset 0
+        ) approval_item`
+        : `join conversation_items approval_item
+          on approval_item.id = approval_source.conversation_item_id`
+    }
     where approval_source.memory_event_id = ${alias}.id
       and ${approvalConversationItemSql("approval_item")}
     ${correlatedLookup ? "offset 0" : ""}

@@ -27,6 +27,7 @@ import {
 } from "../src/historical-ingestion-coordinator.js";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import { buildCodexHistoricalJournalRange } from "../src/codex-transcript-parser.js";
+import { readCodexWatcherActivation } from "../src/codex-transcript-watcher.js";
 import * as codexJournal from "../src/codex-transcript-journal.js";
 import { historicalCompletionOutcome } from "../src/automatic-historical-provider.js";
 import {
@@ -426,6 +427,265 @@ describe("historical window configuration", () => {
 });
 
 describe("provider-owned historical discovery", () => {
+  it("holds malformed and differently scoped repairs until the matching grant returns", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const file = path.join(directory, "scoped-historical-ingestion.json");
+    writeFileSync(file, "{");
+    const discoverCandidates = vi.fn(async () => [] as string[]);
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "scoped",
+      candidateId: (id) => id,
+      discoverCandidates,
+      selectCandidates: () => [],
+      processNextBatch: async ({ selection }) => ({
+        state: "completed",
+        selection
+      })
+    };
+    const checkpoint = {
+      version: 1,
+      fullInventory: true,
+      selectionFrozen: true,
+      runCompleted: true,
+      selections: []
+    };
+    vi.useFakeTimers();
+    const options = {
+      adapter,
+      koedHome,
+      selectionScope: "active",
+      retryMs: 1000
+    };
+    const coordinator = startHistoricalIngestionCoordinator(options);
+    try {
+      for (const invalid of [{}, { ...checkpoint, selectionScope: "prior" }]) {
+        const bytes = JSON.stringify(invalid);
+        writeFileSync(file, bytes);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(readFileSync(file, "utf8")).toBe(bytes);
+        expect(discoverCandidates).not.toHaveBeenCalled();
+      }
+      writeFileSync(
+        file,
+        JSON.stringify({ ...checkpoint, selectionScope: "active" })
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(coordinator.snapshot().runCompleted).toBe(true);
+      await coordinator.stop();
+      const next = startHistoricalIngestionCoordinator({
+        ...options,
+        selectionScope: "next"
+      });
+      try {
+        expect(discoverCandidates).toHaveBeenCalledTimes(1);
+      } finally {
+        await next.stop();
+      }
+    } finally {
+      await coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a buffered inventory after the checkpoint becomes readable before it is writable", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const file = path.join(directory, "buffered-historical-ingestion.json");
+    writeFileSync(file, "{");
+    const seen: string[] = [];
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "buffered",
+      candidateId: (id) => id,
+      selectCandidates: (ids, now) =>
+        ids.map((candidateId) => ({
+          candidateId,
+          aiClient: "buffered",
+          frontierOffset: 123,
+          frontierLine: 1,
+          latestActivityAt: now.toISOString()
+        })),
+      async processNextBatch({ selection }) {
+        seen.push(selection.candidateId);
+        return { state: "completed", selection };
+      }
+    };
+    vi.useFakeTimers();
+    const scheduler = createHistoricalBatchScheduler(60_000);
+    const onError = vi.fn();
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter,
+      koedHome,
+      retryMs: 1000,
+      onError,
+      batchScheduler: scheduler
+    });
+    try {
+      coordinator.offerCandidates(["stale"]);
+      coordinator.offerCandidates(["saved"]);
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: false,
+          runCompleted: false,
+          selections: []
+        })
+      );
+      const blocked = file + "." + process.pid + ".tmp";
+      mkdirSync(blocked);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(onError).toHaveBeenCalledWith(
+        "historical_ingestion_state_persist_failed"
+      );
+      expect(seen).toEqual([]);
+      rmSync(blocked, { recursive: true });
+      const otherClient = vi.fn(async () => undefined);
+      const other = scheduler.runExclusive(otherClient);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(otherClient).toHaveBeenCalledTimes(1);
+      await other;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(seen).toEqual(["saved"]);
+    } finally {
+      await coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["repair", "disconnect"])(
+    "holds a damaged checkpoint until %s",
+    async (mode) => {
+      const koedHome = temporaryDirectory();
+      const directory = path.join(koedHome, "state");
+      mkdirSync(directory);
+      const file = path.join(directory, "held-historical-ingestion.json");
+      writeFileSync(file, "{");
+      const onError = vi.fn();
+      const seen: number[] = [];
+      const adapter: HistoricalProviderAdapter<string> = {
+        aiClient: "held",
+        candidateId: (id) => id,
+        selectCandidates: () => [],
+        async processNextBatch({ selection }) {
+          seen.push(selection.frontierOffset);
+          return { state: "completed", selection };
+        }
+      };
+      vi.useFakeTimers();
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter,
+        koedHome,
+        onError,
+        retryMs: 1000
+      });
+      try {
+        coordinator.offerCandidates(["saved"]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(onError).toHaveBeenCalledWith(
+          "historical_ingestion_state_unreadable"
+        );
+        expect(readFileSync(file, "utf8")).toBe("{");
+        expect(seen).toEqual([]);
+        rmSync(file);
+        await vi.advanceTimersByTimeAsync(30_000);
+        if (mode === "disconnect") await coordinator.stop();
+        writeFileSync(
+          file,
+          JSON.stringify({
+            version: 1,
+            selectionFrozen: true,
+            runCompleted: false,
+            selections: [
+              {
+                candidateId: "saved",
+                aiClient: "held",
+                frontierOffset: 123,
+                frontierLine: 2,
+                latestActivityAt: "2026-01-01T00:00:00Z"
+              }
+            ]
+          })
+        );
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(seen).toEqual(mode === "repair" ? [123] : []);
+      } finally {
+        await coordinator.stop();
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it("resumes a frozen selection after the legacy activation checkpoint is repaired", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const activation = path.join(directory, "codex-transcript-watcher.json");
+    writeFileSync(activation, "{");
+    const saved = {
+      candidateId: "saved",
+      aiClient: "codex",
+      frontierOffset: 123,
+      frontierLine: 2,
+      latestActivityAt: "2026-01-01T00:00:00.000Z"
+    };
+    writeFileSync(
+      path.join(directory, "codex-historical-ingestion.json"),
+      JSON.stringify({
+        version: 1,
+        selectionFrozen: true,
+        runCompleted: false,
+        selections: [saved]
+      })
+    );
+    const onError = vi.fn();
+    const seen: number[] = [];
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "codex",
+      legacyActivationAt: readCodexWatcherActivation,
+      candidateId: (id) => id,
+      selectCandidates: () => [{ ...saved, frontierOffset: 999 }],
+      async processNextBatch({ selection }) {
+        seen.push(selection.frontierOffset);
+        return { state: "completed", selection };
+      }
+    };
+    vi.useFakeTimers();
+    try {
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter,
+        koedHome,
+        retryMs: 1000,
+        onError
+      });
+      try {
+        coordinator.offerCandidates(["saved"]);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(onError).toHaveBeenCalledWith(
+          "codex_activation_checkpoint_unreadable"
+        );
+        expect(seen).toEqual([]);
+        const activatedAt = "2026-01-02T00:00:00.000Z";
+        rmSync(activation);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(seen).toEqual([]);
+        writeFileSync(
+          activation,
+          JSON.stringify({ version: 5, baselineFileFrontiers: {}, activatedAt })
+        );
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(coordinator.snapshot().history?.anchorAt).toBe(activatedAt);
+        expect(seen).toEqual([123]);
+      } finally {
+        await coordinator.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([0, 1])(
     "finishes %i skipped selections locally without scheduling retries",
     async (count) => {
@@ -789,6 +1049,184 @@ describe("provider-owned historical discovery", () => {
       await coordinator.stop();
     }
   });
+
+  it("can replay Codex completions only with the previously saved artifact ID", async () => {
+    const lookupHistoricalImportSource = vi.fn(async () => ({
+      source: { state: "completed", runId: "stable" }
+    }));
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: { lookupHistoricalImportSource } as unknown as MemoryApiClient
+    });
+    const previous = {
+      candidateId: "gone",
+      aiClient: "codex",
+      frontierOffset: 10,
+      frontierLine: 1,
+      latestActivityAt: new Date().toISOString()
+    };
+    const saved = { ...previous, artifactId: "saved" };
+    expect(adapter.canReplayCompletion?.(previous, saved)).toBe(false);
+    expect(
+      adapter.canReplayCompletion?.(saved, {
+        ...saved,
+        artifactId: "different"
+      })
+    ).toBe(false);
+    expect(adapter.canReplayCompletion?.(saved, saved)).toBe(true);
+    await expect(
+      adapter.processNextBatch({ selection: saved, runId: "stable" })
+    ).resolves.toMatchObject({ state: "completed", runId: "stable" });
+    expect(lookupHistoricalImportSource).toHaveBeenCalledWith(
+      "saved",
+      "resume"
+    );
+  });
+
+  it("checkpoints completions that need the local transcript before starting another source", async () => {
+    const koedHome = temporaryDirectory();
+    const checkpoint = path.join(
+      koedHome,
+      "state",
+      "local-historical-ingestion.json"
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocked = false;
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "local",
+      candidateId: (id) => id,
+      selectCandidates: (entries) =>
+        entries.map((candidateId) => ({
+          aiClient: "local",
+          candidateId,
+          frontierOffset: 10,
+          frontierLine: 1,
+          latestActivityAt: new Date(Date.now() - 10_000).toISOString()
+        })),
+      async processNextBatch({ candidate, selection }) {
+        if (!candidate) return { state: "waiting", selection };
+        if (candidate === "third") {
+          blocked = true;
+          await gate;
+        }
+        return { state: "completed", selection, runId: "stable" };
+      }
+    };
+    const options = { koedHome, adapter, retryMs: 1000 };
+    const first = startHistoricalIngestionCoordinator(options);
+    first.offerCandidates(["first", "removed", "third"]);
+    let interrupted: string;
+    try {
+      await vi.waitFor(() => expect(blocked).toBe(true));
+      interrupted = readFileSync(checkpoint, "utf8");
+    } finally {
+      const stopping = first.stop();
+      release();
+      await stopping;
+    }
+    writeFileSync(checkpoint, interrupted);
+    const resumed = startHistoricalIngestionCoordinator(options);
+    try {
+      resumed.offerCandidates(["first", "third"]);
+      await vi.waitFor(() =>
+        expect(resumed.snapshot().runCompleted).toBe(true)
+      );
+    } finally {
+      await resumed.stop();
+    }
+  });
+
+  it.each([false, true])(
+    "bounds recovery work and handles shutdown checkpoint failure=%s",
+    async (failSave) => {
+      vi.spyOn(performance, "now").mockReturnValue(10);
+      const errors: string[] = [];
+      const koedHome = temporaryDirectory();
+      const checkpoint = path.join(
+        koedHome,
+        "state",
+        "receipt-historical-ingestion.json"
+      );
+      const ids = Array.from({ length: 40 }, (_, i) => String(i));
+      const durable = new Set<string>();
+      const revisited: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const adapter: HistoricalProviderAdapter<string> = {
+        aiClient: "receipt",
+        canReplayCompletion: () => true,
+        candidateId: (id) => id,
+        selectCandidates: (entries) =>
+          entries.map((candidateId) => ({
+            aiClient: "receipt",
+            candidateId,
+            frontierOffset: 10,
+            frontierLine: 1,
+            latestActivityAt: new Date(Date.now() - 10_000).toISOString()
+          })),
+        async processNextBatch({ selection, runId }) {
+          if (durable.size === 23) await gate;
+          if (durable.has(selection.candidateId)) {
+            expect(runId).toBe("stable");
+            revisited.push(selection.candidateId);
+          }
+          durable.add(selection.candidateId);
+          return { state: "completed", selection, runId: "stable" };
+        }
+      };
+      const options = {
+        koedHome,
+        adapter,
+        retryMs: 1000,
+        onError: (code: string) => errors.push(code)
+      };
+      const first = startHistoricalIngestionCoordinator(options);
+      first.offerCandidates(ids);
+      await vi.waitFor(() => expect(durable.size).toBe(23));
+      const interrupted = readFileSync(checkpoint, "utf8");
+      const blocked = `${checkpoint}.${process.pid}.tmp`;
+      if (failSave) mkdirSync(blocked);
+      const stopping = first.stop();
+      release();
+      await stopping;
+      if (failSave) rmSync(blocked, { recursive: true });
+      expect(errors).toEqual(
+        failSave ? ["historical_ingestion_state_persist_failed"] : []
+      );
+      const before = JSON.parse(interrupted) as {
+        selections: HistoricalCandidateSelection[];
+      };
+      // The run ID saved the first receipt, followed by a group of sixteen.
+      expect(before.selections.filter((s) => s.terminalState)).toHaveLength(17);
+      const saved = JSON.parse(readFileSync(checkpoint, "utf8")) as {
+        selections: HistoricalCandidateSelection[];
+      };
+      expect(
+        saved.selections.filter(
+          (s: HistoricalCandidateSelection) => s.terminalState
+        )
+      ).toHaveLength(failSave ? 17 : durable.size);
+
+      // Restore only the checkpoint present before graceful shutdown.
+      writeFileSync(checkpoint, interrupted);
+      const resumed = startHistoricalIngestionCoordinator(options);
+      resumed.offerCandidates(ids);
+      try {
+        await vi.waitFor(() =>
+          expect(resumed.snapshot().runCompleted).toBe(true)
+        );
+        expect(durable).toEqual(new Set(ids));
+        // Includes the one in-flight request that finished during shutdown.
+        expect(revisited).toHaveLength(7);
+      } finally {
+        await resumed.stop();
+      }
+    }
+  );
 
   it("retries transient discovery failures before freezing the cohort", async () => {
     let discoveryAttempts = 0;
@@ -1587,7 +2025,7 @@ describe("bounded Codex historical parsing", () => {
   });
 
   it("yields on byte and runtime caps only after complete records", () => {
-    const lines = ["first bounded record", "second bounded record"].map(
+    const lines = ["first bounded record", "second \u00e9 bounded record"].map(
       (message, index) =>
         JSON.stringify({
           timestamp: `2026-08-17T00:00:0${index + 1}.000Z`,
@@ -1640,6 +2078,19 @@ describe("bounded Codex historical parsing", () => {
 
     expect(byteBounded.bytesConsumed).toBe(firstRecordBytes);
     expect(runtimeBounded.bytesConsumed).toBe(firstRecordBytes);
+    const build = (maxBatchBytes: number) =>
+      buildCodexHistoricalBatch({
+        bytes,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        source,
+        selection,
+        config: { ...baseConfig, maxBatchBytes }
+      });
+    const exactBytes = Buffer.byteLength(JSON.stringify(build(100_000).items));
+    expect(build(exactBytes).bytesConsumed).toBe(bytes.length);
+    expect(build(exactBytes - 1).bytesConsumed).toBe(firstRecordBytes);
   });
 
   it("keeps the resolved prefix when the runtime budget expires during look-ahead", () => {
@@ -1824,10 +2275,11 @@ class FakeHistoricalSourceClient {
     );
   }
 
+  // HTTP responses cannot observe later mutations of the stored source.
   async lookupHistoricalImportSource(artifactId: string) {
     const source = this.sourcesByArtifact.get(artifactId);
     if (!source) throw new MemoryApiError("not found", { status: 404 });
-    return { source };
+    return { source: { ...source } };
   }
 
   async effectiveCapturePolicy() {
@@ -1851,7 +2303,7 @@ class FakeHistoricalSourceClient {
     }
     source.state = input.state;
     source.failureReason = input.failureReason ?? null;
-    return { source };
+    return { source: { ...source } };
   }
 
   async transitionHistoricalImportRun(runId: string, input: { state: string }) {
@@ -1923,6 +2375,107 @@ class FakeHistoricalSourceClient {
 }
 
 describe("restarting Codex historical import between journal pages", () => {
+  it("resumes at the committed offset when a page receipt is lost", async () => {
+    const client = new FakeHistoricalSourceClient();
+    const bytes = Buffer.from("one\ntwo\n");
+    const selection = {
+      aiClient: "codex",
+      candidateId: "session",
+      artifactId: "artifact",
+      frontierOffset: bytes.length,
+      frontierLine: 2,
+      latestActivityAt: "2026-08-17T00:00:00.000Z"
+    };
+    const source = {
+      id: "source",
+      artifactId: selection.artifactId,
+      runId: "run",
+      state: "queued",
+      historicalCursorOffset: 0,
+      historicalCursorLine: 0,
+      registrationFrontierOffset: bytes.length,
+      codexAdvance: true,
+      codexJournalPages: true
+    };
+    client.seedSource(selection.artifactId, source, bytes);
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient
+    });
+    const step = () =>
+      adapter.processNextBatch({ selection, runId: source.runId });
+    await expect(step()).resolves.toMatchObject({ state: "progress" });
+    const commit = client.ingestHistoricalImportBatch.bind(client);
+    vi.spyOn(client, "ingestHistoricalImportBatch").mockImplementationOnce(
+      async (id, request) => {
+        await commit(id, {
+          ...request,
+          kind: "journal_range",
+          sourceOffset: 4
+        });
+        throw new Error("receipt lost");
+      }
+    );
+    await expect(step()).rejects.toThrow("receipt lost");
+    expect(source.historicalCursorOffset).toBe(4);
+    await expect(step()).resolves.toMatchObject({ state: "progress" });
+    expect(
+      client.ingestCalls.map(({ input }) => input.expectedSourceOffset)
+    ).toEqual([0, 4]);
+    expect(source.historicalCursorOffset).toBe(bytes.length);
+    expect(source.historicalCursorLine).toBe(2);
+  });
+
+  it("resumes interrupted setup from the API and checks admission again before raw work", async () => {
+    const client = new FakeHistoricalSourceClient();
+    const selection = {
+      aiClient: "codex",
+      candidateId: "session",
+      artifactId: "artifact",
+      frontierOffset: 10,
+      frontierLine: 1,
+      latestActivityAt: "2026-08-17T00:00:00.000Z"
+    };
+    client.seedSource(
+      "artifact",
+      {
+        id: "source",
+        artifactId: "artifact",
+        runId: "run",
+        state: "discovered",
+        registrationFrontierOffset: 10
+      },
+      Buffer.alloc(10)
+    );
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient
+    });
+    const step = () => adapter.processNextBatch({ selection, runId: "run" });
+    const throttled = new MemoryApiError("rate limited", { status: 429 });
+    const transition = client.transitionHistoricalImportSource.bind(client);
+    vi.spyOn(client, "transitionHistoricalImportSource")
+      .mockImplementationOnce(transition)
+      .mockRejectedValueOnce(throttled);
+    await expect(step()).rejects.toBe(throttled);
+    expect(client.transitionCalls.map((call) => call.state)).toEqual([
+      "eligible"
+    ]);
+    await expect(step()).resolves.toMatchObject({ state: "progress" });
+    expect(client.transitionCalls).toEqual([
+      { sourceId: "source", expectedState: "discovered", state: "eligible" },
+      { sourceId: "source", expectedState: "eligible", state: "queued" },
+      { sourceId: "source", expectedState: "queued", state: "importing" }
+    ]);
+    vi.spyOn(client, "historicalImportAdmission").mockResolvedValueOnce({
+      admitted: false,
+      reason: "live_projection_pressure"
+    } as { admitted: boolean });
+    await expect(step()).resolves.toMatchObject({
+      state: "waiting",
+      waitReason: "live_projection_pressure"
+    });
+    expect(client.ingestCalls).toEqual([]);
+  });
+
   it("lets Pi import while a newer Codex prefix cannot append a complete record", async () => {
     const koedHome = temporaryDirectory();
     const batchScheduler = createHistoricalBatchScheduler();
@@ -2227,6 +2780,25 @@ const oversizedUserMessageRecord = (
   );
 
 describe("bounded Codex historical batch failures", () => {
+  it("uses larger historical pages by default and respects smaller operator limits", () => {
+    expect(resolveCodexHistoricalIngestionConfig({})).toMatchObject({
+      maxBatchRows: 500,
+      maxBatchBytes: 3_800_000,
+      maxJournalBytesPerBatch: 4_194_304
+    });
+    expect(
+      resolveCodexHistoricalIngestionConfig({
+        MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_ROWS: "100",
+        MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: "1000000",
+        MEMORY_HISTORICAL_IMPORT_JOURNAL_BATCH_BYTES: "1048576"
+      })
+    ).toMatchObject({
+      maxBatchRows: 100,
+      maxBatchBytes: 1_000_000,
+      maxJournalBytesPerBatch: 1_048_576
+    });
+  });
+
   const seedImport = (
     bytes: Buffer,
     frontierLine: number,
@@ -2596,7 +3168,10 @@ describe("Codex records that cannot fit an item batch", () => {
       client,
       source,
       adapter: createCodexHistoricalProviderAdapter({
-        client: client as unknown as MemoryApiClient
+        client: client as unknown as MemoryApiClient,
+        config: resolveCodexHistoricalIngestionConfig({
+          MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: "1000000"
+        })
       }),
       selection: {
         aiClient: "codex",
@@ -3053,7 +3628,11 @@ describe("resumed paginated Codex history", () => {
       { type: "UserMessage", id, content: [{ type: "text", text }] },
       ordinal
     );
-  const importRecords = async (records: unknown[], maxBatchRows: number) => {
+  const importRecords = async (
+    records: unknown[],
+    maxBatchRows: number,
+    maxBatchBytes?: number
+  ) => {
     const bytes = Buffer.from(records.map(line).join(""));
     const client = new FakeHistoricalSourceClient();
     client.seedSource(
@@ -3074,7 +3653,12 @@ describe("resumed paginated Codex history", () => {
     );
     const adapter = createCodexHistoricalProviderAdapter({
       client: client as unknown as MemoryApiClient,
-      config: { ...resolveCodexHistoricalIngestionConfig({}), maxBatchRows }
+      config: {
+        ...resolveCodexHistoricalIngestionConfig({
+          MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: maxBatchBytes?.toString()
+        }),
+        maxBatchRows
+      }
     });
     let selection: HistoricalCandidateSelection = {
       aiClient: "codex",
@@ -3383,7 +3967,8 @@ describe("resumed paginated Codex history", () => {
     };
     const { client, processNextBatch } = await importRecords(
       [user, prefix, sessionHeader()],
-      100
+      100,
+      1_000_000
     );
 
     await expect(processNextBatch()).resolves.toMatchObject({
@@ -3469,6 +4054,48 @@ describe("resumed paginated Codex history", () => {
     ]);
     expect(refused.state).toBe("skipped");
   });
+});
+
+it("waits for downstream readiness and confirms Codex completion with the server", async () => {
+  const client = new FakeHistoricalSourceClient();
+  const source = {
+    id: "source-ready",
+    runId: "run-ready",
+    artifactId: "artifact-ready",
+    state: "importing",
+    historicalCursorOffset: 2,
+    historicalCursorLine: 1,
+    registrationFrontierOffset: 2,
+    semanticReady: false,
+    lcmComplete: false
+  };
+  client.seedSource(source.artifactId, source, Buffer.from("1\n"));
+  const adapter = createCodexHistoricalProviderAdapter({
+    client: client as unknown as MemoryApiClient
+  });
+  const step = () =>
+    adapter.processNextBatch({
+      selection: {
+        aiClient: "codex",
+        candidateId: "ready",
+        artifactId: source.artifactId,
+        frontierOffset: 2,
+        frontierLine: 1,
+        latestActivityAt: "2026-08-17T00:00:00.000Z"
+      },
+      runId: source.runId
+    });
+  expect((await step()).state).toBe("source_exhausted");
+  source.semanticReady = true;
+  expect(await step()).toMatchObject({
+    state: "source_exhausted",
+    waitReason: "lcm_summary"
+  });
+  source.lcmComplete = true;
+  expect((await step()).state).toBe("completed");
+  expect(client.transitionCalls).toEqual([
+    { sourceId: source.id, expectedState: "importing", state: "completed" }
+  ]);
 });
 
 describe("rejected Codex historical batches", () => {

@@ -40,11 +40,28 @@ export const searchMemorySchema = z
         "raw_fallback_search"
       ])
       .optional(),
+    project_stage_budget: z.number().int().min(1).max(6).optional(),
     parent_node_ids: z.array(z.string().uuid()).max(20).optional(),
     strict_limit: queryBooleanSchema.optional(),
     include_event_context: z.boolean().optional()
   })
   .superRefine((input, context) => {
+    if (
+      input.project_stage_budget !== undefined &&
+      (input.team_workspace_id ||
+        input.search_domain !== "project" ||
+        input.retrieval_stage !== "score_scan" ||
+        input.recent_days !== undefined ||
+        input.parent_node_ids?.length ||
+        input.limit > 10)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["project_stage_budget"],
+        message:
+          "Stage reuse requires Personal Project score scan with a limit of ten or less and no rolling time window or parent IDs"
+      });
+    }
     if (input.personal_selection && input.team_workspace_id)
       context.addIssue({
         code: "custom",

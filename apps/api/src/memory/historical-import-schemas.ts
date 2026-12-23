@@ -66,7 +66,10 @@ export const historicalImportSourceParamsSchema = z
   .strict();
 
 export const historicalImportSourceLookupSchema = z
-  .object({ artifactId: z.string().uuid() })
+  .object({
+    artifactId: z.string().uuid(),
+    response: z.literal("resume").optional()
+  })
   .strict();
 
 const detectedProjectSchema = z
@@ -339,6 +342,14 @@ export const historicalImportBatchSchema = z
 export const historicalImportJournalRangeSchema = z
   .object({
     kind: z.literal("journal_range"),
+    codexPage: z
+      .object({
+        maxBatchRows: z.number().int().min(1).max(500),
+        maxBatchBytes: z.number().int().min(1024).max(3800000),
+        maxBatchRuntimeMs: z.number().int().min(100).max(60000)
+      })
+      .strict()
+      .optional(),
     expectedSourceOffset: boundedOffset,
     sourceOffset: boundedOffset,
     segmentIndex: z.number().int().nonnegative().max(2_147_483_647),

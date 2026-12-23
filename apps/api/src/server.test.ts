@@ -3533,6 +3533,25 @@ const createFakeRepository = () => {
       historicalImportSources.set(source.id, updated);
       return currentHistoricalSource(updated);
     },
+    async prepareHistoricalImportSource(actor, { sourceId, runId }) {
+      const source = historicalImportSources.get(sourceId);
+      if (
+        !source ||
+        source.ownerUserId !== actor.userId ||
+        source.runId !== runId ||
+        source.state !== "discovered"
+      )
+        return false;
+      historicalImportSources.set(sourceId, { ...source, state: "importing" });
+      return true;
+    },
+    async ingestHistoricalImportBatchReceipt(actor, input) {
+      const { items, replayed } = await this.ingestHistoricalImportBatch!(
+        actor,
+        input
+      );
+      return { itemCount: items.length, replayed };
+    },
     async ingestHistoricalImportBatch(actor, input) {
       const storedSource = historicalImportSources.get(input.sourceId);
       const source = storedSource
@@ -3641,6 +3660,17 @@ const createFakeRepository = () => {
       });
       historicalImportSources.set(source.id, updated);
       return { items, source: updated, policy, replayed: false };
+    },
+    async getHistoricalImportSourceContext(actor, identity) {
+      const source =
+        typeof identity === "string"
+          ? historicalImportSources.get(identity)
+          : [...historicalImportSources.values()].find(
+              (source) =>
+                source.ownerUserId === actor.userId &&
+                source.artifactId === identity.artifactId
+            );
+      return source?.ownerUserId === actor.userId ? source : null;
     },
     async getHistoricalImportSource(actor, sourceId) {
       const source = historicalImportSources.get(sourceId);
@@ -14602,6 +14632,26 @@ describe("account and access flows", () => {
       }
     });
     expect(malformedBase64.statusCode, malformedBase64.body).toBe(400);
+    // The decoder accepts whitespace and ignores nonzero padding bits.
+    // Both forms decode to the original bytes but are not canonical.
+    const padded = Buffer.from("{} \n");
+    for (const bytesBase64 of ["e30g    Cg==", "e30gCh=="]) {
+      expect(Buffer.from(bytesBase64, "base64")).toEqual(padded);
+      const invalid = await app.inject({
+        method: "POST",
+        url: `/v1/conversation-source-artifacts/${artifactId}/segments`,
+        headers: ownerHeaders,
+        payload: {
+          ...segmentPayload,
+          sourceEndOffset: padded.length,
+          currentSourceLength: padded.length,
+          plaintextSize: padded.length,
+          plaintextDigest: createHash("sha256").update(padded).digest("hex"),
+          bytesBase64
+        }
+      });
+      expect(invalid.statusCode, invalid.body).toBe(400);
+    }
     expect(invalidUtf8.statusCode, invalidUtf8.body).toBe(400);
     const segmentResponse = await app.inject({
       method: "POST",
@@ -14747,6 +14797,20 @@ describe("account and access flows", () => {
     });
     expect(strictLookup.statusCode).toBe(400);
     expect(unauthenticatedLookup.statusCode).toBe(401);
+    const resume = await app.inject({
+      method: "GET",
+      url: `${lookupUrl}&response=resume`,
+      headers: ownerHeaders
+    });
+    expect(resume.statusCode).toBe(200);
+    expect(resume.json()).toMatchObject({
+      source: {
+        id: sourceId,
+        historicalCursorOffset: 0,
+        historicalCursorParserState: {}
+      }
+    });
+    expect(resume.body).not.toContain("/Users/alice");
 
     const bypass = await app.inject({
       method: "POST",
@@ -15035,9 +15099,16 @@ describe("account and access flows", () => {
       headers: ownerHeaders,
       payload: batchPayload
     });
+    const receipt = await app.inject({
+      method: "POST",
+      url: `/v1/historical-import-sources/${sourceId}/batches?response=receipt`,
+      headers: ownerHeaders,
+      payload: batchPayload
+    });
+    expect(receipt.json()).toEqual({ itemCount: 0, replayed: true });
     const mutatedReplay = await app.inject({
       method: "POST",
-      url: `/v1/historical-import-sources/${sourceId}/batches`,
+      url: `/v1/historical-import-sources/${sourceId}/batches?response=receipt`,
       headers: ownerHeaders,
       payload: { ...batchPayload, lastVerifiedDigest: "d".repeat(64) }
     });
@@ -15772,6 +15843,8 @@ describe("account and access flows", () => {
     lines: Buffer[];
     /** Lines per journal segment; one segment for all lines by default. */
     segmentLineCounts?: number[];
+    livePressure?: () => boolean;
+    prepareSource?: boolean;
     attachToLive?: boolean;
     interruptedHistory?: boolean;
     withoutRecordedFolder?: boolean;
@@ -15798,6 +15871,10 @@ describe("account and access flows", () => {
     const app = await buildServer({
       repository,
       runMemoryJobsInlineForTests: true,
+      historicalImportAdmission: async () =>
+        input.livePressure?.()
+          ? { admitted: false, reason: "live_projection_pressure" }
+          : { admitted: true },
       conversationSourceSignerFactory: (signer) => ({
         deploymentId: "00000000-0000-4000-8000-000000000001",
         deviceInstanceId: "00000000-0000-4000-8000-000000000002",
@@ -16031,7 +16108,9 @@ describe("account and access flows", () => {
     }
     const sourceResponse = await app.inject({
       method: "POST",
-      url: "/v1/historical-import-sources",
+      url: input.prepareSource
+        ? "/v1/historical-import-sources?response=resume"
+        : "/v1/historical-import-sources",
       headers,
       payload: {
         runId,
@@ -16042,6 +16121,10 @@ describe("account and access flows", () => {
       }
     });
     expect(sourceResponse.statusCode, sourceResponse.body).toBe(200);
+    if (input.prepareSource)
+      expect(sourceResponse.json()).toMatchObject({
+        source: { codexAdvance: true }
+      });
     const { id: sourceId, sessionId } = jsonBody<{
       source: { id: string; sessionId: string };
     }>(sourceResponse).source;
@@ -16051,7 +16134,9 @@ describe("account and access flows", () => {
     ] as const) {
       for (const url of [
         `/v1/historical-imports/${runId}`,
-        `/v1/historical-import-sources/${sourceId}`
+        ...(input.prepareSource
+          ? []
+          : [`/v1/historical-import-sources/${sourceId}`])
       ]) {
         const transition = await app.inject({
           method: "PATCH",
@@ -16065,6 +16150,9 @@ describe("account and access flows", () => {
     return {
       app,
       forwardedBatches,
+      repository,
+      artifactId,
+      runId,
       sessionId,
       externalSessionId,
       sourceFingerprint,
@@ -16293,6 +16381,173 @@ describe("account and access flows", () => {
       await fixture.app.close();
     }
   );
+
+  it.each([undefined, { history_mode: "paginated" }])(
+    "resumes bounded Codex pages within a verified segment (%j)",
+    async (sessionMetadata) => {
+      let pressure = true;
+      const lines = ["first", "second"].map((message, i) =>
+        Buffer.from(
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: `2026-08-17T00:00:0${i}.000Z`,
+            payload: { type: "user_message", message }
+          }) + "\n"
+        )
+      );
+      const fixture = await startJournalRangeImport({
+        aiClient: "codex",
+        sourceRuntime: "codex",
+        sourceKind: "codex",
+        artifactFormat: "codex_rollout_jsonl",
+        sessionMetadata,
+        livePressure: () => pressure,
+        prepareSource: true,
+        lines
+      });
+      try {
+        const range = {
+          kind: "journal_range",
+          threadKind: "conversation",
+          segmentIndex: 0,
+          sourceOffset: Buffer.concat(lines).length,
+          lastVerifiedDigest: fixture.journalDigest,
+          codexPage: {
+            maxBatchRows: 1,
+            maxBatchBytes: 100000,
+            maxBatchRuntimeMs: 1000
+          }
+        };
+        const prepare = {
+          kind: "advance_codex",
+          artifactId: fixture.artifactId,
+          threadId: fixture.externalSessionId,
+          threadKind: range.threadKind,
+          codexPage: range.codexPage,
+          frontier: range.sourceOffset,
+          expectedSourceOffset: 0,
+          prepareRunId: fixture.runId
+        };
+        expect((await fixture.postBatch(prepare)).json()).toEqual({
+          waitReason: "live_projection_pressure"
+        });
+        pressure = false;
+        expect((await fixture.postBatch(prepare)).json()).toEqual({
+          prepared: true
+        });
+        expect((await fixture.postBatch(prepare)).json()).toEqual({
+          resume: true
+        });
+        expect(fixture.forwardedBatches).toHaveLength(0);
+        const first = await fixture.postBatch({
+          ...range,
+          expectedSourceOffset: 0
+        });
+        expect(first.statusCode, first.body).toBe(200);
+        pressure = true;
+        const next = {
+          kind: "advance_codex",
+          artifactId: fixture.artifactId,
+          threadId: fixture.externalSessionId,
+          threadKind: range.threadKind,
+          codexPage: range.codexPage,
+          frontier: range.sourceOffset,
+          expectedSourceOffset: lines[0]!.length
+        };
+        expect((await fixture.postBatch(next)).json()).toEqual({
+          waitReason: "live_projection_pressure"
+        });
+        expect(fixture.forwardedBatches).toHaveLength(1);
+        pressure = false;
+        const offsetLookup = vi.spyOn(
+          fixture.repository,
+          "listConversationSourceSegments"
+        );
+        const indexLookup = vi.spyOn(
+          fixture.repository,
+          "listConversationSourceSegmentsByIndex"
+        );
+        const response = await fixture.postBatch(next);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(offsetLookup).toHaveBeenCalledTimes(1);
+        expect(indexLookup).not.toHaveBeenCalled();
+        offsetLookup.mockRestore();
+        indexLookup.mockRestore();
+        expect(response.json()).toMatchObject({
+          sourceOffset: range.sourceOffset
+        });
+        expect((await fixture.postBatch(next)).json()).toEqual({
+          resume: true
+        });
+        expect(fixture.forwardedBatches).toMatchObject([
+          {
+            sourceLine: 1,
+            sourceOffset: lines[0]!.length,
+            items: [{ rawText: "first" }]
+          },
+          {
+            sourceLine: 2,
+            sourceOffset: range.sourceOffset,
+            items: [{ rawText: "second" }]
+          }
+        ]);
+      } finally {
+        await fixture.app.close();
+      }
+    }
+  );
+
+  it("continues a large Codex page through the journal reader without losing its cursor", async () => {
+    const line = Buffer.from(
+      JSON.stringify({
+        type: "event_msg",
+        timestamp: "2026-08-17T00:00:00.000Z",
+        payload: { type: "user_message", message: "x".repeat(300_000) }
+      }) + "\n"
+    );
+    const fixture = await startJournalRangeImport({
+      aiClient: "codex",
+      sourceRuntime: "codex",
+      sourceKind: "codex",
+      artifactFormat: "codex_rollout_jsonl",
+      lines: [line]
+    });
+    try {
+      const range = {
+        kind: "journal_range",
+        threadKind: "conversation",
+        expectedSourceOffset: 0,
+        sourceOffset: line.length,
+        segmentIndex: 0,
+        lastVerifiedDigest: fixture.journalDigest
+      };
+      const page = await fixture.postBatch({
+        ...range,
+        codexPage: {
+          maxBatchRows: 100,
+          maxBatchBytes: 1_000_000,
+          maxBatchRuntimeMs: 1000
+        }
+      });
+      expect(page.statusCode, page.body).toBe(422);
+      expect(page.json()).toMatchObject({
+        code: "historical_import_page_needs_client"
+      });
+      expect(fixture.forwardedBatches).toHaveLength(0);
+      const imported = await fixture.postBatch(range);
+      expect(imported.statusCode, imported.body).toBe(200);
+      expect(fixture.forwardedBatches).toMatchObject([
+        {
+          expectedSourceOffset: 0,
+          sourceOffset: line.length,
+          sourceLine: 1,
+          items: [{ rawText: "x".repeat(300_000) }]
+        }
+      ]);
+    } finally {
+      await fixture.app.close();
+    }
+  });
 
   it("imports a Codex journal range that starts in the segment before the named one", async () => {
     // The journal cuts segments at record ends, so a pending event can end

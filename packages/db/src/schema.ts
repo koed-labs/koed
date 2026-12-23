@@ -1,5 +1,5 @@
 import { noPrivacyLabelsPolicy, privacyLabels } from "@koed-labs/shared";
-import { sql } from "drizzle-orm";
+import { sql } from "./drizzle-runtime.js";
 import {
   bigint,
   bigserial,
@@ -21,7 +21,7 @@ import {
   uuid,
   vector,
   type AnyPgColumn
-} from "drizzle-orm/pg-core";
+} from "./drizzle-runtime.js";
 import type {
   CollaborationApprovalReview,
   SnapshotConversionScope,
@@ -6047,6 +6047,9 @@ export const conversationItems = pgTable(
     index("conversation_items_approval_message_key_idx")
       .on(table.ownerUserId, sql.raw(approvalMessageKeyHashSql()))
       .where(sql.raw(approvalConversationItemSql())),
+    index("conversation_items_approval_id_idx")
+      .on(table.id)
+      .where(sql.raw(approvalConversationItemSql())),
     index("conversation_items_session_turn_observed_idx").on(
       table.sessionId,
       table.turnId,
@@ -6077,6 +6080,41 @@ export const conversationItems = pgTable(
       table.observedAt,
       table.id
     ),
+    index("conversation_items_historical_pending_idx")
+      .on(
+        table.ownerUserId,
+        table.sessionId,
+        table.visibility,
+        table.observedAt
+      )
+      .where(
+        sql`${table.projectionWorkClass} = 'historical_import_backfill' and ${table.projectionStatus} in ('pending', 'error') and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
+    index("conversation_items_sessionless_history_idx")
+      .on(table.ownerUserId)
+      .where(
+        sql`${table.sessionId} is null and ${table.projectionWorkClass} = 'historical_import_backfill' and ${table.projectionStatus} in ('pending', 'error') and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
+    index("conversation_items_tool_call_name_idx")
+      .on(
+        table.sessionId,
+        table.ownerUserId,
+        sql`md5(${table.metadata} #>> '{toolCall,id}')`,
+        table.observedAt,
+        table.sourceSequence,
+        table.id
+      )
+      .where(sql`${table.metadata} ->> 'toolName' is not null`),
+    index("conversation_items_first_import_idx")
+      .on(
+        table.ownerUserId,
+        table.sessionId,
+        table.visibility,
+        table.importObservedAt
+      )
+      .where(
+        sql`${table.importObservedAt} is not null and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
     index("conversation_items_memory_excluded_idx")
       .on(table.ownerUserId, table.memoryExcludedAt)
       .where(sql`${table.memoryExcludedAt} is not null`),
@@ -6131,6 +6169,24 @@ export const conversationItems = pgTable(
       "conversation_items_projection_status_check",
       sql`${table.projectionStatus} in ('pending', 'held', 'projected', 'error', 'raw_only')`
     )
+  ]
+);
+
+// Derived only from conversation_items. Its triggers also handle cascades,
+// so the aggregate must not cascade independently when a session is removed.
+export const historicalProjectionBacklog = pgTable(
+  "historical_projection_backlog",
+  {
+    ownerUserId: uuid("owner_user_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    visibility: visibilityScope("visibility").notNull(),
+    pendingRows: bigint("pending_rows", { mode: "number" }).notNull(),
+    pendingBytes: bigint("pending_bytes", { mode: "number" }).notNull()
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.ownerUserId, table.sessionId, table.visibility]
+    })
   ]
 );
 

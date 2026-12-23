@@ -20,6 +20,10 @@ import {
   type ConversationProjectionRawRow,
   type LogicalConversationProjectionItem
 } from "./conversation-item-content.js";
+import {
+  insertHistoricalToolPairs,
+  type ToolDisplayWrite
+} from "./historical-tool-projection.js";
 import { decryptAuthorizedEncryptedFieldPayload } from "./encrypted-payload-repository.js";
 import { createRecallActivityRepository } from "./recall-activity-repository.js";
 import { readConversationRecall } from "./conversation-recall-repository.js";
@@ -80,6 +84,7 @@ import { createRepositoryReviewRepository } from "./repository-review-repository
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
+import { cancellableRead, type DatabaseRead } from "./cancellable-read.js";
 import {
   createAuditRepository,
   recordAuditEventWithClient
@@ -117,6 +122,7 @@ import {
   conversationSemanticUnitActor,
   conversationSemanticUnitChunks,
   conversationSemanticUnitTypeForActor,
+  createProjectionTokenCounter,
   CURRENT_CONVERSATION_PROJECTION_VERSION,
   joinedSemanticContentTokenCount,
   uniqueOrderedStrings,
@@ -195,14 +201,18 @@ import {
   truncateDisplayText
 } from "./value-helpers.js";
 import { createUserApiTokenRepository } from "./user-api-token-repository.js";
-import { createWorkflowTokenUsageRepository } from "./workflow-token-usage-repository.js";
+import {
+  createWorkflowTokenUsageRepository,
+  insertProjectedUsage
+} from "./workflow-token-usage-repository.js";
 import {
   codexIdePromptUserText,
-  countTokensForModel,
+  countTokensForModel as defaultCountTokensForModel,
   estimateTokens,
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   lcmLexicalAnchorGroundingPayloads,
   normalizeStoredLcmSummary,
+  resolveTokenEncodingForModel,
   structuredLcmSummarySchema,
   tokenCounterIdentity,
   validateLcmLexicalAnchors,
@@ -235,6 +245,7 @@ import {
 
 import type {
   ActorContext,
+  WorkflowTokenUsageInput,
   CaptureMethod,
   ConversationItemInput,
   ConversationProjectionResult,
@@ -1415,7 +1426,8 @@ const conversationItemTurnCompleteSealReason = (row: {
   if (
     (row.source_adapter_version === "codex-app-server-conversation-v1" &&
       row.source_event_type === "turn/completed") ||
-    (row.source_adapter_version === "codex-transcript-v1" &&
+    ((row.source_adapter_version === "codex-transcript-v1" ||
+      row.source_adapter_version === "codex-transcript-v2") &&
       (["task_complete", "turn_aborted"].includes(
         row.source_event_type ?? ""
       ) ||
@@ -1464,13 +1476,64 @@ const projectionHardMaxTokens = (): number =>
     QWEN_OPERATIONAL_MAX_TOKENS
   );
 
+// Estimate the smallest prefix of whole sessions that could fill the row
+// budget. The count deliberately overestimates eligibility: the selector
+// below still applies every normal filter and verifies the prefix afterwards.
+const historicalSessionPrefixSql = `
+  session_prefix as (
+    select pending.session_id,
+      -- Keep every admission tie: event time ranks units within the tie.
+      sum(pending.pending_rows) over (
+        order by admission.first_at asc nulls last
+        groups between unbounded preceding and 1 preceding
+      ) as preceding_rows
+    from historical_projection_backlog pending
+    left join lateral (
+      select history.import_observed_at as first_at
+      from conversation_items history
+      where history.owner_user_id = $1
+        and history.session_id = pending.session_id
+        and history.visibility = pending.visibility
+        and history.import_observed_at is not null
+        and history.memory_excluded_at is null and history.personal_deleted_at is null
+      order by history.import_observed_at
+      limit 1
+    ) admission on true
+    where pending.owner_user_id = $1
+  ),`;
+
+const historicalSessionFilterSql = `
+  -- A sessionless row can share a boundary with a session via its external
+  -- id. In that case use the unrestricted selector instead.
+  and not exists (
+    select 1 from conversation_items
+    where owner_user_id = $1 and session_id is null
+      and projection_work_class = 'historical_import_backfill'
+      and projection_status in ('pending', 'error')
+      and memory_excluded_at is null and personal_deleted_at is null
+  )
+  and ci.session_id = any(array(
+    select session_id from session_prefix where coalesce(preceding_rows, 0) < $2
+  ))`;
+
+// Reject an inconclusive prefix before returning any payloads. The oldest
+// parked unit can exceed the byte budget and will be read again on fallback.
+const historicalPrefixSufficientSql = `
+  and (
+    not exists (select 1 from session_prefix where preceding_rows >= $2)
+    or (
+      (select count(*) from unit_items) >= $2
+      and exists (select 1 from first_actionable_unit)
+    )
+  )`;
+
 // Source records that complete a turn and seal its pending agent output.
 const turnCompleteSignalSql = (alias: string): string => `
   (
     (${alias}.source_adapter_version = 'codex-app-server-conversation-v1'
       and ${alias}.source_event_type = 'turn/completed')
     or
-    (${alias}.source_adapter_version = 'codex-transcript-v1'
+    (${alias}.source_adapter_version in ('codex-transcript-v1', 'codex-transcript-v2')
       and ${alias}.source_event_type in ('task_complete', 'turn_aborted'))
     or
     (${alias}.source_adapter_version = 'codex-hook-signal-v1'
@@ -1593,45 +1656,48 @@ const conversationItemToolEventIdentity = (
   return logicalItem.sourceIdentity;
 };
 
-const conversationItemToolName = (
-  raw: Record<string, unknown>,
-  metadata: Record<string, unknown>,
-  toolCall: Record<string, unknown>,
-  linkedToolName?: string | null
-): string =>
-  stringField(metadata, "toolName") ??
-  stringField(toolCall, "name") ??
-  stringField(toolCall, "title") ??
-  linkedToolName ??
-  stringField(conversationItemToolPayload(raw), "name") ??
-  stringField(conversationItemToolPayload(raw), "title") ??
-  stringField(raw, "tool_name") ??
-  stringField(raw, "name") ??
-  stringField(raw, "method") ??
-  "tool";
+type LinkedToolName = {
+  write: ToolDisplayWrite;
+  owner: string | null;
+  callId: string;
+};
 
-const loadLinkedToolNameForCallId = async (
+// The same call ID may occur in multiple sessions. Resolve each request
+// independently, retaining the original order for conflicting names.
+const resolveLinkedToolNames = async (
   pool: pg.Pool,
-  row: ConversationProjectionRawRow,
-  callId: string | null
-): Promise<string | null> => {
-  if (!callId || !row.session_id) {
-    return null;
-  }
-  const result = await pool.query<{ tool_name: string | null }>(
+  requests: LinkedToolName[]
+) => {
+  if (!requests.length) return;
+  const result = await pool.query<{
+    position: number;
+    tool_name: string | null;
+  }>(
     `
-      select metadata ->> 'toolName' as tool_name
-      from conversation_items
-      where session_id = $1
-        and owner_user_id = $2
-        and metadata #>> '{toolCall,id}' = $3
-        and metadata ->> 'toolName' is not null
-      order by observed_at asc, source_sequence asc nulls last, id asc
-      limit 1
+      select (request.n - 1)::int as position, (
+        select metadata ->> 'toolName'
+        from conversation_items
+        where session_id = request.session_id
+          and owner_user_id = request.owner_id
+          -- The bounded index key narrows candidates. Always match the full ID.
+          and md5(metadata #>> '{toolCall,id}') = md5(request.call_id)
+          and metadata #>> '{toolCall,id}' = request.call_id
+          and metadata ->> 'toolName' is not null
+        order by observed_at asc, source_sequence asc nulls last, id asc
+        limit 1
+      ) as tool_name
+      from unnest($1::uuid[], $2::uuid[], $3::text[]) with ordinality
+        as request(session_id, owner_id, call_id, n)
     `,
-    [row.session_id, row.owner_user_id, callId]
+    [
+      requests.map((r) => r.write.session_id),
+      requests.map((r) => r.owner),
+      requests.map((r) => r.callId)
+    ]
   );
-  return result.rows[0]?.tool_name ?? null;
+  for (const { position, tool_name } of result.rows) {
+    if (tool_name !== null) requests[position]!.write.tool_name = tool_name;
+  }
 };
 
 const conversationItemToolInput = (
@@ -2855,6 +2921,115 @@ const rawConversationItemIdsFromMetadata = (
   return [...ids];
 };
 
+// Both paths bind the same authority checks. Historical inserts use the
+// event statement's owner/session parameters and its RETURNING rows.
+const writableEventSessionSql = (historical: boolean) => `
+  select s.id from sessions s
+  where s.id = ${historical ? "e.session_id" : "$2"}
+    and s.invalidated_at is null and s.personal_deleted_at is null
+    and s.visibility = 'personal'
+    and s.owner_user_id = ${historical ? "e.owner_user_id" : "$1"}
+    and coalesce((s.metadata->>'syncReplica')::boolean, false) = false
+`;
+
+const eventSourceInsertSql = (historical: boolean) => `
+  insert into memory_event_sources (
+    memory_event_id, conversation_item_id, source_order, source_role
+  )
+  select me.id, ci.id, ${historical ? "0" : "$3::integer"} + requested.position::integer - 1,
+    ${historical ? "$1" : "$4"}
+  from ${historical ? "inserted me join requested_events e using (idempotency_key)" : "memory_events me"}
+  cross join unnest(${historical ? "e.source_ids" : "$2"}::uuid[]) with ordinality as requested(id, position)
+  join conversation_items ci on ci.id = requested.id
+  where ${historical ? "" : "me.id = $1 and"} ci.visibility = me.visibility
+    and ci.owner_user_id = me.owner_user_id
+  on conflict do nothing
+`;
+
+type EventWriteInput = Parameters<
+  MemorySourceRepository["createMemoryEvent"]
+>[1];
+
+// Both writers derive their parameters and insert columns from this order.
+const eventFields = [
+  ["actor_user_id", "uuid"],
+  ["owner_user_id", "uuid"],
+  ["visibility", "visibility_scope"],
+  ["event_type", "memory_event_type"],
+  ["source_runtime", "source_runtime"],
+  ["capture_method", "capture_method"],
+  ["session_id", "uuid"],
+  ["turn_id", "uuid"],
+  ["idempotency_key", "text"],
+  ["source_hash", "text"],
+  ["payload", "jsonb"],
+  ["token_count", "integer"],
+  ["seal_reason", "text"],
+  ["captured_at", "timestamptz"],
+  ["source_event_time", "timestamptz"],
+  ["source_sequence", "bigint"],
+  ["include_in_embedding", "boolean"],
+  ["include_in_lcm", "boolean"],
+  ["projection_policy_key", "text"],
+  ["projection_policy_revision", "bigint"],
+  ["projection_algorithm_version", "text"],
+  ["token_counter", "text"]
+] as const;
+const eventColumns = eventFields.map(([name]) => name).join(", ");
+type EventField = (typeof eventFields)[number][0];
+const eventParameter = (name: EventField) =>
+  `$${eventFields.findIndex(([field]) => field === name) + 1}`;
+const eventValueSql = (name: string, type: string, parameter: number) => {
+  const value = `$${parameter}::${type}`;
+  return name === "captured_at" ? `coalesce(${value}, now())` : value;
+};
+const eventValuesSql = eventFields
+  .map(([name, type], index) => eventValueSql(name, type, index + 1))
+  .join(", ");
+const requestFields = [...eventFields, ["source_ids", "uuid[]"]] as const;
+
+const historicalEventSql = (size: number) => {
+  // Parameter one is the shared evidence role.
+  const rows = Array.from({ length: size }, (_, i) => {
+    const fields = requestFields.map(([name, type], j) =>
+      eventValueSql(name, type, i * requestFields.length + j + 2)
+    );
+    return `(${fields.join(", ")})`;
+  });
+  return `with requested_events(${eventColumns}, source_ids) as materialized (values ${rows.join(",")}),
+    inserted as (
+      insert into memory_events (${eventColumns})
+      select ${eventColumns} from requested_events e
+      where e.session_id is null or exists (${writableEventSessionSql(true)})
+      on conflict do nothing
+      returning id,owner_user_id,visibility,event_type,session_id,turn_id,
+        token_count,seal_reason,created_at,idempotency_key
+    ), linked as (${eventSourceInsertSql(true)})
+    select * from inserted`;
+};
+
+const writeProjectionOutbox = async (
+  pool: pg.Pool,
+  ownerUserId: string,
+  scopes: ConversationProjectionResult["memoryEventScopes"]
+) => {
+  await pool.query(
+    `insert into conversation_projection_processing_outbox (
+      event_id, owner_user_id, visibility, work_class,
+      include_in_embedding, include_in_lcm, source_event_time
+    )
+    select "eventId", $1, visibility, "workClass", "includeInEmbedding",
+      "includeInLcm", "sourceEventTime"
+    from jsonb_to_recordset($2::jsonb) as work(
+      "eventId" uuid, visibility visibility_scope, "workClass" text,
+      "includeInEmbedding" boolean, "includeInLcm" boolean,
+      "sourceEventTime" timestamptz
+    )
+    on conflict (event_id) do nothing`,
+    [ownerUserId, JSON.stringify(scopes)]
+  );
+};
+
 const linkMemoryEventSources = async (
   pool: pg.Pool,
   memoryEventId: string,
@@ -2862,31 +3037,13 @@ const linkMemoryEventSources = async (
   sourceRole = DERIVED_SOURCE_ROLE,
   sourceOrderOffset = 0
 ): Promise<void> => {
-  for (let index = 0; index < conversationItemIds.length; index += 1) {
-    await pool.query(
-      `
-        insert into memory_event_sources (
-          memory_event_id,
-          conversation_item_id,
-          source_order,
-          source_role
-        )
-        select $1, ci.id, $3, $4
-        from conversation_items ci
-        join memory_events me on me.id = $1
-        where ci.id = $2
-          and ci.visibility = me.visibility
-          and ci.owner_user_id = me.owner_user_id
-        on conflict do nothing
-      `,
-      [
-        memoryEventId,
-        conversationItemIds[index],
-        sourceOrderOffset + index,
-        sourceRole
-      ]
-    );
-  }
+  if (conversationItemIds.length === 0) return;
+  await pool.query(eventSourceInsertSql(false), [
+    memoryEventId,
+    conversationItemIds,
+    sourceOrderOffset,
+    sourceRole
+  ]);
 };
 
 const scheduleSemanticMemoryRebuilds = async (
@@ -3698,11 +3855,201 @@ const lcmClaimError = (
   message: string
 ): Error => Object.assign(new Error(message), { name });
 
+class RetryProjectionItems extends Error {}
+
+// A database interruption is not evidence that the source item is malformed.
+const throwIfProjectionInterrupted = (error: unknown): void => {
+  while (error instanceof RetryProjectionItems) error = error.cause;
+  // node-postgres can report a socket close without a SQLSTATE.
+  if (
+    error instanceof Error &&
+    error.message === "Connection terminated unexpectedly"
+  ) {
+    throw error;
+  }
+  if (!isRecord(error)) return;
+  const code = stringField(error, "code");
+  if (
+    code &&
+    /^(?:08...|40...|53...|55P03|57P0[123]|57014|ECONNRESET|EPIPE|ETIMEDOUT)$/.test(
+      code
+    )
+  )
+    throw error;
+};
+
 export const createMemorySourceRepository = (
   pool: pg.Pool,
   options: MemorySourceRepositoryOptions = {}
+): MemorySourceRepository => buildMemorySourceRepository(pool, options);
+
+// Historical Projection and LCM often process the same event in quick
+// succession. Share only exact counts computed here, never text or a count
+// supplied by a synced event. Hash UTF-16 code units without replacement.
+const historicalCountKey = (owner: string, encoding: string, text: string) =>
+  createHash("sha256")
+    .update(owner)
+    .update(":")
+    .update(encoding)
+    .update(":")
+    .update(text, "utf16le")
+    .digest("base64");
+
+const buildMemorySourceRepository = (
+  pool: pg.Pool,
+  options: MemorySourceRepositoryOptions,
+  historicalBatch?: { deadlineAt: number | null },
+  historicalCounts = new Map<string, number>()
 ): MemorySourceRepository => {
+  const countTokensForModel = historicalBatch
+    ? createProjectionTokenCounter()
+    : defaultCountTokensForModel;
+  const estimateProjectionTokens: typeof estimateTokens = (text, options) =>
+    countTokensForModel(text, options).tokens;
   const db = createDb(pool);
+  // A successful write already has the payload in memory. Only duplicate
+  // recovery needs to read the stored (possibly encrypted) payload.
+  type MemoryEventRow = {
+    id: string;
+    owner_user_id: string | null;
+    visibility: Visibility;
+    event_type: MemoryEventType;
+    session_id: string | null;
+    turn_id: string | null;
+    token_count: number | null;
+    seal_reason: string | null;
+    created_at: Date;
+  };
+  const prepareEvent = (actor: ActorContext, input: EventWriteInput) => {
+    const ownerUserId = actor.userId;
+    const payload: MemoryEventPayload = {
+      actor: input.actor,
+      content: input.content,
+      metadata: input.metadata ?? {},
+      rawEventType: input.rawEventType,
+      projectId: input.projectId
+    };
+    const suppressPlaintextPayload =
+      managedCloudPlaintextMemoryPayloadsDisabled() ||
+      input.rawEventType === "personal_note_revision";
+    if (suppressPlaintextPayload && !options.envelopeEncryptionProvider) {
+      throw new Error(
+        "Envelope encryption provider is required when plaintext Memory Event payload storage is disabled"
+      );
+    }
+    const payloadForStorage = suppressPlaintextPayload
+      ? redactMemoryEventPayloadForPlaintextStorage(payload)
+      : payload;
+    const rawConversationItemIds = rawConversationItemIdsFromMetadata(
+      input.metadata
+    );
+    const capturedAt = input.capturedAt ? new Date(input.capturedAt) : null;
+    if (capturedAt && Number.isNaN(capturedAt.getTime())) {
+      throw new Error("capturedAt must be a valid timestamp");
+    }
+    const sourceEventTime = input.sourceEventTime
+      ? new Date(input.sourceEventTime)
+      : null;
+    if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
+      throw new Error("sourceEventTime must be a valid timestamp");
+    }
+    const tokenCountResult = countTokensForModel(input.content, {
+      model: input.tokenModel ?? "gpt-5.4-mini"
+    });
+    const tokenCount = tokenCountResult.tokens;
+    if (
+      historicalBatch &&
+      tokenCountResult.tokenizer === "js-tiktoken" &&
+      input.metadata?.includeInLcm !== false
+    ) {
+      const key = historicalCountKey(
+        ownerUserId,
+        tokenCountResult.encoding,
+        input.content
+      );
+      historicalCounts.set(key, tokenCount);
+      if (historicalCounts.size > 2048)
+        historicalCounts.delete(historicalCounts.keys().next().value!);
+    }
+    const includeInEmbedding = input.metadata?.includeInEmbedding !== false;
+    const includeInLcm = input.metadata?.includeInLcm !== false;
+    const projectionPolicyKey =
+      stringField(input.metadata ?? {}, "projectionPolicyKey") ?? null;
+    const projectionPolicyRevision =
+      numberField(input.metadata ?? {}, "projectionPolicyRevision") ?? null;
+    const projectionAlgorithmVersion =
+      stringField(input.metadata ?? {}, "projectionVersion") ?? null;
+    const tokenCounter = tokenCounterIdentity(tokenCountResult);
+    const persistMemoryEventEncryptedPayload = async (
+      row: MemoryEventRow,
+      plaintextPayload: MemoryEventPayload,
+      client: pg.Pool | pg.PoolClient = pool
+    ): Promise<void> => {
+      if (!options.envelopeEncryptionProvider) {
+        return;
+      }
+      await upsertEncryptedFieldPayloadWithClient(
+        client,
+        { userId: ownerUserId },
+        options.envelopeEncryptionProvider,
+        {
+          sourceTable: "memory_events",
+          sourceId: row.id,
+          sourceColumn: "payload",
+          plaintext: plaintextPayload,
+          rowFamily: "memory_event",
+          scope: {
+            tenantId: ownerUserId,
+            projectId:
+              typeof plaintextPayload.projectId === "string"
+                ? plaintextPayload.projectId
+                : null,
+            objectClass: "memory_event"
+          },
+          aad: {
+            eventType: row.event_type,
+            sessionId: row.session_id,
+            turnId: row.turn_id,
+            actor: plaintextPayload.actor
+          }
+        }
+      );
+    };
+    const eventValues = {
+      actor_user_id: actor.userId,
+      owner_user_id: ownerUserId,
+      visibility: input.visibility,
+      event_type: input.eventType,
+      source_runtime: input.sourceRuntime ?? null,
+      capture_method: input.captureMethod ?? "mcp",
+      session_id: input.sessionId ?? null,
+      turn_id: input.turnId ?? null,
+      idempotency_key: input.idempotencyKey ?? null,
+      source_hash: input.sourceHash ?? null,
+      payload: payloadForStorage,
+      token_count: tokenCount,
+      seal_reason: input.sealReason ?? null,
+      captured_at: capturedAt,
+      source_event_time: sourceEventTime,
+      source_sequence: input.sourceSequence ?? null,
+      include_in_embedding: includeInEmbedding,
+      include_in_lcm: includeInLcm,
+      projection_policy_key: projectionPolicyKey,
+      projection_policy_revision: projectionPolicyRevision,
+      projection_algorithm_version: projectionAlgorithmVersion,
+      token_counter: tokenCounter
+    } satisfies Record<EventField, unknown>;
+    const upsertMemoryEventParams = eventFields.map(
+      ([name]) => eventValues[name]
+    );
+    return {
+      payload,
+      suppressPlaintextPayload,
+      rawConversationItemIds,
+      persistMemoryEventEncryptedPayload,
+      upsertMemoryEventParams
+    };
+  };
   const encryptedPayloadRepository = createEncryptedPayloadRepository(pool);
   const settingsRepository = createSettingsRepository(db);
   const requireEnvelopeEncryptionProvider = (): EnvelopeEncryptionProvider => {
@@ -3781,6 +4128,226 @@ export const createMemorySourceRepository = (
     }
     return requireEnvelopeEncryptionProvider();
   };
+  const writeMemoryEvent = async (
+    actor: ActorContext,
+    input: EventWriteInput,
+    prepared?: ReturnType<typeof prepareEvent>
+  ) => {
+    if (input.sessionId) {
+      const visibleSession = await pool.query<{ id: string }>(
+        writableEventSessionSql(false),
+        [actor.userId, input.sessionId]
+      );
+      if (visibleSession.rowCount === 0) {
+        throw new Error(
+          "Session not found or not visible; synchronized replica is read-only"
+        );
+      }
+    }
+
+    const ownerUserId = actor.userId;
+    const {
+      payload,
+      suppressPlaintextPayload,
+      rawConversationItemIds,
+      persistMemoryEventEncryptedPayload,
+      upsertMemoryEventParams
+    } = prepared ?? prepareEvent(actor, input);
+    const previousProjection =
+      input.idempotencyKey?.startsWith("projection:") === true
+        ? (
+            await pool.query<{ id: string; source_hash: string | null }>(
+              `
+                  select id, source_hash
+                  from memory_events
+                  where owner_user_id = $1
+                    and visibility = $2::visibility_scope
+                    and idempotency_key = $3
+                    and invalidated_at is null
+                  limit 1
+                `,
+              [ownerUserId, input.visibility, input.idempotencyKey]
+            )
+          ).rows[0]
+        : undefined;
+
+    const refreshSql = `
+      with refreshed as (
+        update memory_events
+        set
+          source_runtime = ${eventParameter("source_runtime")},
+          capture_method = ${eventParameter("capture_method")},
+          session_id = coalesce(${eventParameter("session_id")}, memory_events.session_id),
+          turn_id = coalesce(${eventParameter("turn_id")}, memory_events.turn_id),
+          source_hash = ${eventParameter("source_hash")},
+          payload = ${eventParameter("payload")},
+          include_in_embedding = ${eventParameter("include_in_embedding")},
+          include_in_lcm = ${eventParameter("include_in_lcm")},
+          projection_policy_key = ${eventParameter("projection_policy_key")},
+          projection_policy_revision = ${eventParameter("projection_policy_revision")},
+          projection_algorithm_version = ${eventParameter("projection_algorithm_version")},
+          token_counter = ${eventParameter("token_counter")},
+          token_count = ${eventParameter("token_count")},
+          seal_reason = coalesce(${eventParameter("seal_reason")}, memory_events.seal_reason),
+          captured_at = coalesce(${eventParameter("captured_at")}::timestamptz, now()),
+          source_event_time = coalesce(${eventParameter("source_event_time")}, memory_events.source_event_time),
+          source_sequence = coalesce(${eventParameter("source_sequence")}, memory_events.source_sequence),
+          invalidated_at = null,
+          invalidation_reason = null,
+          updated_at = now()
+        where ${eventParameter("idempotency_key")}::text like 'projection:%'
+          and memory_events.idempotency_key = ${eventParameter("idempotency_key")}
+          and memory_events.visibility = ${eventParameter("visibility")}::visibility_scope
+          and memory_events.owner_user_id = ${eventParameter("owner_user_id")}
+        returning
+          id, owner_user_id, visibility, event_type, session_id, turn_id,
+          token_count, seal_reason, created_at
+      ),`;
+    const upsertMemoryEventSql = `
+      ${refreshSql}
+      inserted as (
+        insert into memory_events (${eventColumns})
+        select ${eventValuesSql}
+        where not exists (select 1 from refreshed)
+        on conflict do nothing
+        returning
+          id, owner_user_id, visibility, event_type, session_id, turn_id,
+          token_count, seal_reason, created_at
+      )
+      select * from refreshed union all
+      select * from inserted
+    `;
+
+    const upsertedRow = suppressPlaintextPayload
+      ? await (async (): Promise<MemoryEventRow | undefined> => {
+          const client = await pool.connect();
+          try {
+            await client.query("begin");
+            const result = await client.query<MemoryEventRow>(
+              upsertMemoryEventSql,
+              upsertMemoryEventParams
+            );
+            const row = result.rows[0];
+            if (row) {
+              await persistMemoryEventEncryptedPayload(row, payload, client);
+            }
+            await client.query("commit");
+            return row;
+          } catch (error) {
+            await client.query("rollback");
+            throw error;
+          } finally {
+            client.release();
+          }
+        })()
+      : await (async (): Promise<MemoryEventRow | undefined> => {
+          const result = await pool.query<MemoryEventRow>({
+            text: upsertMemoryEventSql,
+            values: upsertMemoryEventParams
+          });
+          const row = result.rows[0];
+          if (row) {
+            await persistMemoryEventEncryptedPayload(row, payload);
+          }
+          return row;
+        })();
+
+    const insertedRow = upsertedRow;
+
+    if (insertedRow) {
+      if (
+        previousProjection &&
+        previousProjection.id === insertedRow.id &&
+        previousProjection.source_hash !== (input.sourceHash ?? null)
+      ) {
+        await invalidateDerivedMemoryForMemoryEvents(pool, [insertedRow.id]);
+      }
+      const hydratedRow = {
+        ...insertedRow,
+        payload
+      };
+      await linkMemoryEventSources(
+        pool,
+        insertedRow.id,
+        rawConversationItemIds
+      );
+      await applyProvisionalCapturedSessionTitle(pool, {
+        ownerUserId,
+        sessionId: insertedRow.session_id,
+        actor: input.actor,
+        content: input.content,
+        metadata: input.metadata
+      });
+      return mapMemoryEvent(hydratedRow);
+    }
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const duplicate = await pool.query<
+        MemoryEventRow & { payload: MemoryEventPayload }
+      >(
+        `
+          select
+            me.id, me.owner_user_id, me.visibility, me.event_type,
+            me.session_id, me.turn_id, me.token_count, me.seal_reason,
+            me.payload, me.created_at
+          from memory_events me
+          where (
+              ($2::text is not null and me.idempotency_key = $2)
+              or ($3::text is not null and me.source_hash = $3)
+            )
+            and me.visibility = 'personal'
+            and me.owner_user_id = $1
+          order by
+            case
+              when $2::text is not null and me.idempotency_key = $2 then 0
+              when $3::text is not null and me.source_hash = $3 then 1
+              else 2
+            end,
+            me.created_at desc
+          limit 1
+        `,
+        [actor.userId, input.idempotencyKey ?? null, input.sourceHash ?? null]
+      );
+      const duplicateRow = duplicate.rows[0];
+      if (duplicateRow) {
+        const duplicatePayload =
+          duplicateRow.payload.contentEncrypted === true
+            ? ((await decryptAuthorizedMemoryEventPayload(
+                pool,
+                await resolveMemoryEventEncryptionProvider(duplicateRow.id),
+                {
+                  ownerUserId: duplicateRow.owner_user_id,
+                  memoryEventId: duplicateRow.id
+                }
+              )) ?? payload)
+            : duplicateRow.payload;
+        await linkMemoryEventSources(
+          pool,
+          duplicateRow.id,
+          rawConversationItemIds
+        );
+        await persistMemoryEventEncryptedPayload(
+          duplicateRow,
+          duplicatePayload
+        );
+        return mapMemoryEvent({
+          ...duplicateRow,
+          payload: duplicatePayload
+        });
+      }
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+      }
+    }
+
+    throw Object.assign(
+      new Error(
+        "Duplicate memory event conflicts with memory outside caller visibility"
+      ),
+      { statusCode: 409 }
+    );
+  };
+
   const resolveMemoryNodeEncryptionProvider = async (
     memoryNodeId: string
   ): Promise<EnvelopeEncryptionProvider> => {
@@ -4606,9 +5173,11 @@ export const createMemorySourceRepository = (
       const visibility = input.visibility ?? null;
       const workClass = input.workClass ?? null;
       const maxBytes = input.maxBytes ?? null;
-      const deadlineAt = input.maxRuntimeMs
-        ? Date.now() + input.maxRuntimeMs
-        : null;
+      const deadlineAt = historicalBatch
+        ? historicalBatch.deadlineAt
+        : input.maxRuntimeMs
+          ? Date.now() + input.maxRuntimeMs
+          : null;
       if (conversationItemIds && conversationItemIds.length === 0) {
         return {
           rawItemsScanned: 0,
@@ -4652,7 +5221,7 @@ export const createMemorySourceRepository = (
           "Envelope encryption provider is required when plaintext display row storage is disabled"
         );
       }
-      if (!presentationOnly && !conversationItemIds) {
+      if (!historicalBatch && !presentationOnly && !conversationItemIds) {
         await pool.query(
           `
             update conversation_items ci
@@ -4689,15 +5258,59 @@ export const createMemorySourceRepository = (
           `,
           [actor.userId]
         );
-      }
-      const rows = await pool.query<
-        ConversationProjectionRawRow & {
-          selection_unit_id: string;
-          selection_unit_seal_parked: boolean;
+        if (workClass === "historical_import_backfill") {
+          const client = await pool.connect();
+          let discard = false;
+          try {
+            await client.query("begin");
+            // Correction takes this lock exclusively, then updates raw rows
+            // before their counters. A page can take those locks in reverse.
+            await client.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended('approval-activity-remediation',0))"
+            );
+            const repository = buildMemorySourceRepository(
+              createSavepointPool(client, "historical_projection"),
+              options,
+              { deadlineAt },
+              historicalCounts
+            );
+            const projected = await repository.projectPendingConversationItems(
+              actor,
+              input
+            );
+            const committed = await client.query("commit");
+            if (committed.command !== "COMMIT") {
+              throw new Error(
+                "Historical Projection transaction did not commit"
+              );
+            }
+            return projected;
+          } catch (error) {
+            try {
+              await client.query("rollback");
+            } catch (rollbackError) {
+              discard = true;
+              throw rollbackError;
+            }
+            // Reselect after rollback; the ordinary path isolates individual errors.
+            throwIfProjectionInterrupted(error);
+            if (!(error instanceof RetryProjectionItems)) throw error;
+          } finally {
+            client.release(discard);
+          }
         }
-      >(
-        `
-        with pending_items as (
+      }
+      const selectRows = (usePrefix: boolean) =>
+        pool.query<
+          ConversationProjectionRawRow & {
+            selection_unit_id: string;
+            selection_unit_seal_parked: boolean;
+            previously_failed: boolean;
+          }
+        >(
+          `
+        with ${usePrefix ? historicalSessionPrefixSql : ""}
+        pending_items as (
           -- Rank units with only their ordering and budget fields. Load the
           -- payloads from the same statement snapshot after admission.
           select
@@ -4763,6 +5376,7 @@ export const createMemorySourceRepository = (
               )
             )
             and ci.owner_user_id = $1
+            ${usePrefix ? historicalSessionFilterSql : ""}
             and pds_session_recall_ready(ci.session_id)
         ), pending_historical_sessions as (
           select distinct session_id, visibility
@@ -4771,17 +5385,20 @@ export const createMemorySourceRepository = (
             and session_id is not null
         ), historical_admissions as (
           -- The first page still sets priority after Projection processes it.
-          select history.session_id, history.visibility,
-            min(history.import_observed_at) as first_admission_at
+          select pending.session_id, pending.visibility, first_history.first_admission_at
           from pending_historical_sessions pending
-          join conversation_items history
-            on history.session_id = pending.session_id
-            and history.visibility = pending.visibility
-            and history.owner_user_id = $1
-          where history.import_observed_at is not null
-            and history.memory_excluded_at is null
-            and history.personal_deleted_at is null
-          group by history.session_id, history.visibility
+          cross join lateral (
+            select history.import_observed_at as first_admission_at
+            from conversation_items history
+            where history.session_id = pending.session_id
+              and history.visibility = pending.visibility
+              and history.owner_user_id = $1
+              and history.import_observed_at is not null
+              and history.memory_excluded_at is null
+              and history.personal_deleted_at is null
+            order by history.import_observed_at
+            limit 1
+          ) first_history
         ), ordered_items as (
           select
             pending_items.*,
@@ -4934,6 +5551,20 @@ export const createMemorySourceRepository = (
         )
         select
           'conversation_items'::text as projection_source_table,
+          -- Read the cursor in the same snapshot as the admitted items. A
+          -- concurrent final batch must not make a partial turn look complete.
+          case when ci.projection_work_class = 'historical_import_backfill' then
+            (ci.session_id, ci.metadata ->> 'historicalImportSourceId') in (
+              select artifact.session_id, source.id::text
+              from historical_import_sources source
+              join conversation_source_artifacts artifact
+                on artifact.id = source.artifact_id and artifact.owner_user_id = source.owner_user_id
+              left join conversation_source_consumer_cursors historical
+                on historical.artifact_id = artifact.id and historical.consumer_kind = 'canonical_historical'
+              where source.owner_user_id = $1 and source.state in ('importing', 'paused')
+                and coalesce(historical.source_offset, artifact.journal_start_offset) < artifact.live_start_offset
+            )
+          else false end as historical_prefix_open,
           ci.id, ci.owner_user_id, ci.visibility, ci.session_id,
           ci.turn_id, ci.source_kind, ci.source_adapter_version,
           ci.source_transport, ci.external_session_id, ci.external_thread_id,
@@ -4953,6 +5584,7 @@ export const createMemorySourceRepository = (
           ) as session_project_id,
           s.cwd as session_cwd,
           s.metadata as session_metadata,
+          ci.projection_status = 'error' as previously_failed,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
         from unit_items pi
@@ -4966,8 +5598,8 @@ export const createMemorySourceRepository = (
           and au.projection_work_class = pi.projection_work_class
         join conversation_items ci on ci.id = pi.id
         left join sessions s on s.id = ci.session_id
-        where ci.transport_chunk_count = 1
-          or ci.transport_chunk_index = 0
+        where (ci.transport_chunk_count = 1 or ci.transport_chunk_index = 0)
+          ${usePrefix ? historicalPrefixSufficientSql : ""}
         order by
           au.unit_number asc,
           pi.is_turn_complete_signal asc,
@@ -4980,17 +5612,33 @@ export const createMemorySourceRepository = (
           end asc,
           pi.id asc
       `,
-        [
-          actor.userId,
-          limit,
-          conversationItemIds,
-          visibility,
-          workClass,
-          maxBytes,
-          presentationOnly
-        ]
-      );
+          [
+            actor.userId,
+            limit,
+            conversationItemIds,
+            visibility,
+            workClass,
+            maxBytes,
+            presentationOnly
+          ]
+        );
 
+      // Later sessions cannot fit after a full prefix, except for the
+      // first actionable unit when everything before it is parked. Discard
+      // an inconclusive result entirely; never combine two snapshots.
+      const usePrefix =
+        workClass === "historical_import_backfill" && !conversationItemIds;
+      let rows = await selectRows(usePrefix);
+      if (usePrefix && rows.rows.length === 0) {
+        rows = await selectRows(false);
+      }
+      // Do not spend the same deadline twice on a known failure every pass.
+      // Reselect through the isolated path before attempting any item writes.
+      if (historicalBatch && rows.rows.some((row) => row.previously_failed)) {
+        throw new RetryProjectionItems(
+          "Retry previously failed items individually"
+        );
+      }
       const projectionCoordinatorClient = await pool.connect();
       const projectionSessionLockKeys = uniqueOrderedStrings(
         rows.rows.flatMap((row) =>
@@ -5017,23 +5665,42 @@ export const createMemorySourceRepository = (
       let projectionPolicyLockAcquired = false;
       let presentationPolicyLockAcquired = false;
       try {
-        for (const lockKey of projectionResourceLockKeys) {
+        if (historicalBatch) {
+          // Retain both resource and policy locks until the outer commit.
           await projectionCoordinatorClient.query(
-            "select pg_advisory_lock(hashtextextended($1, 0))",
-            [lockKey]
+            `select pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+             from unnest($1::text[]) with ordinality as locks(lock_key, ord)
+             order by ord`,
+            [projectionResourceLockKeys]
           );
-          acquiredProjectionResourceLocks.push(lockKey);
+          for (const key of [
+            projectionPolicyLockKey,
+            presentationPolicyLockKey
+          ]) {
+            await projectionCoordinatorClient.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+              [key]
+            );
+          }
+        } else {
+          for (const lockKey of projectionResourceLockKeys) {
+            await projectionCoordinatorClient.query(
+              "select pg_advisory_lock(hashtextextended($1, 0))",
+              [lockKey]
+            );
+            acquiredProjectionResourceLocks.push(lockKey);
+          }
+          await projectionCoordinatorClient.query(
+            "select pg_advisory_lock_shared(hashtextextended($1, 0))",
+            [projectionPolicyLockKey]
+          );
+          projectionPolicyLockAcquired = true;
+          await projectionCoordinatorClient.query(
+            "select pg_advisory_lock_shared(hashtextextended($1, 0))",
+            [presentationPolicyLockKey]
+          );
+          presentationPolicyLockAcquired = true;
         }
-        await projectionCoordinatorClient.query(
-          "select pg_advisory_lock_shared(hashtextextended($1, 0))",
-          [projectionPolicyLockKey]
-        );
-        projectionPolicyLockAcquired = true;
-        await projectionCoordinatorClient.query(
-          "select pg_advisory_lock_shared(hashtextextended($1, 0))",
-          [presentationPolicyLockKey]
-        );
-        presentationPolicyLockAcquired = true;
         const projectionPolicySnapshot =
           await loadConversationProjectionPolicyRules(
             projectionCoordinatorClient
@@ -5072,14 +5739,76 @@ export const createMemorySourceRepository = (
           );
         }
 
-        const projectedStatusSourceIds = new Set<string>();
-        const markProjected = async (sourceIds: string[]) => {
-          const pendingIds = sourceIds.filter(
-            (sourceId) => !projectedStatusSourceIds.has(sourceId)
-          );
-          if (pendingIds.length === 0) {
-            return;
+        const pendingEvents: {
+          input: EventWriteInput;
+          record: (id: string) => Promise<void>;
+        }[] = [];
+        const flushEvents = async () => {
+          if (!pendingEvents.length) return;
+          try {
+            const writes = pendingEvents.map(({ input }) =>
+              prepareEvent(actor, input)
+            );
+            const rows = await pool.query<
+              MemoryEventRow & { idempotency_key: string }
+            >({
+              name: "koed_projection_events_" + writes.length,
+              text: historicalEventSql(writes.length),
+              values: [
+                DERIVED_SOURCE_ROLE,
+                ...writes.flatMap((write) => [
+                  ...write.upsertMemoryEventParams,
+                  write.rawConversationItemIds
+                ])
+              ]
+            });
+            const byKey = new Map(
+              rows.rows.map((row) => [row.idempotency_key, row])
+            );
+            // RETURNING has no ordering guarantee. Only use actual inserted IDs.
+            for (const [i, { input, record }] of pendingEvents.entries()) {
+              const write = writes[i];
+              const key = input.idempotencyKey;
+              if (!key || !write)
+                throw new Error("Missing historical Memory Event key");
+              const row = byKey.get(key);
+              if (!row) {
+                // Refresh only the replayed event, including visibility checks,
+                // invalidation and evidence links, within this transaction.
+                const existing = await writeMemoryEvent(actor, input, write);
+                await record(existing.id);
+                continue;
+              }
+              byKey.delete(key);
+              await write.persistMemoryEventEncryptedPayload(
+                row,
+                write.payload
+              );
+              await applyProvisionalCapturedSessionTitle(pool, {
+                ownerUserId: actor.userId,
+                sessionId: row.session_id,
+                actor: input.actor,
+                content: input.content,
+                metadata: input.metadata
+              });
+              await record(row.id);
+            }
+            pendingEvents.length = 0;
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical events", {
+              cause: error
+            });
           }
+        };
+        const projectedStatusSourceIds = new Set<string>();
+        // Only plain historical rows can wait until the end of the pass.
+        // Logical chunks need immediate supersession before the next freshness check.
+        const batchStatuses =
+          historicalBatch !== undefined &&
+          workClass === "historical_import_backfill" &&
+          !conversationItemIds &&
+          rows.rows.every((row) => row.logical_source_id === null);
+        const writeProjected = async (pendingIds: string[]) => {
           await pool.query(
             `
           update conversation_items
@@ -5097,6 +5826,19 @@ export const createMemorySourceRepository = (
               projectionPolicySnapshot.revision
             ]
           );
+        };
+        const markProjected = async (sourceIds: string[]) => {
+          const pendingIds = sourceIds.filter(
+            (sourceId) => !projectedStatusSourceIds.has(sourceId)
+          );
+          if (pendingIds.length === 0) {
+            return;
+          }
+          if (batchStatuses) {
+            for (const id of pendingIds) projectedStatusSourceIds.add(id);
+            return;
+          }
+          await writeProjected(pendingIds);
           const superseded = await pool.query<{ id: string }>(
             `
             with projected_groups as (
@@ -5138,6 +5880,12 @@ export const createMemorySourceRepository = (
           sourceIds: string[],
           error: unknown
         ) => {
+          if (workClass === "historical_import_backfill")
+            throwIfProjectionInterrupted(error);
+          if (historicalBatch)
+            throw new RetryProjectionItems("Retry individual items", {
+              cause: error
+            });
           const pendingIds = sourceIds.filter(
             (sourceId) => !projectedStatusSourceIds.has(sourceId)
           );
@@ -5157,6 +5905,7 @@ export const createMemorySourceRepository = (
         };
 
         const runDisplayRowUpsert = async <T extends { id: string }>(
+          statement: "koed_projection_message" | "koed_projection_tool",
           sql: string,
           params: unknown[],
           persistEncryptedFields: (
@@ -5165,7 +5914,9 @@ export const createMemorySourceRepository = (
           ) => Promise<void>
         ): Promise<pg.QueryResult<T>> => {
           if (!suppressPlaintextDisplayPayloads) {
-            return pool.query<T>(sql, params);
+            return historicalBatch
+              ? pool.query<T>({ name: statement, text: sql, values: params })
+              : pool.query<T>(sql, params);
           }
           const client = await pool.connect();
           try {
@@ -5184,7 +5935,84 @@ export const createMemorySourceRepository = (
           }
         };
 
+        const pendingMessages:
+          | { values: unknown[]; persist: () => Promise<void> }[]
+          | null =
+          historicalBatch && !suppressPlaintextDisplayPayloads ? [] : null;
+        const flushMessages = async () => {
+          if (!pendingMessages?.length) return;
+          const values: unknown[] = [];
+          const tuples = pendingMessages.map(
+            (message) =>
+              "(" +
+              message.values
+                .map((value) => "$" + values.push(value))
+                .join(",") +
+              ")"
+          );
+          try {
+            await pool.query("savepoint historical_messages");
+            const inserted = await pool.query(
+              `insert into messages (
+                session_id, turn_id, owner_user_id, visibility,
+                role, content, content_json, source_runtime, capture_method,
+                transcript_item_id, idempotency_key, source_hash, token_count,
+                source_event_time, captured_at, recall_eligible, projection_policy_key,
+                projection_policy_revision, presentation_policy_key,
+                presentation_policy_revision, presentation_mode, presentation_renderer
+              ) values ${tuples.join(",")} on conflict do nothing`,
+              values
+            );
+            if (inserted.rowCount === pendingMessages.length) {
+              result.messagesCreated += inserted.rowCount;
+            } else {
+              // A replay may match by more than one identity. Keep ordered upserts.
+              await pool.query("rollback to savepoint historical_messages");
+              for (const message of pendingMessages) await message.persist();
+            }
+            await pool.query("release savepoint historical_messages");
+            pendingMessages.length = 0;
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical message writes", {
+              cause: error
+            });
+          }
+        };
+        const pendingUsage: WorkflowTokenUsageInput[] = [];
+        const recordUsage = async (
+          owner: ActorContext,
+          input: WorkflowTokenUsageInput
+        ) => {
+          if (!historicalBatch) {
+            await this.recordWorkflowTokenUsage(owner, input);
+            return;
+          }
+          // Isolate malformed counters before doing work for later items.
+          for (const value of [
+            input.modelContextWindow,
+            input.inputTokens,
+            input.cachedInputTokens,
+            input.outputTokens,
+            input.reasoningOutputTokens,
+            input.totalTokens
+          ]) {
+            if (
+              value != null &&
+              (!Number.isInteger(value) ||
+                value < -2_147_483_648 ||
+                value > 2_147_483_647)
+            ) {
+              throw new RangeError("Token usage must fit a PostgreSQL integer");
+            }
+          }
+          pendingUsage.push(input);
+        };
         const processedSourceIdentities = new Set<string>();
+        const pendingToolNames: LinkedToolName[] = [];
+        const pendingTools:
+          | { row: ToolDisplayWrite; persist: () => Promise<void> }[]
+          | null =
+          historicalBatch && !suppressPlaintextDisplayPayloads ? [] : null;
         const candidates: ConversationProjectionCandidate[] = [];
         for (const sourceRow of rows.rows) {
           result.rawItemsScanned += 1;
@@ -5298,6 +6126,7 @@ export const createMemorySourceRepository = (
           const first = items[0]!;
           const model = stringField(first.row.metadata ?? {}, "model");
           const chunks = conversationSemanticUnitChunks(items, {
+            estimate: estimateProjectionTokens,
             model,
             maxTokens: projectionMaxTokens(),
             hardMaxTokens: projectionHardMaxTokens()
@@ -5332,8 +6161,6 @@ export const createMemorySourceRepository = (
           const supportingSourceIds = uniqueOrderedStrings(
             supportingContexts.flatMap((item) => item.sourceIds)
           );
-          const createdEventIds: string[] = [];
-
           for (const chunk of chunks) {
             const embeddingContent = conversationSemanticChunkPolicyContent(
               chunk,
@@ -5394,101 +6221,90 @@ export const createMemorySourceRepository = (
                 })
               )
               .digest("hex");
-            const event = await this.createMemoryEvent(
-              { userId: actor.userId },
-              {
-                projectId: canonicalProjectId({
-                  metadata: first.row.metadata,
-                  sessionId: first.row.session_id,
-                  sessionProjectId: first.row.session_project_id,
-                  sessionCwd: first.row.session_cwd
+            const input: EventWriteInput = {
+              projectId: canonicalProjectId({
+                metadata: first.row.metadata,
+                sessionId: first.row.session_id,
+                sessionProjectId: first.row.session_project_id,
+                sessionCwd: first.row.session_cwd
+              }),
+              sessionId: first.row.session_id ?? undefined,
+              turnId: first.row.turn_id ?? undefined,
+              actor: unitActor,
+              eventType: "captured",
+              rawEventType: unitType,
+              content: chunk.content,
+              metadata: {
+                ...conversationSemanticEventMetadata({
+                  first,
+                  chunk,
+                  allSourceIds,
+                  sourceActors,
+                  unitType,
+                  sealedReason,
+                  includeInEmbedding,
+                  includeInLcm,
+                  embeddingContent,
+                  lcmContent,
+                  projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
+                  model
                 }),
-                sessionId: first.row.session_id ?? undefined,
-                turnId: first.row.turn_id ?? undefined,
-                actor: unitActor,
-                eventType: "captured",
-                rawEventType: unitType,
-                content: chunk.content,
-                metadata: {
-                  ...conversationSemanticEventMetadata({
-                    first,
-                    chunk,
-                    allSourceIds,
-                    sourceActors,
-                    unitType,
-                    sealedReason,
-                    includeInEmbedding,
-                    includeInLcm,
-                    embeddingContent,
-                    lcmContent,
-                    projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
-                    model
-                  }),
-                  projectionPolicyKey: first.projectionPolicyKey,
-                  projectionPolicyRevision: first.projectionPolicyRevision
-                },
-                visibility: first.row.visibility,
-                sourceRuntime: conversationSourceRuntime(
-                  first.row.source_kind,
-                  first.row.metadata
-                ),
-                captureMethod: captureMethodForConversationItem({
-                  sourceTransport: first.row.source_transport
-                }),
-                idempotencyKey: `projection:${unitType}:${unitHash}`,
-                sourceHash: `projection:${unitType}:${contentHash}`,
-                capturedAt: sourceCapturedAt?.toISOString(),
-                sourceEventTime: chunk.sourceEventTime?.toISOString(),
-                sourceSequence: chunk.sourceSequence ?? undefined,
-                tokenModel: model ?? undefined,
-                sealReason: sealedReason
-              }
-            );
-            if (event.id) {
-              createdEventIds.push(event.id);
+                projectionPolicyKey: first.projectionPolicyKey,
+                projectionPolicyRevision: first.projectionPolicyRevision
+              },
+              visibility: first.row.visibility,
+              sourceRuntime: conversationSourceRuntime(
+                first.row.source_kind,
+                first.row.metadata
+              ),
+              captureMethod: captureMethodForConversationItem({
+                sourceTransport: first.row.source_transport
+              }),
+              idempotencyKey: `projection:${unitType}:${unitHash}`,
+              sourceHash: `projection:${unitType}:${contentHash}`,
+              capturedAt: sourceCapturedAt?.toISOString(),
+              sourceEventTime: chunk.sourceEventTime?.toISOString(),
+              sourceSequence: chunk.sourceSequence ?? undefined,
+              tokenModel: model ?? undefined,
+              sealReason: sealedReason
+            };
+            const record = async (eventId: string) => {
               if (supportingSourceIds.length > 0) {
                 await linkMemoryEventSources(
                   pool,
-                  event.id,
+                  eventId,
                   supportingSourceIds,
                   SUPPORTING_CONTEXT_SOURCE_ROLE,
                   chunk.sourceIds.length
                 );
               }
-              await pool.query(
-                `
-                insert into conversation_projection_processing_outbox (
-                  event_id, owner_user_id, visibility, work_class,
-                  include_in_embedding, include_in_lcm, source_event_time
-                )
-                values ($1, $2, $3, $4, $5, $6, $7)
-                on conflict (event_id) do nothing
-              `,
-                [
-                  event.id,
-                  actor.userId,
-                  first.row.visibility,
-                  first.row.projection_work_class,
-                  includeInEmbedding,
-                  includeInLcm,
-                  chunk.sourceEventTime?.toISOString() ?? null
-                ]
-              );
-              result.memoryEventsCreated += 1;
-              result.memoryEventIds.push(event.id);
-              result.memoryEventScopes.push({
-                eventId: event.id,
+              const scope = {
+                eventId: eventId,
                 visibility: first.row.visibility,
                 includeInEmbedding,
                 includeInLcm,
                 workClass: first.row.projection_work_class,
                 sourceEventTime: chunk.sourceEventTime?.toISOString() ?? null
-              });
+              };
+              if (!historicalBatch)
+                await writeProjectionOutbox(pool, actor.userId, [scope]);
+              result.memoryEventsCreated += 1;
+              result.memoryEventIds.push(eventId);
+              result.memoryEventScopes.push(scope);
+            };
+            if (historicalBatch) {
+              pendingEvents.push({ input, record });
+              if (pendingEvents.length === 32) await flushEvents();
+            } else {
+              const event = await this.createMemoryEvent(
+                { userId: actor.userId },
+                input
+              );
+              await record(event.id);
             }
           }
-          if (createdEventIds.length > 0 && supportingSourceIds.length > 0) {
+          if (chunks.length > 0 && supportingSourceIds.length > 0)
             await markProjected(supportingSourceIds);
-          }
         };
 
         const flushAgentBundle = async (
@@ -5538,13 +6354,29 @@ export const createMemorySourceRepository = (
           }
         };
 
+        const incompleteHistory = new Set(
+          rows.rows
+            .filter((row) => row.historical_prefix_open)
+            .map((row) => row.id)
+        );
         const pendingAgentLatestActivityTime = (
           bundle: PendingAgentSemanticBundle
-        ): Date | null =>
-          bundle.items
-            .map((item) => item.row.event_time ?? item.row.observed_at)
-            .filter((value): value is Date => value instanceof Date)
-            .sort((left, right) => right.getTime() - left.getTime())[0] ?? null;
+        ): Date | null => {
+          // Old source timestamps say nothing about the rest of an import.
+          if (
+            bundle.items.some((item) =>
+              item.sourceIds.some((id) => incompleteHistory.has(id))
+            )
+          )
+            return null;
+          return (
+            bundle.items
+              .map((item) => item.row.event_time ?? item.row.observed_at)
+              .filter((value): value is Date => value instanceof Date)
+              .sort((left, right) => right.getTime() - left.getTime())[0] ??
+            null
+          );
+        };
 
         const pendingAgentBundleIsStale = (
           bundle: PendingAgentSemanticBundle
@@ -5553,14 +6385,13 @@ export const createMemorySourceRepository = (
             return false;
           }
           const staleMs = projectionAgentTurnStaleMs();
-          if (staleMs <= 0) {
-            return true;
-          }
           const latestActivityTime = pendingAgentLatestActivityTime(bundle);
           if (!latestActivityTime) {
             return false;
           }
-          return Date.now() - latestActivityTime.getTime() >= staleMs;
+          return (
+            staleMs <= 0 || Date.now() - latestActivityTime.getTime() >= staleMs
+          );
         };
 
         const flushStaleAgentBundles = async () => {
@@ -5576,7 +6407,7 @@ export const createMemorySourceRepository = (
         ): Promise<AgentSemanticQueueResult> => {
           const boundaryKey = conversationSemanticBoundaryKey(semanticItem);
           const model = stringField(semanticItem.row.metadata ?? {}, "model");
-          const itemTokens = estimateTokens(semanticItem.content, {
+          const itemTokens = estimateProjectionTokens(semanticItem.content, {
             model: model ?? "gpt-5.4-mini"
           });
           const maxTokens = projectionMaxTokens();
@@ -5593,7 +6424,8 @@ export const createMemorySourceRepository = (
                     ...bundle.items.map((item) => item.content),
                     semanticItem.content
                   ],
-                  model
+                  model,
+                  estimateProjectionTokens
                 )
               : itemTokens;
           if (bundle.items.length > 0 && candidateTokens > maxTokens) {
@@ -5615,6 +6447,89 @@ export const createMemorySourceRepository = (
         };
 
         const waitingForAgentSealSourceIds = new Set<string>();
+        // A bounded pass must not wait for a busy later unit. Preserve
+        // chronological order and never project a partial selection unit.
+        const skipLocked = historicalBatch && deadlineAt ? " skip locked" : "";
+        const deferFromBlockedUnit = (
+          blocked: (candidate: ConversationProjectionCandidate) => boolean
+        ) => {
+          if (!skipLocked) return;
+          const first = candidates.find(blocked);
+          if (!first) return;
+          const start = candidates.findIndex(
+            (candidate) => candidate.selectionUnitId === first.selectionUnitId
+          );
+          candidates.length = start;
+        };
+        const readFreshness = (ids: string[], lock: boolean) =>
+          projectionCoordinatorClient.query<{
+            id: string;
+            visibility: string;
+            source_hash: string;
+            canonical_source_priority: number;
+            projection_status: string;
+            projection_policy_revision: string | null;
+          }>(
+            `select id, visibility, source_hash, canonical_source_priority, projection_status,
+                projection_policy_revision::text as projection_policy_revision
+              from conversation_items
+              where id = any($1::uuid[]) and owner_user_id = $2
+                and memory_excluded_at is null and personal_deleted_at is null
+              order by id ${lock ? "for no key update" + skipLocked : ""}`,
+            [ids, actor.userId]
+          );
+        // PDS publication locks Sessions before their items. Exclusion writes
+        // lock items before the backlog trigger updates session counters.
+        const selectedSessionIds = () =>
+          uniqueOrderedStrings(
+            candidates.flatMap(({ row }) =>
+              row.session_id ? [row.session_id] : []
+            )
+          );
+        const sessionIds = historicalBatch ? selectedSessionIds() : [];
+        if (sessionIds.length) {
+          const locked = await projectionCoordinatorClient.query<{
+            id: string;
+          }>(
+            `select id from sessions where id = any($1::uuid[]) order by id for key share${skipLocked}`,
+            [sessionIds]
+          );
+          if (locked.rows.length !== sessionIds.length) {
+            const available = new Set(locked.rows.map(({ id }) => id));
+            deferFromBlockedUnit(
+              ({ row }) =>
+                row.session_id !== null && !available.has(row.session_id)
+            );
+          }
+        }
+        // Protect every physical source, including transport chunks. Only
+        // ordinary items reuse this snapshot for their revision checks.
+        const selectedIds = historicalBatch
+          ? candidates.flatMap(({ sourceIds }) => sourceIds)
+          : [];
+        const lockedRows = selectedIds.length
+          ? new Map(
+              (await readFreshness(selectedIds, true)).rows.map((row) => [
+                row.id,
+                row
+              ])
+            )
+          : null;
+        if (lockedRows) {
+          deferFromBlockedUnit(({ sourceIds }) =>
+            sourceIds.some((id) => !lockedRows.has(id))
+          );
+        }
+        const counterSessions =
+          sessionIds.length > 1 ? selectedSessionIds() : [];
+        if (counterSessions.length > 1) {
+          await projectionCoordinatorClient.query(
+            `select session_id from historical_projection_backlog
+             where owner_user_id = $1 and session_id = any($2::uuid[])
+             order by session_id, visibility for update`,
+            [actor.userId, counterSessions]
+          );
+        }
         let activeSelectionUnitId: string | null = null;
         // Keep chronological order so we can check parked turns for seals,
         // but give the first actionable historical unit a chance to run.
@@ -5624,16 +6539,20 @@ export const createMemorySourceRepository = (
                 ?.selectionUnitId
             : undefined;
 
+        const visitedSourceIds: string[] = [];
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
             candidate.selectionUnitId !== activeSelectionUnitId &&
             firstActionableUnitId === undefined &&
-            deadlineAt &&
-            Date.now() >= deadlineAt
+            deadlineAt
           ) {
-            break;
+            // Pay for the completed segment, including encryption and
+            // replay refreshes, before admitting another one.
+            if (pendingEvents.length) await flushEvents();
+            if (Date.now() >= deadlineAt) break;
           }
+          if (skipLocked) visitedSourceIds.push(candidate.row.id);
           activeSelectionUnitId = candidate.selectionUnitId;
           if (activeSelectionUnitId === firstActionableUnitId)
             firstActionableUnitId = undefined;
@@ -5653,25 +6572,14 @@ export const createMemorySourceRepository = (
             disposition
           } = candidate;
           try {
-            const freshness = await projectionCoordinatorClient.query<{
-              source_hash: string;
-              canonical_source_priority: number;
-              projection_status: string;
-              projection_policy_revision: string | null;
-            }>(
-              `
-              select
-                source_hash, canonical_source_priority, projection_status,
-                projection_policy_revision::text as projection_policy_revision
-              from conversation_items
-              where id = $1
-                and owner_user_id = $2
-                and visibility = $3::visibility_scope
-              limit 1
-            `,
-              [row.id, actor.userId, row.visibility]
-            );
-            const current = freshness.rows[0];
+            // An exclusion can commit while we wait for the source locks.
+            if (lockedRows && sourceIds.some((id) => !lockedRows.has(id)))
+              continue;
+            const current =
+              lockedRows && row.logical_source_id === null
+                ? lockedRows.get(row.id)
+                : (await readFreshness([row.id], false)).rows[0];
+            if (!current || current.visibility !== row.visibility) continue;
             if (
               !presentationOnly &&
               current?.projection_policy_revision !== null &&
@@ -5687,7 +6595,6 @@ export const createMemorySourceRepository = (
               );
             }
             if (
-              !current ||
               (!presentationOnly &&
                 !["pending", "error"].includes(current.projection_status)) ||
               current.source_hash !== logicalItem.representativeSourceHash ||
@@ -5738,7 +6645,7 @@ export const createMemorySourceRepository = (
                 if (!breakdown) {
                   continue;
                 }
-                await this.recordWorkflowTokenUsage(
+                await recordUsage(
                   { userId: actor.userId },
                   {
                     visibility: row.visibility,
@@ -5796,7 +6703,7 @@ export const createMemorySourceRepository = (
                 stringField(row.session_metadata ?? {}, "threadKind");
               const workflowType =
                 threadKind === "subagent" ? "subagent_turn" : "main_agent_turn";
-              await this.recordWorkflowTokenUsage(
+              await recordUsage(
                 { userId: actor.userId },
                 {
                   visibility: row.visibility,
@@ -5871,11 +6778,39 @@ export const createMemorySourceRepository = (
                 suppressPlaintextDisplayPayloads
                   ? encryptedDisplayPayloadMarker("messages")
                   : row.raw_json;
-              const inserted = await runDisplayRowUpsert<{
-                id: string;
-                inserted: boolean;
-              }>(
-                `
+              const values = [
+                row.session_id,
+                row.turn_id,
+                ownerUserId,
+                row.visibility,
+                messageRole,
+                messageContentForStorage,
+                messageContentJsonForStorage,
+                conversationSourceRuntime(row.source_kind, row.metadata),
+                captureMethodForConversationItem({
+                  sourceTransport: row.source_transport
+                }),
+                projectionTranscriptItemId,
+                `message:${logicalItem.sourceIdentity}`,
+                `message:${logicalItem.sourceHash}`,
+                estimateProjectionTokens(content),
+                row.event_time,
+                row.observed_at,
+                projectionPolicy.createMemoryEvent,
+                projectionPolicy.policyKey,
+                projectionPolicySnapshot.revision,
+                projectionPolicy.presentation.policyKey,
+                projectionPolicy.presentation.policyRevision,
+                projectionPolicy.presentation.mode,
+                projectionPolicy.presentation.renderer
+              ];
+              const persist = async () => {
+                const inserted = await runDisplayRowUpsert<{
+                  id: string;
+                  inserted: boolean;
+                }>(
+                  "koed_projection_message",
+                  `
 	              with existing as (
 	                update messages
                 set
@@ -5983,80 +6918,60 @@ export const createMemorySourceRepository = (
               select * from fallback
               limit 1
             `,
-                [
-                  row.session_id,
-                  row.turn_id,
-                  ownerUserId,
-                  row.visibility,
-                  messageRole,
-                  messageContentForStorage,
-                  messageContentJsonForStorage,
-                  conversationSourceRuntime(row.source_kind, row.metadata),
-                  captureMethodForConversationItem({
-                    sourceTransport: row.source_transport
-                  }),
-                  projectionTranscriptItemId,
-                  `message:${logicalItem.sourceIdentity}`,
-                  `message:${logicalItem.sourceHash}`,
-                  estimateTokens(content),
-                  row.event_time,
-                  row.observed_at,
-                  projectionPolicy.createMemoryEvent,
-                  projectionPolicy.policyKey,
-                  projectionPolicySnapshot.revision,
-                  projectionPolicy.presentation.policyKey,
-                  projectionPolicy.presentation.policyRevision,
-                  projectionPolicy.presentation.mode,
-                  projectionPolicy.presentation.renderer
-                ],
-                async (client, message) => {
-                  await upsertEncryptedFieldPayloadWithClient(
-                    client,
-                    { userId: ownerUserId },
-                    options.envelopeEncryptionProvider!,
-                    {
-                      sourceTable: "messages",
-                      sourceId: message.id,
-                      sourceColumn: "content",
-                      plaintext: content,
-                      rowFamily: "message",
-                      scope: {
-                        tenantId: ownerUserId,
-                        projectId: row.session_project_id,
-                        objectClass: "message"
-                      },
-                      aad: {
-                        sessionId: row.session_id,
-                        transcriptItemId: projectionTranscriptItemId
+                  values,
+                  async (client, message) => {
+                    await upsertEncryptedFieldPayloadWithClient(
+                      client,
+                      { userId: ownerUserId },
+                      options.envelopeEncryptionProvider!,
+                      {
+                        sourceTable: "messages",
+                        sourceId: message.id,
+                        sourceColumn: "content",
+                        plaintext: content,
+                        rowFamily: "message",
+                        scope: {
+                          tenantId: ownerUserId,
+                          projectId: row.session_project_id,
+                          objectClass: "message"
+                        },
+                        aad: {
+                          sessionId: row.session_id,
+                          transcriptItemId: projectionTranscriptItemId
+                        }
                       }
-                    }
-                  );
-                  await upsertEncryptedFieldPayloadWithClient(
-                    client,
-                    { userId: ownerUserId },
-                    options.envelopeEncryptionProvider!,
-                    {
-                      sourceTable: "messages",
-                      sourceId: message.id,
-                      sourceColumn: "content_json",
-                      plaintext: row.raw_json,
-                      rowFamily: "message",
-                      scope: {
-                        tenantId: ownerUserId,
-                        projectId: row.session_project_id,
-                        objectClass: "message"
-                      },
-                      aad: {
-                        sessionId: row.session_id,
-                        transcriptItemId: projectionTranscriptItemId
+                    );
+                    await upsertEncryptedFieldPayloadWithClient(
+                      client,
+                      { userId: ownerUserId },
+                      options.envelopeEncryptionProvider!,
+                      {
+                        sourceTable: "messages",
+                        sourceId: message.id,
+                        sourceColumn: "content_json",
+                        plaintext: row.raw_json,
+                        rowFamily: "message",
+                        scope: {
+                          tenantId: ownerUserId,
+                          projectId: row.session_project_id,
+                          objectClass: "message"
+                        },
+                        aad: {
+                          sessionId: row.session_id,
+                          transcriptItemId: projectionTranscriptItemId
+                        }
                       }
-                    }
-                  );
+                    );
+                  }
+                );
+                if (inserted.rows.some((message) => message.inserted)) {
+                  result.messagesCreated += 1;
                 }
-              );
-              if (inserted.rows.some((message) => message.inserted)) {
-                result.messagesCreated += 1;
-              }
+              };
+              if (pendingMessages) {
+                pendingMessages.push({ values, persist });
+                if (pendingMessages.length === 64) await flushMessages();
+              } else await persist();
             }
 
             if (row.session_id && projectionPolicy.createToolEvent) {
@@ -6066,11 +6981,6 @@ export const createMemorySourceRepository = (
                 ? metadata.toolCall
                 : {};
               const callId = conversationItemToolCallId(metadata, toolCall);
-              const linkedToolName = await loadLinkedToolNameForCallId(
-                pool,
-                row,
-                callId
-              );
               const toolEventIdentity = conversationItemToolEventIdentity(
                 row,
                 logicalItem,
@@ -6095,11 +7005,61 @@ export const createMemorySourceRepository = (
                 toolResponse !== undefined
                   ? encryptedDisplayPayloadMarker("tool_events")
                   : toolResponse;
-              const inserted = await runDisplayRowUpsert<{
-                id: string;
-                inserted: boolean;
-              }>(
-                `
+              const explicitName =
+                stringField(metadata, "toolName") ??
+                stringField(toolCall, "name") ??
+                stringField(toolCall, "title");
+              const toolWrite: ToolDisplayWrite = {
+                session_id: row.session_id,
+                turn_id: row.turn_id,
+                owner_user_id: ownerUserId,
+                visibility: row.visibility,
+                tool_name:
+                  explicitName ??
+                  stringField(conversationItemToolPayload(raw), "name") ??
+                  stringField(conversationItemToolPayload(raw), "title") ??
+                  stringField(raw, "tool_name") ??
+                  stringField(raw, "name") ??
+                  stringField(raw, "method") ??
+                  "tool",
+                tool_input: toolInputForStorage,
+                tool_response: toolResponseForStorage,
+                status: stringField(metadata, "status") ?? null,
+                source_runtime: conversationSourceRuntime(
+                  row.source_kind,
+                  row.metadata
+                ),
+                capture_method: captureMethodForConversationItem({
+                  sourceTransport: row.source_transport
+                }),
+                transcript_item_id: projectionTranscriptItemId,
+                idempotency_key: `tool:${toolEventIdentity}`,
+                source_hash: `tool:${toolEventIdentity}`,
+                source_event_time: row.event_time,
+                captured_at: row.observed_at,
+                presentation_policy_key:
+                  projectionPolicy.presentation.policyKey,
+                presentation_policy_revision:
+                  projectionPolicy.presentation.policyRevision,
+                presentation_mode: projectionPolicy.presentation.mode,
+                presentation_renderer: projectionPolicy.presentation.renderer
+              };
+              if (explicitName == null && callId) {
+                const request = {
+                  write: toolWrite,
+                  owner: row.owner_user_id,
+                  callId
+                };
+                if (pendingTools) pendingToolNames.push(request);
+                else await resolveLinkedToolNames(pool, [request]);
+              }
+              const persist = async () => {
+                const inserted = await runDisplayRowUpsert<{
+                  id: string;
+                  inserted: boolean;
+                }>(
+                  "koed_projection_tool",
+                  `
 	              with existing as (
 	                update tool_events
                 set
@@ -6224,86 +7184,82 @@ export const createMemorySourceRepository = (
               select * from fallback
               limit 1
             `,
-                [
-                  row.session_id,
-                  row.turn_id,
-                  ownerUserId,
-                  row.visibility,
-                  conversationItemToolName(
-                    raw,
-                    metadata,
-                    toolCall,
-                    linkedToolName
-                  ),
-                  jsonbParam(toolInputForStorage),
-                  jsonbParam(toolResponseForStorage),
-                  stringField(metadata, "status") ?? null,
-                  conversationSourceRuntime(row.source_kind, row.metadata),
-                  captureMethodForConversationItem({
-                    sourceTransport: row.source_transport
-                  }),
-                  projectionTranscriptItemId,
-                  `tool:${toolEventIdentity}`,
-                  `tool:${toolEventIdentity}`,
-                  row.event_time,
-                  row.observed_at,
-                  projectionPolicy.presentation.policyKey,
-                  projectionPolicy.presentation.policyRevision,
-                  projectionPolicy.presentation.mode,
-                  projectionPolicy.presentation.renderer
-                ],
-                async (client, toolEvent) => {
-                  if (toolInput !== null && toolInput !== undefined) {
-                    await upsertEncryptedFieldPayloadWithClient(
-                      client,
-                      { userId: ownerUserId },
-                      options.envelopeEncryptionProvider!,
-                      {
-                        sourceTable: "tool_events",
-                        sourceId: toolEvent.id,
-                        sourceColumn: "tool_input",
-                        plaintext: toolInput,
-                        rowFamily: "tool_event",
-                        scope: {
-                          tenantId: ownerUserId,
-                          projectId: row.session_project_id,
-                          objectClass: "tool_event"
-                        },
-                        aad: {
-                          sessionId: row.session_id,
-                          transcriptItemId: projectionTranscriptItemId
+                  [
+                    toolWrite.session_id,
+                    toolWrite.turn_id,
+                    toolWrite.owner_user_id,
+                    toolWrite.visibility,
+                    toolWrite.tool_name,
+                    jsonbParam(toolWrite.tool_input),
+                    jsonbParam(toolWrite.tool_response),
+                    toolWrite.status,
+                    toolWrite.source_runtime,
+                    toolWrite.capture_method,
+                    toolWrite.transcript_item_id,
+                    toolWrite.idempotency_key,
+                    toolWrite.source_hash,
+                    toolWrite.source_event_time,
+                    toolWrite.captured_at,
+                    toolWrite.presentation_policy_key,
+                    toolWrite.presentation_policy_revision,
+                    toolWrite.presentation_mode,
+                    toolWrite.presentation_renderer
+                  ],
+                  async (client, toolEvent) => {
+                    if (toolInput !== null && toolInput !== undefined) {
+                      await upsertEncryptedFieldPayloadWithClient(
+                        client,
+                        { userId: ownerUserId },
+                        options.envelopeEncryptionProvider!,
+                        {
+                          sourceTable: "tool_events",
+                          sourceId: toolEvent.id,
+                          sourceColumn: "tool_input",
+                          plaintext: toolInput,
+                          rowFamily: "tool_event",
+                          scope: {
+                            tenantId: ownerUserId,
+                            projectId: row.session_project_id,
+                            objectClass: "tool_event"
+                          },
+                          aad: {
+                            sessionId: row.session_id,
+                            transcriptItemId: projectionTranscriptItemId
+                          }
                         }
-                      }
-                    );
-                  }
-                  if (toolResponse !== null && toolResponse !== undefined) {
-                    await upsertEncryptedFieldPayloadWithClient(
-                      client,
-                      { userId: ownerUserId },
-                      options.envelopeEncryptionProvider!,
-                      {
-                        sourceTable: "tool_events",
-                        sourceId: toolEvent.id,
-                        sourceColumn: "tool_response",
-                        plaintext: toolResponse,
-                        rowFamily: "tool_event",
-                        scope: {
-                          tenantId: ownerUserId,
-                          projectId: row.session_project_id,
-                          objectClass: "tool_event"
-                        },
-                        aad: {
-                          sessionId: row.session_id,
-                          transcriptItemId: projectionTranscriptItemId
+                      );
+                    }
+                    if (toolResponse !== null && toolResponse !== undefined) {
+                      await upsertEncryptedFieldPayloadWithClient(
+                        client,
+                        { userId: ownerUserId },
+                        options.envelopeEncryptionProvider!,
+                        {
+                          sourceTable: "tool_events",
+                          sourceId: toolEvent.id,
+                          sourceColumn: "tool_response",
+                          plaintext: toolResponse,
+                          rowFamily: "tool_event",
+                          scope: {
+                            tenantId: ownerUserId,
+                            projectId: row.session_project_id,
+                            objectClass: "tool_event"
+                          },
+                          aad: {
+                            sessionId: row.session_id,
+                            transcriptItemId: projectionTranscriptItemId
+                          }
                         }
-                      }
-                    );
+                      );
+                    }
                   }
+                );
+                if (inserted.rows.some((toolEvent) => toolEvent.inserted)) {
+                  result.toolEventsCreated += 1;
                 }
-              );
-              if (inserted.rows.some((toolEvent) => toolEvent.inserted)) {
-                result.toolEventsCreated += 1;
-              }
+              };
+              if (pendingTools) pendingTools.push({ row: toolWrite, persist });
+              else await persist();
             }
 
             if (presentationOnly) {
@@ -6368,11 +7324,41 @@ export const createMemorySourceRepository = (
             await markProjectionError(sourceIds, error);
           }
         }
+        await flushMessages();
+        if (pendingTools?.length) {
+          try {
+            await resolveLinkedToolNames(pool, pendingToolNames);
+            const count = await insertHistoricalToolPairs(
+              pool,
+              pendingTools.map((tool) => tool.row)
+            );
+            if (count !== null) {
+              result.toolEventsCreated += count;
+            } else {
+              for (const tool of pendingTools) await tool.persist();
+            }
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical tool writes", {
+              cause: error
+            });
+          }
+        }
         if (!presentationOnly) await flushStaleAgentBundles();
+        if (batchStatuses && projectedStatusSourceIds.size > 0) {
+          const sourceIds = [...projectedStatusSourceIds];
+          try {
+            await writeProjected(sourceIds);
+            result.rawItemsProjected = sourceIds.length;
+          } catch (error) {
+            // Preserve the same interruption and isolation rules as immediate writes.
+            await markProjectionError(sourceIds, error);
+          }
+        }
         const waitingSourceIds = [...waitingForAgentSealSourceIds].filter(
           (sourceId) => !projectedStatusSourceIds.has(sourceId)
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
+        await flushEvents();
         if (!presentationOnly) {
           const staleMs = projectionAgentTurnStaleMs();
           for (const bundle of pendingAgentBundles.values()) {
@@ -6404,7 +7390,10 @@ export const createMemorySourceRepository = (
             [
               waitingSourceIds,
               uniqueOrderedStrings([
-                ...rows.rows.map((row) => row.id),
+                // Do not clear seal marks or wait on rows in deferred units.
+                ...(skipLocked
+                  ? visitedSourceIds
+                  : rows.rows.map((row) => row.id)),
                 ...waitingSourceIds
               ])
             ]
@@ -6412,6 +7401,15 @@ export const createMemorySourceRepository = (
           if (workClass === "historical_import_backfill") {
             result.rawItemsNewlyWaitingForAgentSeal =
               marks.rows[0]?.newly_waiting ?? 0;
+          }
+        }
+        if (pendingUsage.length) {
+          try {
+            await insertProjectedUsage(pool, actor, pendingUsage);
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical usage", {
+              cause: error
+            });
           }
         }
         const finalPolicyState = await projectionCoordinatorClient.query<{
@@ -6448,6 +7446,19 @@ export const createMemorySourceRepository = (
               code: "conversation_presentation_policy_changed"
             }
           );
+        }
+        if (historicalBatch && result.memoryEventScopes.length) {
+          try {
+            await writeProjectionOutbox(
+              pool,
+              actor.userId,
+              result.memoryEventScopes
+            );
+          } catch (error) {
+            throw new RetryProjectionItems("Retry event dispatch", {
+              cause: error
+            });
+          }
         }
         if (
           input.includeProgressedSessionIds &&
@@ -6496,7 +7507,32 @@ export const createMemorySourceRepository = (
         pending_memory_event_generations: string[];
       }>(
         `
-          with pending_events as (
+          -- Exclude covered events before inspecting payloads and evidence.
+          -- Keep both stages in the same snapshot: invalidating a leaf must
+          -- immediately make its events eligible for a new dispatch.
+          with uncovered as (
+            select me.id, me.owner_user_id, me.session_id, me.visibility,
+              me.captured_at, me.payload
+            from memory_events me
+            where me.visibility = 'personal'
+              and me.owner_user_id is not null
+              and ($2::uuid is null or me.owner_user_id = $2)
+              and me.invalidated_at is null
+              and me.personal_deleted_at is null
+              and me.include_in_lcm
+              and not exists (
+                select 1
+                from memory_node_sources mns
+                join memory_nodes mn on mn.id = mns.memory_node_id
+                where mns.memory_event_id = me.id
+                  and mn.kind = 'leaf'
+                  and mn.invalidated_at is null
+                  and mn.personal_deleted_at is null
+              )
+            -- Keep eligibility checks outside the coverage scan without
+            -- forcing PostgreSQL to spool every uncovered payload to disk.
+            offset 0
+          ), pending_events as (
             select
               me.owner_user_id,
               me.visibility,
@@ -6518,21 +7554,21 @@ export const createMemorySourceRepository = (
                   coalesce(processing.work_class, 'normal_embedding_lcm')
                 order by me.captured_at asc, me.id asc
               ) as pending_rank
-            from memory_events me
+            from uncovered me
+            -- Keep the per-event expression separate so PostgreSQL does not
+            -- extract the same metadata again for each approval check.
+            cross join lateral (
+              select coalesce(me.payload -> 'metadata','{}'::jsonb) as metadata
+              offset 0
+            ) activity
             left join conversation_projection_processing_outbox processing
               on processing.event_id = me.id
-            where me.visibility = 'personal'
-              and me.owner_user_id is not null
-              and ($2::uuid is null or me.owner_user_id = $2)
-              and ($3::text is null or coalesce(
+            where ($3::text is null or coalesce(
                 processing.work_class,
                 'normal_embedding_lcm'
               ) = $3)
-              and me.invalidated_at is null
-            and pds_session_recall_ready(me.session_id)
-              and me.personal_deleted_at is null
-              and me.include_in_lcm = true
-              and ${semanticMemoryEventEligibleSql("me")}
+              and pds_session_recall_ready(me.session_id)
+              and ${semanticMemoryEventEligibleSql("me", "dispatch")}
               and (
                 not exists (
                   select 1
@@ -6547,15 +7583,6 @@ export const createMemorySourceRepository = (
                     and source_authority.replica_role = 'origin_local'
                     and source_authority.lifecycle = 'active'
                 )
-              )
-              and not exists (
-                select 1
-                from memory_node_sources mns
-                join memory_nodes mn on mn.id = mns.memory_node_id
-                where mns.memory_event_id = me.id
-                  and mn.kind = 'leaf'
-                  and mn.invalidated_at is null
-                  and mn.personal_deleted_at is null
               )
           )
           select
@@ -6613,6 +7640,36 @@ export const createMemorySourceRepository = (
     async listConversationProjectionActors(input = {}) {
       const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
       const workClass = input.workClass ?? null;
+      if (workClass === "historical_import_backfill") {
+        // Only the first eligible row in each session can affect actor order.
+        const result = await pool.query<{ user_id: string }>(
+          `select owner_user_id as user_id from (
+            select b.owner_user_id, oldest.observed_at
+            from historical_projection_backlog b
+            join sessions s on s.id = b.session_id
+            cross join lateral (
+              select ci.observed_at from conversation_items ci
+              where ci.owner_user_id = b.owner_user_id and ci.session_id = b.session_id
+                and ci.visibility = b.visibility
+                and ci.projection_work_class = 'historical_import_backfill'
+                and ci.projection_status in ('pending','error')
+                and ci.memory_excluded_at is null and ci.personal_deleted_at is null
+              order by ci.observed_at limit 1
+            ) oldest
+            where b.visibility = 'personal' and b.pending_rows > 0
+              and s.invalidated_at is null and s.personal_deleted_at is null
+            union all
+            select owner_user_id, observed_at from conversation_items
+            where session_id is null and visibility = 'personal' and owner_user_id is not null
+              and projection_work_class = 'historical_import_backfill'
+              and projection_status in ('pending','error')
+              and memory_excluded_at is null and personal_deleted_at is null
+          ) eligible
+          group by owner_user_id order by min(observed_at), owner_user_id limit $1`,
+          [limit]
+        );
+        return result.rows.map((row) => ({ userId: row.user_id }));
+      }
       const result = await pool.query<{ user_id: string }>(
         `
         select user_id
@@ -6653,7 +7710,25 @@ export const createMemorySourceRepository = (
         historical_import_bytes: string;
       }>(
         `
-        with backlog_items as (
+        with historical as (
+          select b.pending_rows, b.pending_bytes
+          from historical_projection_backlog b
+          join sessions s on s.id = b.session_id
+          where s.invalidated_at is null and s.personal_deleted_at is null
+          union all
+          select 1, octet_length(raw_json::text)::bigint
+            + octet_length(coalesce(raw_text, ''))
+            + octet_length(coalesce(transport_chunk_text, ''))
+          from conversation_items
+          where session_id is null
+            and projection_work_class = 'historical_import_backfill'
+            and projection_status in ('pending', 'error')
+            and memory_excluded_at is null and personal_deleted_at is null
+        ), historical_totals as (
+          select coalesce(sum(pending_rows), 0)::text as rows,
+                 coalesce(sum(pending_bytes), 0)::text as bytes
+          from historical
+        ), backlog_items as (
           select
             ci.owner_user_id,
             ci.visibility,
@@ -6665,20 +7740,11 @@ export const createMemorySourceRepository = (
             ci.projection_work_class,
             ci.projection_status,
             coalesce(ci.event_time, ci.observed_at) as activity_at,
-            (
-              ci.projection_work_class = 'live_capture_projection'
-              and ci.agent_seal_waiting_at is not null
-            ) as waits_for_agent_seal,
-            case
-              when ci.projection_work_class = 'historical_import_backfill'
-                then octet_length(ci.raw_json::text)
-                  + octet_length(coalesce(ci.raw_text, ''))
-                  + octet_length(coalesce(ci.transport_chunk_text, ''))
-              else 0
-            end as historical_bytes
+            ci.agent_seal_waiting_at is not null as waits_for_agent_seal
           from conversation_items ci
           left join sessions s on s.id = ci.session_id
           where ci.projection_status in ('pending', 'error')
+            and ci.projection_work_class = 'live_capture_projection'
             and ci.memory_excluded_at is null
             and ci.personal_deleted_at is null
             and (
@@ -6732,11 +7798,8 @@ export const createMemorySourceRepository = (
           count(*) filter (
             where t.boundary_session is not null
           )::text as parked_live_projection_rows,
-          count(*) filter (
-            where bi.projection_work_class = 'historical_import_backfill'
-          )::text as historical_import_rows,
-          coalesce(sum(bi.historical_bytes), 0)::text
-            as historical_import_bytes
+          (select rows from historical_totals) as historical_import_rows,
+          (select bytes from historical_totals) as historical_import_bytes
         from backlog_items bi
         left join open_live_turns t
           on bi.waits_for_agent_seal
@@ -8687,7 +9750,7 @@ export const createMemorySourceRepository = (
       };
     },
 
-    async listSourcesNeedingEmbeddings(limit = 100) {
+    async listSourcesNeedingEmbeddings(limit = 100, options) {
       const embeddingModelConfig = resolveSupportedEmbeddingModelConfig(
         process.env.EMBEDDING_MODEL
       );
@@ -8763,6 +9826,15 @@ export const createMemorySourceRepository = (
           left join conversation_projection_processing_outbox processing
             on processing.event_id = me.id
           where me.invalidated_at is null
+            -- Reconciliation uses the same key as the durable local outbox.
+            -- Only skip jobs the local queue still owns, before applying LIMIT.
+            and not exists (
+              select 1 from local_work_queue queued
+              where queued.queue_name = $6::text
+                and processing.event_id is not null
+                and queued.job_key = 'projection-embed-' || me.id::text
+                and queued.status in ('pending', 'active')
+            )
             and pds_session_recall_ready(me.session_id)
             and me.personal_deleted_at is null
             and ${semanticMemoryEventEligibleSql("me")}
@@ -8916,7 +9988,8 @@ export const createMemorySourceRepository = (
           localEmbeddingDimensions(),
           localEmbeddingVersion(),
           limit,
-          portableEmbeddingContractHash
+          portableEmbeddingContractHash,
+          options?.localProjectionQueue ?? null
         ]
       );
 
@@ -11191,365 +12264,7 @@ export const createMemorySourceRepository = (
       });
     },
 
-    async createMemoryEvent(actor, input) {
-      if (input.sessionId) {
-        const visibleSession = await pool.query<{ id: string }>(
-          `
-          select s.id
-          from sessions s
-          where s.id = $2
-            and s.invalidated_at is null
-            and s.personal_deleted_at is null
-            and s.visibility = 'personal'
-            and s.owner_user_id = $1
-            and coalesce((s.metadata->>'syncReplica')::boolean, false) = false
-          limit 1
-        `,
-          [actor.userId, input.sessionId]
-        );
-        if (visibleSession.rowCount === 0) {
-          throw new Error(
-            "Session not found or not visible; synchronized replica is read-only"
-          );
-        }
-      }
-
-      const ownerUserId = actor.userId;
-      const payload: MemoryEventPayload = {
-        actor: input.actor,
-        content: input.content,
-        metadata: input.metadata ?? {},
-        rawEventType: input.rawEventType,
-        projectId: input.projectId
-      };
-      const suppressPlaintextPayload =
-        managedCloudPlaintextMemoryPayloadsDisabled() ||
-        input.rawEventType === "personal_note_revision";
-      if (suppressPlaintextPayload && !options.envelopeEncryptionProvider) {
-        throw new Error(
-          "Envelope encryption provider is required when plaintext Memory Event payload storage is disabled"
-        );
-      }
-      const payloadForStorage = suppressPlaintextPayload
-        ? redactMemoryEventPayloadForPlaintextStorage(payload)
-        : payload;
-      const rawConversationItemIds = rawConversationItemIdsFromMetadata(
-        input.metadata
-      );
-      const capturedAt = input.capturedAt ? new Date(input.capturedAt) : null;
-      if (capturedAt && Number.isNaN(capturedAt.getTime())) {
-        throw new Error("capturedAt must be a valid timestamp");
-      }
-      const sourceEventTime = input.sourceEventTime
-        ? new Date(input.sourceEventTime)
-        : null;
-      if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
-        throw new Error("sourceEventTime must be a valid timestamp");
-      }
-      const tokenCountResult = countTokensForModel(input.content, {
-        model: input.tokenModel ?? "gpt-5.4-mini"
-      });
-      const tokenCount = tokenCountResult.tokens;
-      const includeInEmbedding = input.metadata?.includeInEmbedding !== false;
-      const includeInLcm = input.metadata?.includeInLcm !== false;
-      const projectionPolicyKey =
-        stringField(input.metadata ?? {}, "projectionPolicyKey") ?? null;
-      const projectionPolicyRevision =
-        numberField(input.metadata ?? {}, "projectionPolicyRevision") ?? null;
-      const projectionAlgorithmVersion =
-        stringField(input.metadata ?? {}, "projectionVersion") ?? null;
-      const tokenCounter = tokenCounterIdentity(tokenCountResult);
-      const previousProjection =
-        input.idempotencyKey?.startsWith("projection:") === true
-          ? (
-              await pool.query<{ id: string; source_hash: string | null }>(
-                `
-                  select id, source_hash
-                  from memory_events
-                  where owner_user_id = $1
-                    and visibility = $2::visibility_scope
-                    and idempotency_key = $3
-                    and invalidated_at is null
-                  limit 1
-                `,
-                [ownerUserId, input.visibility, input.idempotencyKey]
-              )
-            ).rows[0]
-          : undefined;
-
-      type MemoryEventRow = {
-        id: string;
-        owner_user_id: string | null;
-        visibility: Visibility;
-        event_type: MemoryEventType;
-        session_id: string | null;
-        turn_id: string | null;
-        token_count: number | null;
-        seal_reason: string | null;
-        payload: MemoryEventPayload;
-        created_at: Date;
-      };
-
-      const persistMemoryEventEncryptedPayload = async (
-        row: MemoryEventRow,
-        plaintextPayload: MemoryEventPayload,
-        client: pg.Pool | pg.PoolClient = pool
-      ): Promise<void> => {
-        if (!options.envelopeEncryptionProvider) {
-          return;
-        }
-        await upsertEncryptedFieldPayloadWithClient(
-          client,
-          { userId: ownerUserId },
-          options.envelopeEncryptionProvider,
-          {
-            sourceTable: "memory_events",
-            sourceId: row.id,
-            sourceColumn: "payload",
-            plaintext: plaintextPayload,
-            rowFamily: "memory_event",
-            scope: {
-              tenantId: ownerUserId,
-              projectId:
-                typeof plaintextPayload.projectId === "string"
-                  ? plaintextPayload.projectId
-                  : null,
-              objectClass: "memory_event"
-            },
-            aad: {
-              eventType: row.event_type,
-              sessionId: row.session_id,
-              turnId: row.turn_id,
-              actor: plaintextPayload.actor
-            }
-          }
-        );
-      };
-
-      const upsertMemoryEventSql = `
-      with refreshed as (
-        update memory_events
-        set
-          source_runtime = $5,
-          capture_method = $6,
-          session_id = coalesce($7, memory_events.session_id),
-          turn_id = coalesce($8, memory_events.turn_id),
-          source_hash = $10,
-          payload = $11,
-          include_in_embedding = $17,
-          include_in_lcm = $18,
-          projection_policy_key = $19,
-          projection_policy_revision = $20,
-          projection_algorithm_version = $21,
-          token_counter = $22,
-          token_count = $12,
-          seal_reason = coalesce($13, memory_events.seal_reason),
-          captured_at = coalesce($14::timestamptz, now()),
-          source_event_time = coalesce($15, memory_events.source_event_time),
-          source_sequence = coalesce($16, memory_events.source_sequence),
-          invalidated_at = null,
-          invalidation_reason = null,
-          updated_at = now()
-        where $9::text like 'projection:%'
-          and memory_events.idempotency_key = $9
-          and memory_events.visibility = $3::visibility_scope
-          and memory_events.owner_user_id = $2
-        returning
-          id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, payload, created_at
-      ),
-      inserted as (
-        insert into memory_events (
-          actor_user_id,
-          owner_user_id,
-          visibility,
-          event_type,
-          source_runtime,
-          capture_method,
-          session_id,
-          turn_id,
-          idempotency_key,
-          source_hash,
-          payload,
-          include_in_embedding,
-          include_in_lcm,
-          projection_policy_key,
-          projection_policy_revision,
-          projection_algorithm_version,
-          token_counter,
-          token_count,
-          seal_reason,
-          captured_at,
-          source_event_time,
-          source_sequence
-        )
-        select
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $17, $18, $19, $20, $21, $22, $12, $13,
-          coalesce($14::timestamptz, now()), $15, $16
-        where not exists (select 1 from refreshed)
-        on conflict do nothing
-        returning
-          id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, payload, created_at
-      )
-      select * from refreshed
-      union all
-      select * from inserted
-    `;
-      const upsertMemoryEventParams = [
-        actor.userId,
-        ownerUserId,
-        input.visibility,
-        input.eventType,
-        input.sourceRuntime ?? null,
-        input.captureMethod ?? "mcp",
-        input.sessionId ?? null,
-        input.turnId ?? null,
-        input.idempotencyKey ?? null,
-        input.sourceHash ?? null,
-        payloadForStorage,
-        tokenCount,
-        input.sealReason ?? null,
-        capturedAt,
-        sourceEventTime,
-        input.sourceSequence ?? null,
-        includeInEmbedding,
-        includeInLcm,
-        projectionPolicyKey,
-        projectionPolicyRevision,
-        projectionAlgorithmVersion,
-        tokenCounter
-      ];
-
-      const upsertedRow = suppressPlaintextPayload
-        ? await (async (): Promise<MemoryEventRow | undefined> => {
-            const client = await pool.connect();
-            try {
-              await client.query("begin");
-              const result = await client.query<MemoryEventRow>(
-                upsertMemoryEventSql,
-                upsertMemoryEventParams
-              );
-              const row = result.rows[0];
-              if (row) {
-                await persistMemoryEventEncryptedPayload(row, payload, client);
-              }
-              await client.query("commit");
-              return row;
-            } catch (error) {
-              await client.query("rollback");
-              throw error;
-            } finally {
-              client.release();
-            }
-          })()
-        : await (async (): Promise<MemoryEventRow | undefined> => {
-            const result = await pool.query<MemoryEventRow>(
-              upsertMemoryEventSql,
-              upsertMemoryEventParams
-            );
-            const row = result.rows[0];
-            if (row) {
-              await persistMemoryEventEncryptedPayload(row, payload);
-            }
-            return row;
-          })();
-
-      const insertedRow = upsertedRow;
-      if (insertedRow) {
-        if (
-          previousProjection &&
-          previousProjection.id === insertedRow.id &&
-          previousProjection.source_hash !== (input.sourceHash ?? null)
-        ) {
-          await invalidateDerivedMemoryForMemoryEvents(pool, [insertedRow.id]);
-        }
-        const hydratedRow = {
-          ...insertedRow,
-          payload
-        };
-        await linkMemoryEventSources(
-          pool,
-          insertedRow.id,
-          rawConversationItemIds
-        );
-        await applyProvisionalCapturedSessionTitle(pool, {
-          ownerUserId,
-          sessionId: insertedRow.session_id,
-          actor: input.actor,
-          content: input.content,
-          metadata: input.metadata
-        });
-        return mapMemoryEvent(hydratedRow);
-      }
-
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const duplicate = await pool.query<MemoryEventRow>(
-          `
-          select
-            me.id, me.owner_user_id, me.visibility, me.event_type,
-            me.session_id, me.turn_id, me.token_count, me.seal_reason,
-            me.payload, me.created_at
-          from memory_events me
-          where (
-              ($2::text is not null and me.idempotency_key = $2)
-              or ($3::text is not null and me.source_hash = $3)
-            )
-            and me.visibility = 'personal'
-            and me.owner_user_id = $1
-          order by
-            case
-              when $2::text is not null and me.idempotency_key = $2 then 0
-              when $3::text is not null and me.source_hash = $3 then 1
-              else 2
-            end,
-            me.created_at desc
-          limit 1
-        `,
-          [actor.userId, input.idempotencyKey ?? null, input.sourceHash ?? null]
-        );
-        const duplicateRow = duplicate.rows[0];
-        if (duplicateRow) {
-          const duplicatePayload =
-            duplicateRow.payload.contentEncrypted === true
-              ? ((await decryptAuthorizedMemoryEventPayload(
-                  pool,
-                  await resolveMemoryEventEncryptionProvider(duplicateRow.id),
-                  {
-                    ownerUserId: duplicateRow.owner_user_id,
-                    memoryEventId: duplicateRow.id
-                  }
-                )) ?? payload)
-              : duplicateRow.payload;
-          await linkMemoryEventSources(
-            pool,
-            duplicateRow.id,
-            rawConversationItemIds
-          );
-          await persistMemoryEventEncryptedPayload(
-            duplicateRow,
-            duplicatePayload
-          );
-          return mapMemoryEvent({
-            ...duplicateRow,
-            payload: duplicatePayload
-          });
-        }
-        if (attempt < 2) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, 10 * (attempt + 1))
-          );
-        }
-      }
-
-      throw Object.assign(
-        new Error(
-          "Duplicate memory event conflicts with memory outside caller visibility"
-        ),
-        { statusCode: 409 }
-      );
-    },
+    createMemoryEvent: (actor, input) => writeMemoryEvent(actor, input),
 
     async searchMemoryNodes(actor, input) {
       const projected = projectPersonalSelectionQuery(actor.userId, input);
@@ -11674,6 +12389,8 @@ export const createMemorySourceRepository = (
         source_chunk_index: number;
         source_chunk_count: number;
         repository_contexts?: unknown[];
+        selected_repository_contexts?: unknown[];
+        source_link_count?: number;
         candidate_pool?: "global" | "current";
         observed_references?: MemorySearchResult["citation"][];
         summary_representation?: "complete_summary" | "filtered_sources";
@@ -11682,7 +12399,9 @@ export const createMemorySourceRepository = (
         name: RetrievalStageName;
         rows: VectorRow[];
         durationMs: number;
+        candidateRetryDurationMs?: number;
         parentNodeIds?: string[];
+        cancelled?: true;
       };
       const stageDiagnostics: NonNullable<RetrievalMetadata["stages"]> = [];
       const stagePriority: Record<RetrievalStageName, number> = {
@@ -11824,12 +12543,40 @@ export const createMemorySourceRepository = (
         }
         return rows;
       };
+      const primaryEvidenceRows = (
+        rowsByStage: (stage: RetrievalStageName) => VectorRow[]
+      ) => [
+        ...selectStageRowsForEvidence(
+          "rollup_search",
+          rowsByStage("rollup_search")
+        ),
+        ...rowsByStage("scoped_leaf_search"),
+        ...rowsByStage("leaf_search"),
+        ...rowsByStage("curated_memory_search"),
+        ...rowsByStage("fresh_pending_search")
+      ];
+      const aboveThreshold = (stage: StageResult) =>
+        stage.rows.filter(
+          (row) => Number(row.score) >= scoreThresholds[stage.name]
+        );
+      const searchResultText = (row: VectorRow) =>
+        (row.source_type === "memory_node"
+          ? row.summary_text
+          : codexIdePromptUserText(row.summary_text)
+        ).trim();
+      const searchResultKey = (row: VectorRow, text: string) =>
+        searchDomain === "global" || row.source_type === "memory_node"
+          ? canonicalGlobalCandidateKey(row)
+          : input.includeEventContext || !text
+            ? `${row.source_type}:${row.source_id}`
+            : `${row.visibility}:${text.toLowerCase()}`;
       const hydrateSearchRows = async (
-        rows: VectorRow[]
+        rows: VectorRow[],
+        read: DatabaseRead
       ): Promise<VectorRow[]> => {
         hydrationCount += rows.length;
         const authorizedRaw = await authorizedPersonalRawEvidence(
-          pool,
+          read,
           personalSourceSelection,
           rows,
           sourceAfter,
@@ -11844,7 +12591,7 @@ export const createMemorySourceRepository = (
         )
           databaseReads += 1;
         const authorizedDerived = await authorizedPersonalDerivedEvidence(
-          pool,
+          read,
           personalSourceSelection,
           rows,
           sourceAfter,
@@ -11930,7 +12677,7 @@ export const createMemorySourceRepository = (
                 );
               }
               const sourceText = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: row.owner_user_id,
@@ -11958,7 +12705,7 @@ export const createMemorySourceRepository = (
                 );
               }
               const summaryText = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: hydrated.owner_user_id,
@@ -11991,7 +12738,7 @@ export const createMemorySourceRepository = (
                 );
               }
               structuredSummary = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: hydrated.owner_user_id,
@@ -12052,9 +12799,11 @@ export const createMemorySourceRepository = (
             const runStage = async (
               stage: RetrievalStageName,
               limit: number,
-              parentNodeIds: string[] = []
+              parentNodeIds: string[] = [],
+              signal?: AbortSignal
             ): Promise<StageResult> => {
               const started = Date.now();
+              const read = signal ? cancellableRead(pool, signal) : pool;
               // Cost follows the requested operation, not stage over-fetching.
               const pools = planRepositorySearch({
                 retrievalScope: "personal",
@@ -12066,7 +12815,6 @@ export const createMemorySourceRepository = (
                 maxSearchPasses: input.maxSearchPasses
               });
               if (pools.current > 0) searchPasses = 2;
-              databaseReads += 1;
               // Admit summary generations, then retain their chunks as citations.
               const candidates = personalSearchCandidatesSql(
                 searchDomain,
@@ -12078,14 +12826,68 @@ export const createMemorySourceRepository = (
                 searchDomain === "global" ||
                 candidates.summaryStage ||
                 checkCoverage;
-              // Only qualified rows get a distance. Retain a single coverage
-              // flag even if no vector qualifies, without returning excluded
-              // content or allowing unsupported replicas to consume a slot.
-              const vectorResult = await pool.query<
-                VectorRow & { missing_coverage?: boolean }
-              >(
-                `
-              with ${candidates.ctes} ${checkCoverage ? "authorised" : "candidates"} as (
+              const useRawFallbackPlan =
+                stage === "raw_fallback_search" &&
+                (searchDomain === "project" ||
+                  (searchDomain === "global" && pools.current === 0));
+              const queryCandidates = (optimizeRawFallback: boolean) => {
+                databaseReads += 1;
+                // The same Project membership check applies to every chunk of
+                // every source in a Captured Session.
+                // A current-repository pool uses provenance to admit candidates.
+                // Otherwise resolve provenance only for the selected Global rows.
+                const deferRepositoryContext =
+                  optimizeRawFallback &&
+                  !checkCoverage &&
+                  searchDomain === "global";
+                const selectedSessions = optimizeRawFallback
+                  ? `selected_raw_sessions as materialized (
+                    select scoped_session.id from sessions scoped_session
+                    where ${personalSourceSelectionSql("scoped_session", "$14")}
+                  ),`
+                  : "";
+                const selectedSourceSession = (
+                  alias: "ev_session" | "msg_session"
+                ) => {
+                  if (!optimizeRawFallback)
+                    return personalSourceSelectionSql(alias, "$14");
+                  const selected = `${alias}.id in (select id from selected_raw_sessions)`;
+                  // NULL IN an empty set is false. Global recall admits
+                  // standalone sources even when there are no eligible sessions.
+                  return searchDomain === "global"
+                    ? `(${alias}.id is null or ${selected})`
+                    : `coalesce(${selected}, false)`;
+                };
+                const eligibleEvents = deferRepositoryContext
+                  ? `eligible_raw_events as materialized (
+                      select ev.id from memory_events ev
+                      where ev.owner_user_id = $1 and ev.visibility = 'personal'
+                        and ev.invalidated_at is null and ev.personal_deleted_at is null
+                        and ev.include_in_embedding = true
+                        and (${semanticMemoryEventEligibleSql("ev")})
+                    ),`
+                  : "";
+                const eligibleEvent = deferRepositoryContext
+                  ? "ev.id in (select id from eligible_raw_events)"
+                  : semanticMemoryEventEligibleSql("ev");
+                // Each embedding references exactly one source. Separate the
+                // lookups so the event arm can use its source-link index.
+                const sourceLinksJoin = optimizeRawFallback
+                  ? `left join lateral (
+                    select memory_node_id, (count(*) over ())::integer as source_link_count
+                    from (
+                      select link.memory_node_id from memory_node_sources link
+                      where me.memory_event_id is not null and link.memory_event_id = me.memory_event_id
+                      union all
+                      select link.memory_node_id from memory_node_sources link
+                      where me.message_id is not null and link.message_id = me.message_id
+                    ) links
+                    offset 0
+                  ) mns on true`
+                  : "left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id";
+                return read.query<VectorRow & { missing_coverage?: boolean }>(
+                  `
+              with ${selectedSessions}${eligibleEvents}${candidates.ctes} ${checkCoverage ? "authorised" : "candidates"} as (
                 select
                   coalesce(cma.id, mns.memory_node_id, me.memory_node_id, me.memory_event_id, me.message_id) as id,
                   me.id::text as embedding_id,
@@ -12164,7 +12966,8 @@ export const createMemorySourceRepository = (
                     case when me.memory_node_id is not null then 1 else coalesce(me.source_chunk_count, 1) end,
                     case when me.memory_node_id is not null then mn.summary_embedding_revision else null end
                   ) as candidate_key,
-                  ${candidates.repositoryContexts} as repository_contexts
+                  ${optimizeRawFallback ? "mns.source_link_count," : ""}
+                  ${deferRepositoryContext ? "null::jsonb" : candidates.repositoryContexts} as repository_contexts
                 from ${candidates.from}
                 ${checkCoverage ? "left" : ""} join ${embeddingTable} v on v.memory_embedding_id = me.id
                 left join memory_nodes mn on mn.id = me.memory_node_id and mn.invalidated_at is null and mn.personal_deleted_at is null
@@ -12176,17 +12979,17 @@ export const createMemorySourceRepository = (
                  and cma.suppressed_at is null
                  and (cma.expires_at is null or cma.expires_at > now())
                 ${checkCoverage ? "left join curated_memory_topics cmt on cmt.id=cma.topic_id" : ""}
-                ${candidates.contextJoin}
+                ${deferRepositoryContext ? "" : candidates.contextJoin}
                 left join sessions ev_session on ev_session.id = ev.session_id
                 left join sessions msg_session on msg_session.id = msg.session_id
-                left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id
+                ${sourceLinksJoin}
                 left join memory_nodes linked_mn on linked_mn.id = mns.memory_node_id and linked_mn.invalidated_at is null and linked_mn.personal_deleted_at is null
                 where me.invalidated_at is null
-                  and (me.memory_event_id is null or (ev.owner_user_id=$1 and ev.visibility='personal' and ev.personal_deleted_at is null and ${personalSourceSelectionSql("ev_session", "$14")}))
-                  and (me.message_id is null or (msg.owner_user_id=$1 and msg.visibility='personal' and ${personalSourceSelectionSql("msg_session", "$14")}))
+                  and (me.memory_event_id is null or (ev.owner_user_id=$1 and ev.visibility='personal' and ev.personal_deleted_at is null and ${selectedSourceSession("ev_session")}))
+                  and (me.message_id is null or (msg.owner_user_id=$1 and msg.visibility='personal' and ${selectedSourceSession("msg_session")}))
                   and not (
                     me.memory_event_id is not null
-                    and not (${semanticMemoryEventEligibleSql("ev")})
+                    and not (${eligibleEvent})
                   )
                   and not (
                     me.message_id is not null
@@ -12273,6 +13076,7 @@ export const createMemorySourceRepository = (
                     )
                   )
               )
+              ${deferRepositoryContext ? ", selected_global_candidates as materialized (" : ""}
               ${
                 checkCoverage
                   ? `, producer_coverage as (
@@ -12336,30 +13140,71 @@ export const createMemorySourceRepository = (
                       where not coalesce(repository_scope_matches(context->'identity',$12::text),false))
                   order by score desc, created_at desc, source_id limit $13)`
                 }
-              ) pooled ${checkCoverage ? "on true" : ""} order by score desc, created_at desc, source_id
+              ) pooled ${checkCoverage ? "on true" : ""}
+              ${
+                deferRepositoryContext
+                  ? `)
+                     select pooled.*, resolved.contexts as selected_repository_contexts
+                     from selected_global_candidates pooled
+                     join lateral (
+                       select repo_context.contexts from memory_embeddings me
+                       left join memory_events ev on ev.id = me.memory_event_id
+                       left join messages msg on msg.id = me.message_id
+                       left join curated_memory_assertions cma on cma.id = me.curated_memory_assertion_id
+                       ${candidates.contextJoin}
+                       where me.id = pooled.embedding_id::uuid
+                       offset 0
+                     ) resolved on true`
+                  : ""
+              }
+              order by score desc, created_at desc, source_id
             `,
-                [
-                  actor.userId,
-                  visibility,
-                  vectorLiteral(queryVector),
-                  // Over-fetch Global by the current pool so overlap can be backfilled.
-                  pools.global + pools.current,
-                  embedded.model,
-                  embedded.dimensions,
-                  localEmbeddingVersion(),
-                  stage,
-                  sourceAfter,
-                  sourceBefore,
-                  parentNodeIds,
-                  currentRepositoryScope,
-                  pools.current,
-                  JSON.stringify(personalSourceSelection)
-                ]
-              );
+                  [
+                    actor.userId,
+                    visibility,
+                    vectorLiteral(queryVector),
+                    // Over-fetch Global by the current pool so overlap can be backfilled.
+                    pools.global + pools.current,
+                    embedded.model,
+                    embedded.dimensions,
+                    localEmbeddingVersion(),
+                    stage,
+                    sourceAfter,
+                    sourceBefore,
+                    parentNodeIds,
+                    currentRepositoryScope,
+                    pools.current,
+                    JSON.stringify(personalSourceSelection)
+                  ]
+                );
+              };
+              let vectorResult = await queryCandidates(useRawFallbackPlan);
+              let candidateRetryDurationMs: number | undefined;
+              // Multiple links for a raw source can tie on all ranking keys.
+              // Use the original plan to preserve which link becomes the
+              // primary citation when a selected source has that ambiguity.
+              if (
+                vectorResult.rows.some(
+                  (row) => (row.source_link_count ?? 0) > 1
+                )
+              ) {
+                const retryStarted = performance.now();
+                vectorResult = await queryCandidates(false);
+                candidateRetryDurationMs = Math.round(
+                  performance.now() - retryStarted
+                );
+              }
               const uniqueRows = new Map<string, VectorRow>();
-              for (const row of vectorResult.rows) {
-                if (row.missing_coverage) missingCoverage = true;
-                if (checkCoverage && !row.embedding_id) continue;
+              for (const candidate of vectorResult.rows) {
+                if (candidate.missing_coverage) missingCoverage = true;
+                if (checkCoverage && !candidate.embedding_id) continue;
+                const row = candidate.selected_repository_contexts
+                  ? {
+                      ...candidate,
+                      repository_contexts:
+                        candidate.selected_repository_contexts
+                    }
+                  : candidate;
                 const key = canonicalGlobalCandidateKey(row);
                 const previous = uniqueRows.get(key);
                 const reference: MemorySearchResult["citation"] = {
@@ -12429,12 +13274,15 @@ export const createMemorySourceRepository = (
                         summary_representation: "filtered_sources" as const
                       }
                     : row;
-                })
+                }),
+                read
               );
+              signal?.throwIfAborted();
               return {
                 name: stage,
                 rows,
                 durationMs: Date.now() - started,
+                candidateRetryDurationMs,
                 parentNodeIds
               };
             };
@@ -12505,46 +13353,95 @@ export const createMemorySourceRepository = (
             const runDefaultSemanticStages = async (): Promise<
               StageResult[]
             > => {
-              const [rollups, leaves, curated, fresh, rawFallback] =
-                await Promise.all([
-                  runStage("rollup_search", rollupCandidateLimit),
-                  runStage("leaf_search", leafCandidateLimit),
-                  runStage(
-                    "curated_memory_search",
-                    curatedMemoryCandidateLimit
-                  ),
-                  runStage("fresh_pending_search", freshCandidateLimit),
+              const rollups = runStage("rollup_search", rollupCandidateLimit);
+              const primary = Promise.all([
+                rollups,
+                runStage("leaf_search", leafCandidateLimit),
+                runStage("curated_memory_search", curatedMemoryCandidateLimit),
+                runStage("fresh_pending_search", freshCandidateLimit)
+              ] as const);
+              const scopedLeaves = rollups.then((result) =>
+                runScopedLeaves(
+                  requestedParentNodeIds.length > 0
+                    ? visibleParentNodeIds
+                    : result.rows
+                        .slice(0, rollupResultLimit)
+                        .map((row) => row.source_id)
+                )
+              );
+              // Fresh search excludes events represented by active leaves.
+              // Raw fallback must finish checking their embedding coverage.
+              if (scanOnly || checkCoverage || !rawFallbackEnabled) {
+                const [stages, scoped, raw] = await Promise.all([
+                  primary,
+                  scopedLeaves,
                   rawFallbackEnabled
                     ? runStage("raw_fallback_search", rawCandidateLimit)
-                    : Promise.resolve(skippedRawFallback)
+                    : skippedRawFallback
                 ]);
-              const selectedRollupIds =
-                requestedParentNodeIds.length > 0
-                  ? visibleParentNodeIds
-                  : rollups.rows
-                      .slice(0, rollupResultLimit)
-                      .map((row) => row.source_id);
-              const scopedLeaves = await runScopedLeaves(selectedRollupIds);
-              return [
-                rollups,
-                leaves,
-                curated,
-                fresh,
-                rawFallback,
-                scopedLeaves
-              ];
+                return [...stages, raw, scoped];
+              }
+
+              const controller = new AbortController();
+              const rawStarted = Date.now();
+              let rawFinished = false;
+              const raw = runStage(
+                "raw_fallback_search",
+                rawCandidateLimit,
+                [],
+                controller.signal
+              )
+                .then(
+                  (result) => ({ result }),
+                  (error: unknown) => ({ error })
+                )
+                .finally(() => {
+                  rawFinished = true;
+                });
+              try {
+                const [stages, scoped] = await Promise.all([
+                  primary,
+                  scopedLeaves
+                ]);
+                if (!rawFinished) {
+                  const available = [...stages, scoped];
+                  const rows = primaryEvidenceRows((name) => {
+                    const stage = available.find(
+                      (entry) => entry.name === name
+                    );
+                    return stage ? aboveThreshold(stage) : [];
+                  });
+                  const distinct = new Set(
+                    rows.map((row) =>
+                      searchResultKey(row, searchResultText(row))
+                    )
+                  );
+                  if (distinct.size >= requestedLimit) {
+                    // The raw promise handles late failures. Each read owns its
+                    // connection until cancellation and rollback finish.
+                    return [
+                      ...stages,
+                      {
+                        ...skippedRawFallback,
+                        durationMs: Date.now() - rawStarted,
+                        cancelled: true
+                      },
+                      scoped
+                    ];
+                  }
+                }
+                const outcome = await raw;
+                if ("error" in outcome) throw outcome.error;
+                return [...stages, outcome.result, scoped];
+              } finally {
+                if (!rawFinished) controller.abort();
+              }
             };
             const stages = requestedStage
               ? await runRequestedSemanticStage()
               : await runDefaultSemanticStages();
             if (stages.length > 0) {
-              vectorRows.push(
-                ...stages.flatMap((stage) =>
-                  stage.rows.filter(
-                    (row) => Number(row.score) >= scoreThresholds[stage.name]
-                  )
-                )
-              );
+              vectorRows.push(...stages.flatMap(aboveThreshold));
               embeddingMetadata = defaultRetrievalMetadata({
                 retrievalMode: "semantic_vector",
                 vectorHitsCount: vectorRows.length,
@@ -12570,14 +13467,17 @@ export const createMemorySourceRepository = (
               stageDiagnostics.push(
                 ...stages.map((stage) => ({
                   name: stage.name,
-                  ran:
-                    stage.name !== "raw_fallback_search" || rawFallbackEnabled
-                      ? true
-                      : false,
+                  ran: stage !== skippedRawFallback,
+                  ...(stage.cancelled ? { cancelled: true } : {}),
                   used: false,
                   candidateCount: stage.rows.length,
                   selectedCount: 0,
                   durationMs: stage.durationMs,
+                  ...(stage.candidateRetryDurationMs === undefined
+                    ? {}
+                    : {
+                        candidateRetryDurationMs: stage.candidateRetryDurationMs
+                      }),
                   parallelGroup:
                     stage.name === "scoped_leaf_search"
                       ? "post_rollup"
@@ -12634,194 +13534,130 @@ export const createMemorySourceRepository = (
           error: semanticRetrievalError
         });
       }
-      const merged = new Map<
-        string,
-        MemorySearchResult & {
-          createdAt: Date;
-          stagePriority: number;
-          baseScore: number;
-          repositoryContexts: unknown[];
-          selectedEmbeddingId: string | null;
-        }
-      >();
-      const addRow = (
-        row: {
-          id: string;
-          embedding_id: string | null;
-          source_type:
-            | "memory_node"
-            | "memory_event"
-            | "message"
-            | "curated_memory";
-          source_id: string;
-          retrieval_stage: RetrievalStageName;
-          parent_node_ids?: string[] | null;
-          visibility: Visibility;
-          summary_text: string;
-          lexical_anchors?: string[] | null;
-          lcm_summary_model?: string | null;
-          lcm_summary_pending?: boolean;
-          source_generation?: string | number | null;
-          occurred_at?: Date | null;
-          source_chunk_index?: number | null;
-          source_chunk_count?: number | null;
-          score: number;
-          created_at: Date;
-          repository_contexts?: unknown[];
-          observed_references?: MemorySearchResult["citation"][];
-          summary_representation?: "complete_summary" | "filtered_sources";
-        },
-        weight: number
-      ) => {
-        const summaryText = (
-          row.source_type === "memory_node"
-            ? row.summary_text
-            : codexIdePromptUserText(row.summary_text)
-        ).trim();
-        const exactAnchorMatches = (input.exactHints ?? []).filter((hint) =>
-          [summaryText, ...(row.lexical_anchors ?? [])].some((text) =>
-            text.includes(hint)
-          )
-        );
-        const normalizedText = summaryText.toLowerCase();
-        const key =
-          searchDomain === "global" || row.source_type === "memory_node"
-            ? canonicalGlobalCandidateKey(row)
-            : input.includeEventContext || !normalizedText
-              ? `${row.source_type}:${row.source_id}`
-              : `${row.visibility}:${normalizedText}`;
-        const baseScore =
-          Number(row.score) * weight +
-          Math.min(exactAnchorMatches.length, 4) * 0.25;
-        const priority = stagePriority[row.retrieval_stage];
-        const existing = merged.get(key);
-        const repositoryContexts = [
-          ...(existing?.repositoryContexts ?? []),
-          ...(row.repository_contexts ?? [])
-        ];
-        const affinity = classifyRepositoryEvidence(
-          repositoryContexts,
-          repositoryContext
-        );
-        const provenance =
-          searchDomain === "global"
-            ? {
-                project: {
-                  classification: affinity.classification,
-                  label: affinity.label,
-                  branch: affinity.branch
-                },
-                repositoryPreference: {
-                  repository: affinity.repositoryBonus,
-                  branch: affinity.branchBonus
-                },
-                sourceAssignments: repositoryContexts.flatMap((context) => {
-                  const row =
-                    context && typeof context === "object"
-                      ? (context as Record<string, unknown>)
-                      : {};
-                  if (typeof row.sessionId !== "string") return [];
-                  return [
-                    {
-                      sessionId: row.sessionId,
-                      assignmentSource:
-                        row.assignmentSource === "manual_override"
-                          ? "manual_override"
-                          : "automatic",
-                      capturedProjectLabel:
-                        typeof row.capturedProjectLabel === "string"
-                          ? row.capturedProjectLabel
-                          : null,
-                      effectiveProjectLabel: classifyRepositoryEvidence(
-                        [context],
-                        repositoryContext
-                      ).label
-                    }
-                  ];
-                }),
-                projectSources: [
-                  ...new Map(
-                    repositoryContexts.map((context) => {
-                      const source = classifyRepositoryEvidence(
-                        [context],
-                        repositoryContext
-                      );
-                      return [
-                        JSON.stringify(source),
-                        {
-                          classification: source.classification,
-                          label: source.label,
-                          branch: source.branch
-                        }
-                      ];
-                    })
-                  ).values()
-                ],
-                lineageSessionIds: [
-                  ...new Set(
-                    repositoryContexts.flatMap((context) =>
-                      typeof (context as { sessionId?: unknown })?.sessionId ===
-                      "string"
-                        ? [(context as { sessionId: string }).sessionId]
-                        : []
-                    )
-                  )
-                ]
-              }
-            : undefined;
-        const observedReferences =
-          searchDomain === "global" || row.source_type === "memory_node"
-            ? [
-                ...new Map(
-                  [
-                    ...(existing?.observedReferences ?? []),
-                    ...(row.observed_references ?? [])
-                  ].map((reference) => [JSON.stringify(reference), reference])
-                ).values()
-              ]
-            : undefined;
-        const score =
-          baseScore + affinity.repositoryBonus + affinity.branchBonus;
-        if (
-          !existing ||
-          baseScore > existing.baseScore ||
-          (baseScore === existing.baseScore &&
-            priority > existing.stagePriority)
-        ) {
-          merged.set(key, {
-            selectedEmbeddingId: row.embedding_id,
-            nodeId: row.id,
-            sourceType: row.source_type,
-            sourceId: row.source_id,
-            sourceChunkIndex: row.source_chunk_index ?? undefined,
-            sourceChunkCount: row.source_chunk_count ?? undefined,
-            retrievalStage: row.retrieval_stage,
-            parentNodeIds: [
-              ...new Set([
-                ...(existing?.parentNodeIds ?? []),
-                ...(row.parent_node_ids ?? [])
-              ])
-            ],
-            sourceGeneration: row.source_generation ?? undefined,
-            occurredAt: row.occurred_at?.toISOString(),
-            visibility: row.visibility,
-            summaryText,
-            summaryRepresentation: row.summary_representation,
-            lexicalAnchors: row.lexical_anchors ?? undefined,
-            exactAnchorMatches:
-              exactAnchorMatches.length > 0 ? exactAnchorMatches : undefined,
-            lcmNodeSummaryStatus: row.lcm_summary_pending
-              ? "pending"
-              : row.lcm_summary_model
-                ? "summarized"
-                : undefined,
-            lcmNodeSummaryModel: row.lcm_summary_model ?? undefined,
-            score,
-            baseScore,
+      const rowsByStage = (stage: RetrievalStageName): VectorRow[] =>
+        vectorRows.filter((row) => row.retrieval_stage === stage);
+      const renderResults = async (
+        stage: RetrievalStageName | null,
+        resultLimit: number
+      ): Promise<MemorySearchResult[]> => {
+        const merged = new Map<
+          string,
+          MemorySearchResult & {
+            createdAt: Date;
+            stagePriority: number;
+            baseScore: number;
+            repositoryContexts: unknown[];
+            selectedEmbeddingId: string | null;
+          }
+        >();
+        const addRow = (row: VectorRow, weight: number) => {
+          const summaryText = searchResultText(row);
+          const exactAnchorMatches = (input.exactHints ?? []).filter((hint) =>
+            [summaryText, ...(row.lexical_anchors ?? [])].some((text) =>
+              text.includes(hint)
+            )
+          );
+          const key = searchResultKey(row, summaryText);
+          const baseScore =
+            Number(row.score) * weight +
+            Math.min(exactAnchorMatches.length, 4) * 0.25;
+          const priority = stagePriority[row.retrieval_stage];
+          const existing = merged.get(key);
+          const repositoryContexts = [
+            ...(existing?.repositoryContexts ?? []),
+            ...(row.repository_contexts ?? [])
+          ];
+          const affinity = classifyRepositoryEvidence(
             repositoryContexts,
-            observedReferences,
-            provenance,
-            citation: {
+            repositoryContext
+          );
+          const provenance =
+            searchDomain === "global"
+              ? {
+                  project: {
+                    classification: affinity.classification,
+                    label: affinity.label,
+                    branch: affinity.branch
+                  },
+                  repositoryPreference: {
+                    repository: affinity.repositoryBonus,
+                    branch: affinity.branchBonus
+                  },
+                  sourceAssignments: repositoryContexts.flatMap((context) => {
+                    const row =
+                      context && typeof context === "object"
+                        ? (context as Record<string, unknown>)
+                        : {};
+                    if (typeof row.sessionId !== "string") return [];
+                    return [
+                      {
+                        sessionId: row.sessionId,
+                        assignmentSource:
+                          row.assignmentSource === "manual_override"
+                            ? "manual_override"
+                            : "automatic",
+                        capturedProjectLabel:
+                          typeof row.capturedProjectLabel === "string"
+                            ? row.capturedProjectLabel
+                            : null,
+                        effectiveProjectLabel: classifyRepositoryEvidence(
+                          [context],
+                          repositoryContext
+                        ).label
+                      }
+                    ];
+                  }),
+                  projectSources: [
+                    ...new Map(
+                      repositoryContexts.map((context) => {
+                        const source = classifyRepositoryEvidence(
+                          [context],
+                          repositoryContext
+                        );
+                        return [
+                          JSON.stringify(source),
+                          {
+                            classification: source.classification,
+                            label: source.label,
+                            branch: source.branch
+                          }
+                        ];
+                      })
+                    ).values()
+                  ],
+                  lineageSessionIds: [
+                    ...new Set(
+                      repositoryContexts.flatMap((context) =>
+                        typeof (context as { sessionId?: unknown })
+                          ?.sessionId === "string"
+                          ? [(context as { sessionId: string }).sessionId]
+                          : []
+                      )
+                    )
+                  ]
+                }
+              : undefined;
+          const observedReferences =
+            searchDomain === "global" || row.source_type === "memory_node"
+              ? [
+                  ...new Map(
+                    [
+                      ...(existing?.observedReferences ?? []),
+                      ...(row.observed_references ?? [])
+                    ].map((reference) => [JSON.stringify(reference), reference])
+                  ).values()
+                ]
+              : undefined;
+          const score =
+            baseScore + affinity.repositoryBonus + affinity.branchBonus;
+          if (
+            !existing ||
+            baseScore > existing.baseScore ||
+            (baseScore === existing.baseScore &&
+              priority > existing.stagePriority)
+          ) {
+            merged.set(key, {
+              selectedEmbeddingId: row.embedding_id,
               nodeId: row.id,
               sourceType: row.source_type,
               sourceId: row.source_id,
@@ -12837,35 +13673,191 @@ export const createMemorySourceRepository = (
               sourceGeneration: row.source_generation ?? undefined,
               occurredAt: row.occurred_at?.toISOString(),
               visibility: row.visibility,
-              provenance
-            },
-            createdAt: row.occurred_at ?? row.created_at,
-            stagePriority: priority
-          });
-        } else if (
-          existing &&
-          (searchDomain === "global" || row.source_type === "memory_node")
-        ) {
-          existing.repositoryContexts = repositoryContexts;
-          existing.score =
-            existing.baseScore +
-            affinity.repositoryBonus +
-            affinity.branchBonus;
-          existing.provenance = provenance;
-          existing.citation.provenance = provenance;
-          existing.observedReferences = observedReferences;
-          existing.parentNodeIds = [
-            ...new Set([
-              ...(existing.parentNodeIds ?? []),
-              ...(row.parent_node_ids ?? [])
-            ])
-          ];
-          existing.citation.parentNodeIds = existing.parentNodeIds;
+              summaryText,
+              summaryRepresentation: row.summary_representation,
+              lexicalAnchors: row.lexical_anchors ?? undefined,
+              exactAnchorMatches:
+                exactAnchorMatches.length > 0 ? exactAnchorMatches : undefined,
+              lcmNodeSummaryStatus: row.lcm_summary_pending
+                ? "pending"
+                : row.lcm_summary_model
+                  ? "summarized"
+                  : undefined,
+              lcmNodeSummaryModel: row.lcm_summary_model ?? undefined,
+              score,
+              baseScore,
+              repositoryContexts,
+              observedReferences,
+              provenance,
+              citation: {
+                nodeId: row.id,
+                sourceType: row.source_type,
+                sourceId: row.source_id,
+                sourceChunkIndex: row.source_chunk_index ?? undefined,
+                sourceChunkCount: row.source_chunk_count ?? undefined,
+                retrievalStage: row.retrieval_stage,
+                parentNodeIds: [
+                  ...new Set([
+                    ...(existing?.parentNodeIds ?? []),
+                    ...(row.parent_node_ids ?? [])
+                  ])
+                ],
+                sourceGeneration: row.source_generation ?? undefined,
+                occurredAt: row.occurred_at?.toISOString(),
+                visibility: row.visibility,
+                provenance
+              },
+              createdAt: row.occurred_at ?? row.created_at,
+              stagePriority: priority
+            });
+          } else if (
+            existing &&
+            (searchDomain === "global" || row.source_type === "memory_node")
+          ) {
+            existing.repositoryContexts = repositoryContexts;
+            existing.score =
+              existing.baseScore +
+              affinity.repositoryBonus +
+              affinity.branchBonus;
+            existing.provenance = provenance;
+            existing.citation.provenance = provenance;
+            existing.observedReferences = observedReferences;
+            existing.parentNodeIds = [
+              ...new Set([
+                ...(existing.parentNodeIds ?? []),
+                ...(row.parent_node_ids ?? [])
+              ])
+            ];
+            existing.citation.parentNodeIds = existing.parentNodeIds;
+          }
+        };
+
+        if (stage) {
+          for (const row of rowsByStage(stage)) {
+            addRow(row, stageWeight[stage]);
+          }
+        } else {
+          for (const row of primaryEvidenceRows(rowsByStage)) {
+            addRow(row, stageWeight[row.retrieval_stage]);
+          }
+          if (merged.size < resultLimit) {
+            for (const row of rowsByStage("raw_fallback_search")) {
+              addRow(row, stageWeight.raw_fallback_search);
+            }
+          }
         }
+
+        const selectedEmbeddingIds = new Map(
+          [...merged.values()].map((result) => [
+            retrievalContextKey(result),
+            result.selectedEmbeddingId
+          ])
+        );
+        let results: MemorySearchResult[] = [...merged.values()]
+          .sort(
+            (left, right) =>
+              right.score - left.score ||
+              right.stagePriority - left.stagePriority ||
+              right.createdAt.getTime() - left.createdAt.getTime() ||
+              (left.sourceId ?? left.nodeId).localeCompare(
+                right.sourceId ?? right.nodeId
+              )
+          )
+          .slice(0, resultLimit)
+          .map((result) => ({
+            nodeId: result.nodeId,
+            sourceType: result.sourceType,
+            sourceId: result.sourceId,
+            sourceChunkIndex: result.sourceChunkIndex,
+            sourceChunkCount: result.sourceChunkCount,
+            retrievalStage: result.retrievalStage,
+            parentNodeIds: result.parentNodeIds,
+            sourceGeneration: result.sourceGeneration,
+            occurredAt: result.occurredAt,
+            visibility: result.visibility,
+            summaryText: result.summaryText,
+            summaryRepresentation: result.summaryRepresentation,
+            lexicalAnchors: result.lexicalAnchors,
+            exactAnchorMatches: result.exactAnchorMatches,
+            lcmNodeSummaryStatus: result.lcmNodeSummaryStatus,
+            lcmNodeSummaryModel: result.lcmNodeSummaryModel,
+            score: result.score,
+            citation: result.citation,
+            provenance: result.provenance,
+            observedReferences: result.observedReferences
+          }));
+
+        if (input.includeEventContext && results.length > 0) {
+          const context = await retrieveCanonicalEventContext(
+            pool,
+            {
+              userId: actor.userId,
+              hits: results
+                .filter((result) => result.sourceType === "memory_event")
+                .map((result) => ({
+                  ...result,
+                  embeddingId: selectedEmbeddingIds.get(
+                    retrievalContextKey(result)
+                  )
+                })),
+              selection: personalSourceSelection,
+              searchDomain,
+              sessionId: input.sessionId,
+              projectId: input.projectId,
+              sourceAfter,
+              sourceBefore
+            },
+            async (event) => {
+              if (
+                event.payload.content !== ENCRYPTED_MEMORY_EVENT_TEXT &&
+                event.payload.contentEncrypted !== true
+              ) {
+                return event;
+              }
+              if (!hasMemoryEventEncryptionProvider) {
+                throw new Error(
+                  "Encryption provider is required to retrieve canonical Memory Events"
+                );
+              }
+              const payload = await decryptAuthorizedMemoryEventPayload(
+                pool,
+                await resolveMemoryEventEncryptionProvider(event.id),
+                { ownerUserId: event.owner_user_id, memoryEventId: event.id }
+              );
+              if (!payload || payload.content === ENCRYPTED_MEMORY_EVENT_TEXT) {
+                throw new Error("Encrypted canonical Memory Event is missing");
+              }
+              return {
+                ...event,
+                payload: { ...payload, contentEncrypted: false }
+              };
+            }
+          );
+          results = results.flatMap((result) => {
+            if (result.sourceType !== "memory_event") {
+              return [result];
+            }
+            const sourceItems = context.get(retrievalContextKey(result)) ?? [];
+            const matched = sourceItems.filter(
+              (item) => item.provenance?.contextRole === "matched"
+            );
+            // A stale or inaccessible source must not survive as an embedding fragment.
+            if (matched.length === 0) {
+              return [];
+            }
+            return [
+              {
+                ...result,
+                summaryText: matched[0]!.text ?? "",
+                sourceItems
+              }
+            ];
+          });
+        }
+
+        return results;
       };
 
-      const rowsByStage = (stage: RetrievalStageName): VectorRow[] =>
-        vectorRows.filter((row) => row.retrieval_stage === stage);
       const requestedStageDiagnostics = requestedStage
         ? stageDiagnostics.find((stage) => stage.name === requestedStage)
         : undefined;
@@ -12911,8 +13903,79 @@ export const createMemorySourceRepository = (
         }
       }
       if (scanOnly) {
+        // With the default candidate floors, an explicit stage with a result
+        // limit of ten or less reads the same candidate pool as this scan.
+        const projectStageBudget = Math.min(input.projectStageBudget ?? 0, 6);
+        const projectStages =
+          searchDomain === "project" &&
+          requestedLimit <= 10 &&
+          !requestedParentNodeIds.length &&
+          input.recentDays === undefined &&
+          embeddingMetadata.semanticRetrievalComplete &&
+          projectStageBudget > 0
+            ? Object.fromEntries(
+                (
+                  await Promise.allSettled(
+                    stageDiagnostics
+                      .filter((detail) => (detail.countAboveThreshold ?? 0) > 0)
+                      .slice(0, projectStageBudget)
+                      .flatMap((detail) => {
+                        const stage = vectorRows.find(
+                          (row) => row.retrieval_stage === detail.name
+                        )?.retrieval_stage;
+                        // The explicit scoped leaf search rechecks its parent
+                        // nodes and builds a pool from those authorized IDs.
+                        if (!stage || stage === "scoped_leaf_search") return [];
+                        const limit = Math.min(
+                          requestedLimit,
+                          stageMaxAllowed[stage],
+                          detail.countAboveThreshold ?? 0
+                        );
+                        return [
+                          renderResults(stage, limit).then(
+                            (hits) =>
+                              [
+                                stage,
+                                {
+                                  limit,
+                                  hits,
+                                  retrieval: defaultRetrievalMetadata({
+                                    retrievalMode: "semantic_vector",
+                                    semanticRetrievalComplete: true,
+                                    embeddingModel:
+                                      embeddingMetadata.embeddingModel,
+                                    embeddingDimensions:
+                                      embeddingMetadata.embeddingDimensions,
+                                    embeddingCalls: 0,
+                                    searchPasses: 1,
+                                    vectorHitsCount: rowsByStage(stage).length,
+                                    vectorCandidateCount:
+                                      rowsByStage(stage).length,
+                                    temporalFilter,
+                                    stages: [
+                                      {
+                                        ...detail,
+                                        durationMs: 0,
+                                        candidateRetryDurationMs: undefined,
+                                        used: hits.length > 0,
+                                        selectedCount: hits.length
+                                      }
+                                    ]
+                                  })
+                                }
+                              ] as const
+                          )
+                        ];
+                      })
+                  )
+                ).flatMap((result) =>
+                  result.status === "fulfilled" ? [result.value] : []
+                )
+              )
+            : undefined;
         return {
           results: [],
+          ...(projectStages ? { projectStages } : {}),
           metadata: {
             ...embeddingMetadata,
             searchPasses,
@@ -12929,139 +13992,7 @@ export const createMemorySourceRepository = (
           }
         };
       }
-      for (const row of [
-        ...selectStageRowsForEvidence(
-          "rollup_search",
-          rowsByStage("rollup_search")
-        ),
-        ...rowsByStage("scoped_leaf_search"),
-        ...rowsByStage("leaf_search"),
-        ...rowsByStage("curated_memory_search"),
-        ...rowsByStage("fresh_pending_search")
-      ]) {
-        if (!requestedStage || row.retrieval_stage === requestedStage) {
-          addRow(row, stageWeight[row.retrieval_stage]);
-        }
-      }
-
-      if (!requestedStage && merged.size < requestedLimit) {
-        for (const row of rowsByStage("raw_fallback_search")) {
-          addRow(row, stageWeight.raw_fallback_search);
-        }
-      } else if (requestedStage === "raw_fallback_search") {
-        for (const row of rowsByStage("raw_fallback_search")) {
-          addRow(row, stageWeight.raw_fallback_search);
-        }
-      }
-
-      const selectedEmbeddingIds = new Map(
-        [...merged.values()].map((result) => [
-          retrievalContextKey(result),
-          result.selectedEmbeddingId
-        ])
-      );
-      let results: MemorySearchResult[] = [...merged.values()]
-        .sort(
-          (left, right) =>
-            right.score - left.score ||
-            right.stagePriority - left.stagePriority ||
-            right.createdAt.getTime() - left.createdAt.getTime() ||
-            (left.sourceId ?? left.nodeId).localeCompare(
-              right.sourceId ?? right.nodeId
-            )
-        )
-        .slice(0, requestedLimit)
-        .map((result) => ({
-          nodeId: result.nodeId,
-          sourceType: result.sourceType,
-          sourceId: result.sourceId,
-          sourceChunkIndex: result.sourceChunkIndex,
-          sourceChunkCount: result.sourceChunkCount,
-          retrievalStage: result.retrievalStage,
-          parentNodeIds: result.parentNodeIds,
-          sourceGeneration: result.sourceGeneration,
-          occurredAt: result.occurredAt,
-          visibility: result.visibility,
-          summaryText: result.summaryText,
-          summaryRepresentation: result.summaryRepresentation,
-          lexicalAnchors: result.lexicalAnchors,
-          exactAnchorMatches: result.exactAnchorMatches,
-          lcmNodeSummaryStatus: result.lcmNodeSummaryStatus,
-          lcmNodeSummaryModel: result.lcmNodeSummaryModel,
-          score: result.score,
-          citation: result.citation,
-          provenance: result.provenance,
-          observedReferences: result.observedReferences
-        }));
-
-      if (input.includeEventContext && results.length > 0) {
-        const context = await retrieveCanonicalEventContext(
-          pool,
-          {
-            userId: actor.userId,
-            hits: results
-              .filter((result) => result.sourceType === "memory_event")
-              .map((result) => ({
-                ...result,
-                embeddingId: selectedEmbeddingIds.get(
-                  retrievalContextKey(result)
-                )
-              })),
-            selection: personalSourceSelection,
-            searchDomain,
-            sessionId: input.sessionId,
-            projectId: input.projectId,
-            sourceAfter,
-            sourceBefore
-          },
-          async (event) => {
-            if (
-              event.payload.content !== ENCRYPTED_MEMORY_EVENT_TEXT &&
-              event.payload.contentEncrypted !== true
-            ) {
-              return event;
-            }
-            if (!hasMemoryEventEncryptionProvider) {
-              throw new Error(
-                "Encryption provider is required to retrieve canonical Memory Events"
-              );
-            }
-            const payload = await decryptAuthorizedMemoryEventPayload(
-              pool,
-              await resolveMemoryEventEncryptionProvider(event.id),
-              { ownerUserId: event.owner_user_id, memoryEventId: event.id }
-            );
-            if (!payload || payload.content === ENCRYPTED_MEMORY_EVENT_TEXT) {
-              throw new Error("Encrypted canonical Memory Event is missing");
-            }
-            return {
-              ...event,
-              payload: { ...payload, contentEncrypted: false }
-            };
-          }
-        );
-        results = results.flatMap((result) => {
-          if (result.sourceType !== "memory_event") {
-            return [result];
-          }
-          const sourceItems = context.get(retrievalContextKey(result)) ?? [];
-          const matched = sourceItems.filter(
-            (item) => item.provenance?.contextRole === "matched"
-          );
-          // A stale or inaccessible source must not survive as an embedding fragment.
-          if (matched.length === 0) {
-            return [];
-          }
-          return [
-            {
-              ...result,
-              summaryText: matched[0]!.text ?? "",
-              sourceItems
-            }
-          ];
-        });
-      }
-
+      const results = await renderResults(requestedStage, requestedLimit);
       for (const stage of stageDiagnostics) {
         const count = results.filter(
           (result) => result.retrievalStage === stage.name
@@ -13212,24 +14143,30 @@ export const createMemorySourceRepository = (
         const eventThreshold = lcmLeafEventThreshold();
         const tokenThreshold = lcmLeafTokenThreshold();
         const tokenModel = lcmSummaryModel();
+        const historicalEncoding =
+          workClass === "historical_import_backfill" && historicalCounts.size
+            ? resolveTokenEncodingForModel(tokenModel).encoding
+            : undefined;
         const leafNodeIds: string[] = [];
 
-        const spans: (typeof events)[] = [];
+        const spans: { span: typeof events; tokenEstimate: number }[] = [];
         for (const sessionEvents of groupByLcmSessionKey(events)) {
           let currentSpan: typeof events = [];
           let currentTokens = 0;
           for (const event of sessionEvents) {
-            const eventTokens = estimateTokens(
-              memoryEventLcmContent(event.payload) ?? "",
-              {
-                model: tokenModel
-              }
-            );
+            const text = memoryEventLcmContent(event.payload) ?? "";
+            const cached = historicalEncoding
+              ? historicalCounts.get(
+                  historicalCountKey(ownerUserId, historicalEncoding, text)
+                )
+              : undefined;
+            const eventTokens =
+              cached ?? estimateTokens(text, { model: tokenModel });
             if (
               currentSpan.length > 0 &&
               currentTokens + eventTokens > tokenThreshold
             ) {
-              spans.push(currentSpan);
+              spans.push({ span: currentSpan, tokenEstimate: currentTokens });
               currentSpan = [];
               currentTokens = 0;
             }
@@ -13239,32 +14176,17 @@ export const createMemorySourceRepository = (
               currentSpan.length >= eventThreshold ||
               currentTokens >= tokenThreshold
             ) {
-              spans.push(currentSpan);
+              spans.push({ span: currentSpan, tokenEstimate: currentTokens });
               currentSpan = [];
               currentTokens = 0;
             }
           }
-          if (currentSpan.length > 0) {
-            const remainingTokens = currentSpan.reduce(
-              (sum, event) =>
-                sum +
-                estimateTokens(memoryEventLcmContent(event.payload) ?? "", {
-                  model: tokenModel
-                }),
-              0
-            );
-            if (
-              input.finalize ||
-              input.force ||
-              currentSpan.length >= eventThreshold ||
-              remainingTokens >= tokenThreshold
-            ) {
-              spans.push(currentSpan);
-            }
+          if (currentSpan.length > 0 && (input.finalize || input.force)) {
+            spans.push({ span: currentSpan, tokenEstimate: currentTokens });
           }
         }
 
-        for (const span of spans) {
+        for (const { span, tokenEstimate } of spans) {
           if (span.length === 0) {
             continue;
           }
@@ -13285,10 +14207,6 @@ export const createMemorySourceRepository = (
             position
           }));
           const summaryText = leafSummaryText(sourceItems);
-          const tokenEstimate = sourceItemsTokenEstimate(
-            sourceItems,
-            tokenModel
-          );
           const sourceItemsForStorage = suppressPlaintextPayload
             ? encryptedMemoryNodeJsonMarker()
             : sourceItems;

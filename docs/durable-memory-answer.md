@@ -101,16 +101,60 @@ one task through `memory_answer_result` using its receipt.
 
 ## Evidence Reference Lifetime
 
+The default progressive worker sees a source list and inline evidence, and
+can request additional pages. With `MEMORY_ANSWER_EVIDENCE_DELIVERY=direct`,
+the Codex worker instead receives evidence in its initial prompt and in
+search and expansion results. If a complete event window or LCM Summary
+cannot fit, Koed supplies navigation metadata instead of a partial body.
+The worker can use a more specific search or expansion, or report missing
+support. This setting does not change the calling AI Client's delivery mode,
+access checks or ability to inspect the final Evidence Bundle.
+
 The worker can cite a source after it receives the complete inline body or
-reads all its pages. Complete observations supply a stable `evidence_index`
+reads all its pages. The progressive worker can cite any source it finishes
+reading, even when the direct delivery item limit is smaller than the source
+list. Complete observations supply a stable `evidence_index`
 for the current synthesis attempt. Later searches and expansions can add
 sources without invalidating earlier references in that attempt. During a
 validation retry, the worker must observe the source again before citing it.
+Retired indexes are not reassigned. The worker should use the issued index
+without adding source metadata. If only a full source identity is available,
+the type, ID and chunk must identify exactly one observed source. Extra
+metadata must agree, including visibility. A browsing selector is not a citation.
+
+Reaching the search or expansion limit stops further retrieval. It does not
+invalidate an answer already supported by inspected evidence. Missing required
+support still means insufficient coverage; the deadline and final storage
+limits still apply.
 
 Koed keeps the source list for one Memory Answer request. Each read is scoped
 to that request. Koed validates final selections against the observed indexes
 and source identities, then saves the selected Evidence Bundle with the
 Memory Answer. A separate Memory Answer retrieves its own authorized evidence.
+
+## Personal Project Search Reuse
+
+On `/v1/memory/search`, a Personal Project score scan can also prepare source
+text for later retrieval stages. The caller sets `project_stage_budget` to an
+integer from 1 to 6. The request must specify `score_scan`, a result limit of
+at most 10 and no parent IDs. Fixed dates are valid; a rolling window such as
+`recent_days` prevents reuse.
+
+The optional `projectStages` response contains decrypted Personal Memory for
+up to that many stages, with the same access rules and ranking as a separate
+search. Without this option, the scan returns no prepared stages.
+
+The worker reserves one pass per scan. Only the original question can use
+the remaining budget to prepare results; search hints are fetched on demand.
+The worker reuses a prepared stage only when its limit matches and semantic
+retrieval completed. Otherwise it requests the stage separately. Scoped leaf
+searches always use a separate request to validate access to the parent nodes.
+Both delivery modes apply per-attempt citation validation.
+
+For an `insufficient` answer, the worker must set `relevant_memory_found`
+to true exactly when it selects partial evidence. A contradiction fails
+validation and can trigger a retry within the remaining request budget.
+Every citation must pass validation before publication.
 
 ## Queue And Failure Ownership
 
@@ -129,6 +173,11 @@ Memory Question retention is independent.
 Task request, result, and failure detail are envelope encrypted. Ordinary task
 logs contain identifiers, state, attempts, fences, and bounded error codes but
 never queries, answers, evidence, caller paths, or provider payloads.
+
+Recall diagnostics record the elapsed time of the first retrieval pass and
+each answer attempt. They also record the time that tools ran in each
+attempt, with overlapping tool calls counted once. Attempt time includes
+prompt preparation, AI Client work, and answer validation.
 
 `KOED_LOCAL_AI_RUNTIME_MAX_ACTIVE_ANSWERS` is one shared execution limit across
 durable Personal tasks, durable Team tasks, and blocking Desktop work. These

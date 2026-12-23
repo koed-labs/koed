@@ -8,7 +8,7 @@ import {
   type EnvelopeEncryptionProvider
 } from "@koed-labs/shared";
 import type pg from "pg";
-import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, or, sql } from "./drizzle-runtime.js";
 import { auditEventValues } from "./audit-repository.js";
 import { createDb, type KoedDb } from "./connection.js";
 import { createRetentionLifecycleRepository } from "./retention-lifecycle-repository.js";

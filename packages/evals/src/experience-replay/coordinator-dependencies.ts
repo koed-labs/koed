@@ -1047,6 +1047,25 @@ export const createExperienceReplayCoordinatorDependencies = (
         mcpBridgeOrigin: origin(runtime.bridge.url),
         localAiRuntimeOrigin: origin(runtime.runtime.url)
       };
+      const auditPrivacy = () => ({
+        environment: runtime.environment,
+        additionalSecrets: [
+          provision.authorization,
+          tokenFromAuthorization(provision.authorization),
+          runtime.bridge.token,
+          runtime.environment.API_TOKEN_PEPPER ?? "",
+          ...[provision.databaseUrl, runtime.redis.url].flatMap((url) => [
+            url,
+            decodeURIComponent(new URL(url).password)
+          ])
+        ],
+        privatePaths: [
+          runtime.root,
+          runtime.koedHome,
+          runtime.codexHome,
+          os.homedir()
+        ].filter((value): value is string => typeof value === "string")
+      });
       const withRecordedObservation = async <T>(
         operation: () => Promise<T>
       ): Promise<T> => {
@@ -1065,6 +1084,27 @@ export const createExperienceReplayCoordinatorDependencies = (
                   runRoot: input.runRoot,
                   executionGeneration: input.executionGeneration
                 },
+                ...(["true", "1"].includes(
+                  options.productRuntimeEnvironment
+                    ?.MEMORY_ANSWER_EVIDENCE_REFERENCE_AUDIT ?? ""
+                )
+                  ? {
+                      privateEvidenceReferenceAudit: {
+                        runRoot: input.runRoot,
+                        executionGeneration: input.executionGeneration,
+                        executionPrivacy: auditPrivacy,
+                        ...(["true", "1"].includes(
+                          options.productRuntimeEnvironment
+                            ?.KOED_EXPERIENCE_REPLAY_REJECTED_CANDIDATE_AUDIT ??
+                            ""
+                        )
+                          ? {
+                              rejectedCandidatePrivacy: auditPrivacy
+                            }
+                          : {})
+                      }
+                    }
+                  : {}),
                 apiPid: provision.api.pid,
                 runtimePid: process.pid,
                 bridge: () => runtime.bridge.telemetry(),

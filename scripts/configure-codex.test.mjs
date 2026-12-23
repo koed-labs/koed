@@ -110,7 +110,9 @@ test("codex configure writes credential-free hooks and pre-approved read-only re
     }
     const instructions = readFileSync(codexInstructionsPath, "utf8");
     assert.match(instructions, /<!-- >>> koed-memory-guidance -->/);
-    assert.match(instructions, /Before beginning substantive work/);
+    assert.ok(
+      instructions.includes(readFileSync(guidanceSourcePath, "utf8").trim())
+    );
     assert.match(instructions, /<!-- <<< koed-memory-guidance -->/);
   } finally {
     rmSync(dir, { force: true, recursive: true });
@@ -352,7 +354,9 @@ test("codex configure preserves user instructions and updates one managed block"
       instructions.match(/<!-- >>> koed-memory-guidance -->/g)?.length,
       1
     );
-    assert.match(instructions, /Before beginning substantive work/);
+    assert.ok(
+      instructions.includes(readFileSync(guidanceSourcePath, "utf8").trim())
+    );
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }

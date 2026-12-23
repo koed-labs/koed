@@ -50,6 +50,8 @@ export interface CapturedSessionRepository {
       projectId?: string;
       logicalSessionId?: string;
       externalSessionId?: string;
+      // Reject identity collisions atomically instead of converging capture.
+      createOnly?: boolean;
       // Provider-native identity when the replica's external session ID is logical.
       externalThreadId?: string;
       forkedFromExternalThreadId?: string;
@@ -593,11 +595,34 @@ export const createCapturedSessionRepository = (
       if (ownsTransaction) {
         await client.query("begin");
       }
+      if (
+        input.createOnly &&
+        (!input.externalSessionId || options.verifiedSourceIdentityOnly)
+      )
+        throw Object.assign(
+          new Error(
+            "Create-only capture requires a native external Session identity"
+          ),
+          { statusCode: 400 }
+        );
       if (input.externalSessionId && !options.verifiedSourceIdentityOnly) {
         await client.query(
           "select pg_advisory_xact_lock(hashtextextended($1, 0))",
           [`captured-session:${actor.userId}:${input.externalSessionId}`]
         );
+      }
+      if (input.createOnly) {
+        // This uses the same owner/native-identity lock as ordinary capture.
+        // Unavailable, deleted and other-runtime rows are still identities.
+        const existing = await client.query(
+          "select 1 from sessions where owner_user_id=$1 and external_session_id=$2 limit 1",
+          [actor.userId, input.externalSessionId]
+        );
+        if (existing.rowCount)
+          throw Object.assign(
+            new Error("Captured Session identity already exists"),
+            { statusCode: 409, code: "captured_session_identity_exists" }
+          );
       }
       if (input.logicalSessionId) {
         await client.query(
@@ -949,6 +974,7 @@ export const createCapturedSessionRepository = (
             else sessions.automatic_project_detected_at
           end
         where sessions.owner_user_id = excluded.owner_user_id
+          and ${input.createOnly ? "false" : "true"}
           and sessions.visibility = excluded.visibility
           and (
             $29::uuid is null

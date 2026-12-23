@@ -1,8 +1,10 @@
+import { getEncoding } from "js-tiktoken";
 import { describe, expect, it } from "vitest";
 import {
   chunkTextForModel,
   codexIdePromptUserText,
   countTokensForModel,
+  createBatchTokenCounter,
   createMemoryEngine,
   estimateTokens,
   memorySourceInputSchema,
@@ -22,8 +24,90 @@ describe("core schemas", () => {
     );
   });
 
+  it("matches full tokenization from a cold historical pass through fallback", () => {
+    const count = createBatchTokenCounter();
+    for (const encoding of ["o200k_base", "cl100k_base"] as const) {
+      const reference = getEncoding(encoding);
+      const texts = [
+        "first pass 101\n",
+        "ก่อน 中文 café \u0301 \ud800 👩‍💻 \u0000",
+        "test's ... \r\n".repeat(300),
+        "x".repeat(256),
+        "after the long piece"
+      ];
+      for (const text of texts) {
+        expect(count(text, { encoding })).toMatchObject({
+          encoding,
+          tokens: reference.encode(text).length,
+          tokenizer: "js-tiktoken"
+        });
+      }
+      const special = "<|endoftext|>";
+      expect(count(special, { encoding })).toEqual(
+        countTokensForModel(special, { encoding })
+      );
+    }
+  });
+
   it("counts tokens with the default Codex tokenizer", () => {
     expect(estimateTokens("hello world")).toBe(2);
+  });
+
+  it("preserves tokenizer counts and chunk boundaries across mixed historical inputs", () => {
+    const count = createBatchTokenCounter();
+    const texts = [
+      "お誕生日おめでとう สวัสดี مرحبا café e\u0301 \u{1f469}\u200d\u{1f4bb} ",
+      "let value = map.get('id') ?? 0; // shouldn't change\r\n\t",
+      "a  b   c\n\n \t 1234567890... ABCWord  ",
+      "  \r\n  '\u0300\u0308 \ud800 abcdef1234567890  \u0000  "
+    ].map((text) => text.repeat(10));
+    for (const encoding of ["o200k_base", "cl100k_base"] as const) {
+      const reference = getEncoding(encoding);
+      const repeated = "test output 123 passed\n".repeat(600);
+      expect(count(repeated, { encoding }).tokens).toBe(
+        reference.encode(repeated).length
+      );
+      for (const text of texts) {
+        const tokens = reference.encode(text.trim());
+        const chunks: string[] = [];
+        for (let start = 0; start < tokens.length; start += 29) {
+          const chunk = reference
+            .decode(tokens.slice(start, start + 32))
+            .trim();
+          if (chunk) chunks.push(chunk);
+          if (start + 32 >= tokens.length) break;
+        }
+        expect(
+          chunkTextForModel(text, { encoding, maxTokens: 32, overlapTokens: 3 })
+        ).toEqual(chunks);
+        for (const input of [text, text.trim(), text]) {
+          const result = count(input, { encoding });
+          expect(result).toEqual(countTokensForModel(input, { encoding }));
+          expect(result.tokens).toBe(reference.encode(input).length);
+        }
+      }
+      // Switch from repeated output to distinct words, including a partial window.
+      const words = Array.from({ length: 820 }, (_, i) =>
+        String.fromCharCode(
+          97 + Math.floor(i / 676),
+          97 + (Math.floor(i / 26) % 26),
+          97 + (i % 26)
+        )
+      );
+      for (const text of [
+        words.slice(0, 153).join(" "),
+        words.slice(153).join(" "),
+        repeated
+      ]) {
+        expect(count(text, { encoding })).toEqual(
+          countTokensForModel(text, { encoding })
+        );
+      }
+      const special = texts[0] + "<|endoftext|>";
+      expect(count(special, { encoding })).toEqual(
+        countTokensForModel(special, { encoding })
+      );
+    }
   });
 
   it("resolves explicit Codex model tokenizers", () => {

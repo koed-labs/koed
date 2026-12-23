@@ -6,6 +6,10 @@ import {
   type SubscriptionQuotaSignal
 } from "../benchmark/subscription-quota.js";
 import {
+  capturePrivateEvidenceReferenceAudit,
+  type PrivateEvidenceReferenceAuditTarget
+} from "./evidence-reference-audit.js";
+import {
   capturePrivateMemoryBudgetReceipt,
   type PrivateMemoryBudgetReceiptTarget
 } from "./memory-budget-receipt.js";
@@ -100,6 +104,7 @@ export interface RecordedAttemptObservation {
   runtimePid?: number;
   bridge?: () => BridgeCallTelemetry;
   readMemoryQuestion?: (questionId: string) => Promise<unknown>;
+  privateEvidenceReferenceAudit?: PrivateEvidenceReferenceAuditTarget;
   privateMemoryBudgetReceipt?: PrivateMemoryBudgetReceiptTarget;
   embeddings?: () => {
     calls: number;
@@ -453,6 +458,25 @@ const databaseObservers = async (
               ...execution,
               callOrdinal: helperUsage.observedCalls
             }))
+          );
+        }
+        if (observation.privateEvidenceReferenceAudit) {
+          const authorized = response as {
+            question: {
+              localMemoryWorker?: {
+                evidenceReferenceAudit?: unknown;
+                rejectedCandidateAudit?: unknown;
+              };
+            };
+          };
+          await capturePrivateEvidenceReferenceAudit(
+            observation.privateEvidenceReferenceAudit,
+            identity,
+            row.question_id,
+            authorized.question.localMemoryWorker?.evidenceReferenceAudit,
+            observation.privateEvidenceReferenceAudit.rejectedCandidatePrivacy
+              ? authorized.question.localMemoryWorker?.rejectedCandidateAudit
+              : undefined
           );
         }
         const budgetReceipt = observation.privateMemoryBudgetReceipt
