@@ -31,6 +31,7 @@ import { SettingsTools, SettingsToolPage } from "./settings-tools.js";
 import { GeneralPreferences } from "./settings-general.js";
 import { SettingsModels } from "./settings-ai.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
+import type { ClientConnectionAction } from "./client-health.js";
 import type { ClientId } from "./onboarding/model.js";
 import {
   SettingsServicePage,
@@ -62,7 +63,11 @@ export type V1SettingsProps = {
   initialTab?: V1SettingsTab | "agent";
   initialPage?: V1SettingsPage;
   historyTarget?: { id?: string; opener: HTMLElement } | null;
-  clientTarget?: { id: ClientId; opener: HTMLButtonElement } | null;
+  clientTarget?: {
+    id: ClientId;
+    opener: HTMLButtonElement;
+    action?: ClientConnectionAction | null;
+  } | null;
   returnFocus?: HTMLButtonElement | null;
   cliInstall?: DesktopApi["cliInstall"];
   onRestartOnboarding?: () => Promise<void> | void;
@@ -108,6 +113,7 @@ export function V1Settings({
   const snapshot = useDesktopStatus(statusStore);
   const activeTab = useRef<HTMLButtonElement>(null);
   const aiClientRow = useRef<HTMLDivElement>(null);
+  const initialClientAction = useRef(clientTarget?.action);
   const openMemoryModel = () => navigation.openPage("memory-model");
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
@@ -241,6 +247,19 @@ export function V1Settings({
   return (
     <Dialog
       open
+      onOpenChangeComplete={(open) => {
+        // Use the row's own confirmation once Settings has taken focus.
+        // A status refresh may have removed or disabled the requested action.
+        const action = initialClientAction.current;
+        if (!open || !action) return;
+        initialClientAction.current = null;
+        const button = aiClientRow.current?.querySelector<HTMLButtonElement>(
+          `button[data-connection-action="${action}"]`
+        );
+        if (!button || button.disabled) return;
+        button.focus();
+        button.click();
+      }}
       onOpenChange={(open, event) => {
         if (open) return;
         if (page && event.reason === "escape-key") {

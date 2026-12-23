@@ -9,7 +9,6 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-  padding: 20px 28px 32px;
   background: var(--v1-bg);
 }
 .v1-home h1 {
@@ -128,25 +127,6 @@
   color: var(--v1-muted);
   background: var(--v1-surface);
 }
-/* Keep the Connected marker distinct from the Codex keycap's green. */
-.v1-home-keycaps
-  li[data-state="connected"]:not([data-model-problem])
-  .v1-home-pill {
-  color: var(--v1-fg2);
-  background: var(--v1-surface);
-}
-.v1-home-keycaps
-  li[data-state="connected"]:not([data-model-problem])
-  .v1-home-pill::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  vertical-align: 1px;
-  background: var(--v1-heat-2);
-}
 .v1-home-keycaps li[data-state="attention"] .v1-home-pill,
 .v1-home-keycaps li[data-model-problem] .v1-home-pill {
   color: var(--v1-heat-3);
@@ -257,7 +237,6 @@
   justify-content: flex-end;
   align-items: center;
   padding: 24px 24px 28px;
-  border-radius: 28px;
   overflow: hidden;
   background:
     radial-gradient(
@@ -266,6 +245,22 @@
       transparent 70%
     ),
     var(--v1-rail);
+}
+/* Fade the lead Kin's beam into the Project colour on the floor. */
+.v1-home-stage-projects .v1-kin-spot::before {
+  background: radial-gradient(
+    ellipse 57% 72% at 50% 77%,
+    color-mix(in srgb, var(--spot-light) 13%, transparent),
+    transparent
+  );
+  mask-image: linear-gradient(transparent, black 32% 68%, transparent);
+}
+.v1-home-stage-projects .v1-kin-spot::after {
+  content: none;
+}
+.v1-home-stage-projects .v1-home-kin-shadow {
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.2), transparent);
+  filter: blur(3px);
 }
 .v1-home-kin {
   all: unset;
@@ -634,25 +629,6 @@ button.v1-home-host {
     animation: none;
   }
 }
-/* Connect or Repair, from a keycap or the quiet stage's caption. */
-button.v1-home-pill {
-  border: 0;
-  font-family: inherit;
-  font-size: 12px;
-  color: var(--v1-accent-text);
-  background: color-mix(in srgb, var(--v1-accent) 18%, transparent);
-  cursor: pointer;
-}
-button.v1-home-pill:hover {
-  background: color-mix(in srgb, var(--v1-accent) 30%, transparent);
-}
-button.v1-home-pill[data-repair] {
-  color: var(--v1-heat-3);
-  background: color-mix(in srgb, var(--v1-heat-3) 14%, transparent);
-}
-button.v1-home-pill[data-repair]:hover {
-  background: color-mix(in srgb, var(--v1-heat-3) 24%, transparent);
-}
 .v1-home-actions {
   position: relative;
   display: flex;
@@ -662,8 +638,7 @@ button.v1-home-pill[data-repair]:hover {
   margin-top: 18px;
 }
 .v1-home-primary,
-.v1-home-secondary,
-.v1-home-consent-actions button {
+.v1-home-secondary {
   min-height: 36px;
   padding: 0 14px;
   border: 1px solid var(--v1-border);
@@ -673,52 +648,12 @@ button.v1-home-pill[data-repair]:hover {
   font: inherit;
   cursor: pointer;
 }
-.v1-home-actions .v1-home-primary,
-.v1-home-consent-actions .v1-home-primary {
+.v1-home-actions .v1-home-primary {
   border-color: transparent;
   background: var(--v1-btn);
   color: var(--v1-btn-fg);
   font-weight: 600;
 }
-.v1-home-client-action button:disabled {
-  cursor: progress;
-  opacity: 0.7;
-}
-/* The consent step opens beside what was clicked: below a keycap, above the
-   caption's buttons. */
-.v1-home-consent {
-  position: absolute;
-  top: calc(100% + 10px);
-  left: 50%;
-  z-index: 10;
-  display: grid;
-  gap: 8px;
-  width: min(320px, 80vw);
-  padding: 14px 16px;
-  border: 1px solid var(--v1-border);
-  border-radius: 14px;
-  background: var(--v1-card);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.4);
-  transform: translateX(-50%);
-  font-size: 13px;
-  line-height: 1.45;
-  text-align: left;
-  color: var(--v1-muted);
-}
-.v1-home-consent strong {
-  color: var(--v1-fg);
-}
-.v1-home-actions .v1-home-consent {
-  top: auto;
-  bottom: calc(100% + 10px);
-}
-.v1-home-consent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
 /* Conversations in no Project lie on the floor as coins, flattened as if
    seen lying down; hover or focus names one. */
 .v1-home-floor {
@@ -910,10 +845,6 @@ button.v1-home-pill[data-repair]:hover {
 }
 
 /* Startup stays quiet until services have had a chance to become ready. */
-.v1-home[data-mood="loading"],
-.v1-home[data-mood="attention"] {
-  padding: 16px 22px 20px;
-}
 .v1-home-startup,
 .v1-home-recovery {
   background:
@@ -1030,12 +961,7 @@ button.v1-home-pill[data-repair]:hover {
   margin-top: 12px;
 }
 @media (max-width: 650px) {
-  .v1-home[data-mood="loading"],
-  .v1-home[data-mood="attention"] {
-    padding: 10px;
-  }
   .v1-home-stage.v1-home-startup {
-    border-radius: 18px;
     padding: 45px 12px 40px;
     min-height: 420px;
   }
@@ -1048,7 +974,6 @@ button.v1-home-pill[data-repair]:hover {
   }
   .v1-home-stage.v1-home-recovery {
     padding: 15px;
-    border-radius: 18px;
   }
   .v1-home-recovery-kin .v1-pixelkin {
     width: 190px !important;
@@ -1073,8 +998,6 @@ button.v1-home-pill[data-repair]:hover {
 }
 
 .v1-home:has(.v1-home-inspector) {
-  margin-block-end: var(--v1-footer-inset);
-  padding-block-end: 0;
   scroll-padding-block-end: var(--v1-footer-height);
 }
 
@@ -1098,6 +1021,7 @@ button.v1-home-pill[data-repair]:hover {
   flex: none;
   align-self: stretch;
   height: var(--v1-footer-height);
+  padding-block-end: var(--v1-footer-padding-bottom);
   margin: calc(28px - var(--v1-footer-height)) -24px -28px;
   align-content: safe center;
   overflow: auto;
@@ -1118,13 +1042,12 @@ button.v1-home-pill[data-repair]:hover {
   overflow: auto;
 }
 .v1-home-inspector .v1-project-roll-up:not(:first-child) {
-  align-items: flex-end;
-  justify-content: center;
-  flex-direction: column;
-  padding: 6px 16px 6px 0;
+  align-items: center;
+  padding-inline-start: 0;
 }
-.v1-home-inspector .v1-project-roll-up:first-child {
-  padding-block-start: 0.75rem;
+.v1-home-inspector .v1-project-roll-up,
+.v1-home-inspector .v1-project-roll-preview {
+  padding-block: 0;
 }
 .v1-home-roll {
   width: 32px;
@@ -1184,10 +1107,10 @@ button.v1-home-pill[data-repair]:hover {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 18px;
+  padding-inline: 18px;
   color: var(--v1-muted);
   font-size: 0.8125rem;
-  line-height: 1.55;
+  line-height: 1.4;
 }
 .v1-home-overview strong {
   font-size: 0.9rem;
@@ -1255,8 +1178,7 @@ button.v1-home-pill[data-repair]:hover {
 @container (max-width: 510px) {
   .v1-home-overview:not(.v1-home-today) {
     gap: 8px;
-    padding: 6px 12px;
-    line-height: 1.4;
+    padding-inline: 12px;
     font-size: 12px;
   }
   .v1-home-overview-copy > div {
@@ -1265,7 +1187,7 @@ button.v1-home-pill[data-repair]:hover {
   .v1-home-overview:not(.v1-home-today) > button {
     font-size: 12px;
   }
-  .v1-home-overview:not(.v1-home-today) > button svg {
+  .v1-home-overview .v1-home-project-arrow {
     display: none;
   }
   .v1-home-today {
@@ -1297,7 +1219,7 @@ button.v1-home-pill[data-repair]:hover {
 
 /* Keep the title and Quick Read on single lines even beside Roll up. */
 .v1-home-inspector .v1-project-coin-preview > .v1-project-conversation {
-  padding-block: 8px;
+  padding-block: 0;
 }
 .v1-home-inspector .v1-project-conversation-head h3 button {
   display: block;

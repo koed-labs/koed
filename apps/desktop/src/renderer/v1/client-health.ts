@@ -35,6 +35,18 @@ export const clientConnectionReasons = {
 
 // Settings and Home share the connection state. Memory Model readiness comes
 // from the selected instance's capabilities and authentication.
+export type ClientConnectionAction = "Connect" | "Repair";
+
+export function clientConnectionAction(
+  health: AiClientHealth
+): ClientConnectionAction | null {
+  return health.state === "not_connected"
+    ? "Connect"
+    : health.repairable
+      ? "Repair"
+      : null;
+}
+
 export type AiClientHealth = {
   state: keyof typeof clientConnectionLabels;
   installed: boolean;

@@ -1655,6 +1655,80 @@ describe("V1Settings", () => {
     ).toContain("configuration is incomplete");
   });
 
+  it.each([
+    ["codex", "Connect", "Codex"],
+    ["claude", "Repair", "Claude Code"],
+    ["antigravity", "Connect", "Antigravity"]
+  ] as const)(
+    "opens the requested %s confirmation only once",
+    async (id, action, name) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          codex: { configured: false, detected: true, state: "not_configured" },
+          antigravity: {
+            configured: false,
+            detected: true,
+            state: "not_configured"
+          },
+          claudeCode: {
+            configured: false,
+            detected: true,
+            state: "needs_attention",
+            details: { mcpEntryConflict: true, mcpName: "custom-koed" }
+          }
+        } as never
+      };
+      const clientTarget = {
+        id,
+        action,
+        opener: document.createElement("button")
+      };
+      await render("ai", { clientTarget });
+      await vi.waitFor(() =>
+        expect(
+          container.querySelector(".v1-settings-confirm")?.textContent
+        ).toContain(`${action} ${name}?`)
+      );
+      if (action === "Repair") {
+        expect(
+          container.querySelector(".v1-settings-confirm")?.textContent
+        ).toContain("custom-koed");
+      }
+      expect(run).not.toHaveBeenCalled();
+      await confirmClientChange("Cancel");
+      await clickButton("General");
+      await clickButton("AI models");
+      expect(container.querySelector(".v1-settings-confirm")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["busy", "changed"] as const)(
+    "leaves a %s client action alone when opening Settings",
+    async (scenario) => {
+      snapshot = {
+        ...snapshot,
+        busyCommand: scenario === "busy" ? "check_codex" : null,
+        status: {
+          codex: { configured: false, detected: true, state: "not_configured" }
+        } as never
+      };
+      await render("ai", {
+        clientTarget: {
+          id: "codex",
+          action: scenario === "busy" ? "Connect" : "Repair",
+          opener: document.createElement("button")
+        }
+      });
+      expect(
+        container.querySelector('.client-row[data-client="codex"]')
+      ).not.toBeNull();
+      expect(container.querySelector(".v1-settings-confirm")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
+
   it("explains which entry Repair will replace when Claude Code has an MCP conflict", async () => {
     snapshot = {
       ...snapshot,

@@ -62,6 +62,16 @@ it("shows both connected Grok Build installations as one idle client in new-only
   expect(grok).toHaveLength(1);
   expect(historyState(grok[0]!, runtime)[0]).toBe("idle");
 });
+it("offers Connect on Home for a second Grok Build installation", () => {
+  const status = homeStatus({ grokBuild: report });
+  expect(
+    homeClients(status).find((client) => client.id === "grok-build")
+  ).toMatchObject({
+    state: "attention",
+    action: "Connect"
+  });
+});
+
 it("groups connected installations on Home and combines both imports", () => {
   const status = homeStatus({ grokBuild: connectedReport() });
   expect(
