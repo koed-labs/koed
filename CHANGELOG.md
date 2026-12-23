@@ -1,5 +1,17 @@
 # Koed
 
+## 1.12.0
+
+### Minor Changes
+
+- c253741: Memory Answers keep stable evidence references across follow-up searches. Project and Global Recall reuse search work, and Historical Import processes older conversations in batches while keeping live Capture and Recall responsive. Imported partial Agent responses stay open until their turn is complete.
+
+### Patch Changes
+
+- 1973952: Reduced the padding below History in the Desktop sidebar and kept the Home footer aligned with it. Select an AI Client on Home to see its action in the footer. Connect and Repair open the matching confirmation in Settings → AI models. Healthy clients show a settings icon.
+
+- 3044ab0: Desktop builds can now offer Christmas and Halloween accessories for Project Kin independently. Set `DESKTOP_KIN_CHRISTMAS_ENABLED=true` or `DESKTOP_KIN_HALLOWEEN_ENABLED=true` in the root environment. Desktop maps these to `KOED_KIN_CHRISTMAS_ENABLED` and `KOED_KIN_HALLOWEEN_ENABLED`. Both are off by default.
+
 ## 1.11.0
 
 ### Minor Changes
