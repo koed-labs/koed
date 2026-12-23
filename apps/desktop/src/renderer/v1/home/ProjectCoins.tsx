@@ -170,9 +170,9 @@ function CoinField({
         style={
           {
             left: field.x,
-            top: field.y - depth * 0.35,
+            top: field.y - depth / 2,
             width: field.rx * 2 + 90,
-            height: depth + 68,
+            height: depth + 100,
             "--pool": colour
           } as CSSProperties
         }

@@ -34,13 +34,13 @@ export function grokConnectionAction(entries: GrokEntry[]) {
   );
   const installation = grokTarget(targets);
   if (!installation) return;
+  const connect = targets.some((e) => !e.connected);
   return {
     installation,
     targets,
-    operation: targets.some((e) => !e.connected)
-      ? ("setup" as const)
-      : ("repair" as const)
-  };
+    operation: connect ? "setup" : "repair",
+    label: connect ? "Connect" : "Repair"
+  } as const;
 }
 
 export function grokVersion(entries: GrokEntry[]) {

@@ -1,11 +1,13 @@
 import { useMemo } from "react";
-import { Activity, ArrowRight, Coins, Settings2 } from "lucide-react";
+import { Activity, ArrowRight, Coins, Settings2, Wrench } from "lucide-react";
 import { Button } from "@koed-labs/ui";
+import { ClientHint } from "./ClientHint.js";
 import { ClientIcon } from "../ClientIcon.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
 import { projectKinLook } from "../pixelkin/agent-kin.js";
 import {
   formatHomeAgo,
+  homeClientStatus,
   MODEL_UNAVAILABLE,
   type HomeClient,
   type HomeProjectEntry
@@ -106,11 +108,15 @@ export function HomeOverview({
           variant="outline"
           onClick={() => home.onOpenProject(project.id)}
         >
-          Open Project <ArrowRight aria-hidden="true" />
+          Open Project{" "}
+          <ArrowRight className="v1-home-project-arrow" aria-hidden="true" />
         </Button>
       </div>
     );
   if (client) {
+    const { action, reasons } = homeClientStatus(client);
+    const ActionIcon = action ? Wrench : Settings2;
+    const healthy = client.state === "connected" && !client.modelProblem;
     const loose = looseConversations.filter(
       (row) => row.client === client.id
     ).length;
@@ -138,16 +144,27 @@ export function HomeOverview({
           <small title={detail}>{detail}</small>
         </div>
         {home.onOpenAiClient && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={(event) =>
-              home.onOpenAiClient?.(client.id, event.currentTarget)
+          <ClientHint
+            reasons={action ? reasons : []}
+            trigger={
+              <Button
+                size={healthy ? "icon-sm" : "sm"}
+                aria-label={
+                  action
+                    ? `${action} ${client.name}`
+                    : `${client.name} settings`
+                }
+                title={healthy ? `${client.name} settings` : undefined}
+                variant="outline"
+                onClick={(event) =>
+                  home.onOpenAiClient?.(client.id, event.currentTarget, action)
+                }
+              />
             }
           >
-            <Settings2 aria-hidden="true" />
-            Client settings
-          </Button>
+            <ActionIcon aria-hidden="true" />
+            {action ?? (!healthy && "Client settings")}
+          </ClientHint>
         )}
       </div>
     );

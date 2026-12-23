@@ -18,6 +18,8 @@ import {
 } from "./onboarding/model.js";
 import {
   aiClientHealth,
+  clientConnectionAction,
+  type ClientConnectionAction,
   clientConnectionLabels,
   clientConnectionReasons,
   clientModelLimitation,
@@ -51,7 +53,7 @@ import type {
   StatusSnapshot
 } from "../services/desktop-commands.js";
 
-type Mutation = "Connect" | "Repair" | "Disconnect";
+type Mutation = ClientConnectionAction | "Disconnect";
 const mutationCommands = {
   Connect: "setup",
   Repair: "repair",
@@ -336,12 +338,7 @@ export function SettingsModels({
               label,
               conflictingMcpName: health.conflictingMcpName
             });
-          const primaryAction =
-            health.state === "not_connected"
-              ? "Connect"
-              : health.repairable
-                ? "Repair"
-                : null;
+          const primaryAction = clientConnectionAction(health);
           const check = () => void runConnectionCheck(id, label);
           const showCheck =
             health.state === "unavailable" ||
@@ -393,6 +390,7 @@ export function SettingsModels({
                     className="client-action"
                     size="sm"
                     variant="outline"
+                    data-connection-action={primaryAction}
                     aria-label={`${primaryAction} ${label}`}
                     disabled={disabled}
                     onClick={() => change(primaryAction)}

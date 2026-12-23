@@ -829,7 +829,9 @@ describe("V1App launch integration", () => {
       const settings = container.querySelector<HTMLButtonElement>(
         ".v1-home-overview button"
       )!;
-      expect(settings.textContent).toBe("Client settings");
+      expect(settings.textContent).toBe(saved ? "Client settings" : "");
+      expect(settings.getAttribute("aria-label")).toBe("Claude Code settings");
+      expect(settings.querySelector("svg")).not.toBeNull();
       await act(async () => {
         settings.focus();
         settings.click();

@@ -44,8 +44,8 @@
   transform: translate(-50%, -50%);
   background: radial-gradient(
     ellipse closest-side,
-    color-mix(in srgb, var(--pool) 31%, transparent),
-    color-mix(in srgb, var(--pool) 12%, transparent) 60%,
+    color-mix(in srgb, var(--pool) 21%, transparent),
+    color-mix(in srgb, var(--pool) 8%, transparent) 55%,
     transparent
   );
 }

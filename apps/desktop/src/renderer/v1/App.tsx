@@ -1742,7 +1742,9 @@ export function V1App({
                   showStageHost={!window.koedDesktop?.kin}
                   statusError={statusError}
                   clients={homeClientList}
-                  onOpenAiClient={(id, opener) => openAiModels({ id, opener })}
+                  onOpenAiClient={(id, opener, action = null) =>
+                    openAiModels({ id, opener, action })
+                  }
                   entries={homeEntries}
                   inventory={visibleProjects}
                   agent={agent}

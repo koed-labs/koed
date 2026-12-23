@@ -2056,6 +2056,9 @@ describe("Home", () => {
     expect(onOpenAiClient).not.toHaveBeenCalled();
     expect(bar().textContent).toContain("2 Conversations · 1 unassigned");
     expect(bar().textContent).toContain("Last active 1m ago");
+    expect(previewAction().textContent).toBe("");
+    expect(previewAction().getAttribute("aria-label")).toBe("Pi settings");
+    expect(previewAction().querySelector("svg")).not.toBeNull();
     expect(container.querySelectorAll("[data-client-match]")).toHaveLength(1);
     expect(coin.hasAttribute("data-client-match")).toBe(true);
     const press = (key: string) =>
@@ -2118,6 +2121,10 @@ describe("Home", () => {
   });
 
   it("holds the order while the pointer is over the stage, then re-ranks", async () => {
+    const spotlight = () =>
+      container
+        .querySelector<HTMLElement>(".v1-kin-spot")!
+        .style.getPropertyValue("--spot-light");
     await render({
       entries: [
         entry("a", "2026-11-03T11:00:00Z"),
@@ -2136,11 +2143,13 @@ describe("Home", () => {
     });
     await act(async () => vi.advanceTimersByTime(HOME_RERANK_MS * 2));
     expect(front("a")).toBe(true);
+    expect(spotlight()).toBe(projectKinLook("a").palette.base);
     await act(async () => {
       stage.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
     });
     await act(async () => vi.advanceTimersByTime(HOME_RERANK_MS));
     expect(front("b")).toBe(true);
+    expect(spotlight()).toBe(projectKinLook("b").palette.base);
   });
 
   it("feeds a Kin when its count rises, but not on first load", async () => {
@@ -2760,15 +2769,11 @@ describe("Home", () => {
     id: "claude" as const,
     name: "Claude Code",
     state: "detected" as const,
+    action: "Connect" as const,
     label: "Detected · not connected",
     version: "2.1.312"
   };
 
-  const antigravity = {
-    ...claude,
-    id: "antigravity" as const,
-    name: "Antigravity"
-  };
   const click = async (label: string, scope: ParentNode = document.body) =>
     act(async () => {
       const button = [...scope.querySelectorAll("button")].find(
@@ -2780,152 +2785,39 @@ describe("Home", () => {
       button!.click();
     });
 
-  it.each(["keycap", "empty stage"])(
-    "connects Antigravity directly from the %s and keeps sign-in open across Home updates",
-    async (entryPoint) => {
+  it.each([
+    ["claude", "Claude Code"],
+    ["antigravity", "Antigravity"],
+    ["grok-build", "Grok Build"]
+  ] as const)(
+    "requests the Settings confirmation for %s without connecting from Home",
+    async (id, name) => {
       const statusStore = new DesktopStatusStore();
-      const check = vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
-        result: { ok: true },
-        status: { antigravity: { configured: true } } as never
-      });
-      const run = vi
-        .spyOn(statusStore, "run")
-        .mockResolvedValue({ ok: true, loginCommand: "example login" });
-      const save = vi.fn();
-      const writeText = vi.fn();
-      vi.stubGlobal("koedDesktop", {
-        localAiClients: { setMemoryModel: save },
-        clipboard: { writeText }
-      });
+      const run = vi.spyOn(statusStore, "run");
+      const setup = vi.spyOn(statusStore, "runWithStatus");
+      const onOpenAiClient = vi.fn();
       await render({
-        view: { kind: "empty", warnings: [] },
-        entries: [],
-        clients: [antigravity],
+        entries: [entry("koed", "2026-11-03T11:00:00Z")],
+        clients: [{ ...claude, id, name }],
+        onOpenAiClient,
         statusStore
       });
-      await click(
-        "Connect Antigravity",
-        container.querySelector(
-          entryPoint === "keycap" ? ".v1-home-keycaps" : ".v1-home-actions"
-        )!
+      expect(
+        container.querySelector(".v1-home-keycaps .v1-home-pill")
+      ).toBeNull();
+      await click(`Select ${name}`);
+      const connect = previewAction();
+      expect(connect.textContent).toBe("Connect");
+      await click(`Connect ${name}`);
+      expect(onOpenAiClient).toHaveBeenCalledExactlyOnceWith(
+        id,
+        connect,
+        "Connect"
       );
-      expect(check).toHaveBeenCalledExactlyOnceWith("setup_antigravity", {
-        operatorConsented: true
-      });
-      expect(container.querySelector(".v1-home-consent")).toBeNull();
       expect(run).not.toHaveBeenCalled();
-      await render({ entries: [], clients: [], statusStore });
-      const dialog = document.querySelector('[role="dialog"]')!;
-      expect(dialog.textContent).toContain(
-        "Your current Memory Model stays the same"
-      );
-      await click("Set up private profile", dialog);
-      expect(run).toHaveBeenCalledWith("enable_antigravity_memory_profile", {
-        operatorConsented: true
-      });
-      await click("Copy sign-in command", dialog);
-      expect(writeText).toHaveBeenCalledWith("example login");
-      await click("Check Antigravity", dialog);
-      expect(dialog.textContent).toContain("Sign in from your terminal");
-      check.mockResolvedValue({
-        result: { ok: true },
-        status: {
-          antigravity: { details: { privateMemoryProfile: "selected" } },
-          aiClients: {
-            antigravity: {
-              capabilities: [{ id: "local_synthesis", readiness: "ready" }]
-            }
-          }
-        } as never
-      });
-      await click("Check Antigravity", dialog);
-      expect(check).toHaveBeenLastCalledWith("check_antigravity");
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(save).not.toHaveBeenCalled();
+      expect(setup).not.toHaveBeenCalled();
     }
   );
-
-  it("can cancel the optional profile without undoing the Home connection", async () => {
-    const statusStore = new DesktopStatusStore();
-    const setup = vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
-      result: { ok: true },
-      status: { antigravity: { configured: true } } as never
-    });
-    await render({ entries: [], clients: [antigravity], statusStore });
-    await click("Connect Antigravity");
-    await click("Cancel");
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(setup).toHaveBeenCalledExactlyOnceWith("setup_antigravity", {
-      operatorConsented: true
-    });
-  });
-
-  it.each(["App only", "already signed in", "failed setup"])(
-    "skips Antigravity profile setup for %s",
-    async (scenario) => {
-      const statusStore = new DesktopStatusStore();
-      vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
-        result: { ok: scenario !== "failed setup", error: "Setup failed" },
-        status: {
-          antigravity: {
-            configured: scenario !== "App only",
-            details: {
-              privateMemoryProfile:
-                scenario === "already signed in" ? "selected" : "not_selected"
-            }
-          },
-          antigravityApp: { configured: true },
-          aiClients: {
-            antigravity: {
-              capabilities: [{ id: "local_synthesis", readiness: "ready" }]
-            }
-          }
-        } as never
-      });
-      await render({ entries: [], clients: [antigravity], statusStore });
-      await click("Connect Antigravity");
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      if (scenario === "failed setup") {
-        expect(container.textContent).toContain("Couldn’t connect Antigravity");
-        expect(container.textContent).not.toContain("Setup failed");
-        await click("View details");
-        expect(container.querySelector("pre > code")?.textContent).toBe(
-          "Setup failed"
-        );
-      }
-    }
-  );
-
-  it("connects a detected AI Client from its keycap after consent", async () => {
-    const statusStore = new DesktopStatusStore();
-    const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
-    const refresh = vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
-    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      clients: [claude],
-      statusStore
-    });
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Connect Claude Code"]'
-        )!
-        .click()
-    );
-    expect(run).not.toHaveBeenCalled();
-    expect(container.textContent).toContain(
-      "Set up the Claude Code integration?"
-    );
-    const confirm = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Set up Claude Code"
-    )!;
-    await act(async () => confirm.click());
-    expect(run.mock.calls).toEqual([
-      ["setup_claude", { operatorConsented: true }]
-    ]);
-    expect(refresh).toHaveBeenCalledTimes(1);
-  });
 
   it("renders a single Grok Build keycap with the standard connected label", async () => {
     await render({
@@ -2946,18 +2838,25 @@ describe("Home", () => {
     expect(container.textContent).not.toContain("Preview");
   });
 
-  it("offers to connect detected AI Clients on an empty stage", async () => {
+  it("opens the same Settings confirmation from the empty stage", async () => {
+    const onOpenAiClient = vi.fn();
     await render({
       entries: [],
       clients: [claude],
+      onOpenAiClient,
       view: { kind: "empty", warnings: [] }
     });
     expect(container.textContent).toContain("Connect an AI Client");
-    expect(
-      [...container.querySelectorAll(".v1-home-actions button")].map(
-        (button) => button.textContent
-      )
-    ).toEqual(["Connect Claude Code"]);
+    const connect = container.querySelector<HTMLButtonElement>(
+      ".v1-home-actions button"
+    )!;
+    expect(connect.textContent).toBe("Connect Claude Code");
+    await act(async () => connect.click());
+    expect(onOpenAiClient).toHaveBeenCalledExactlyOnceWith(
+      "claude",
+      connect,
+      "Connect"
+    );
   });
 
   it("asks before running a command that needs consent", async () => {
@@ -2993,54 +2892,31 @@ describe("Home", () => {
     });
   });
 
-  it("repairs an AI Client from the Repair pill under its keycap", async () => {
-    const statusStore = new DesktopStatusStore();
-    const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
-    vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
+  it("requests Repair from Settings with the selected client and footer opener", async () => {
+    const onOpenAiClient = vi.fn();
     await render({
       entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      onOpenAiClient,
       clients: [
         {
           id: "codex",
           name: "Codex",
           state: "attention",
-          repairable: true,
+          action: "Repair",
           label: "Integration issue",
           detail:
             "Codex Koed integration points at a different Local AI Runtime.",
           version: null
         }
-      ],
-      statusStore,
-      view: {
-        kind: "projects",
-        warnings: [],
-        ingestion: {
-          active: true,
-          finished: 14,
-          selected: 50,
-          clients: [
-            {
-              id: "codex",
-              name: "Codex",
-              lifecycle: "waiting",
-              selected: 50,
-              completed: 14,
-              skipped: 0,
-              lastErrorCode: null,
-              stuck: false
-            }
-          ]
-        }
-      }
+      ]
     });
-    // The keycap is the only place the problem is flagged.
     expect(container.querySelector(".v1-home-warnings")).toBeNull();
-    const pills = container.querySelectorAll(".v1-home-keycaps .v1-home-pill");
-    expect(pills).toHaveLength(1);
-    const repair = pills[0] as HTMLButtonElement;
+    expect(
+      container.querySelector(".v1-home-keycaps .v1-home-pill")
+    ).toBeNull();
+    await click("Select Codex");
+    const repair = previewAction();
     expect(repair.getAttribute("aria-label")).toBe("Repair Codex");
-    // The pill names the action; the reason waits for hover or focus.
     expect(repair.textContent).toBe("Repair");
     expect(repair.hasAttribute("title")).toBe(false);
     const described = document.getElementById(
@@ -3051,92 +2927,49 @@ describe("Home", () => {
     expect(container.textContent).not.toContain("a different Local AI Runtime");
     expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
     await act(async () => repair.click());
-    expect(run).not.toHaveBeenCalled();
-    const confirm = container.querySelector<HTMLButtonElement>(
-      '.v1-home-consent[role="dialog"] .v1-home-primary'
-    )!;
-    expect(confirm.textContent).toBe("Repair");
-    await act(async () => confirm.click());
-    expect(run.mock.calls).toEqual([
-      ["repair_codex", { operatorConsented: true }]
-    ]);
+    expect(onOpenAiClient).toHaveBeenCalledExactlyOnceWith(
+      "codex",
+      repair,
+      "Repair"
+    );
   });
 
-  it.each(["keycap", "recovery"])(
-    "names the Claude Code MCP Server entry before Home Repair from the %s",
-    async (surface) => {
-      const diagnostic =
-        "Claude Code already has a user-scoped MCP server named custom-koed.";
-      const status = homeStatus({
-        claudeCode: {
-          state: "needs_attention",
-          detected: true,
-          configured: false,
-          message: diagnostic,
-          details: { mcpEntryConflict: true, mcpName: "custom-koed" }
-        },
-        ...(surface === "recovery"
-          ? {
-              api: {
-                ...homeStatus().api,
-                state: "needs_attention" as const,
-                message: "API unavailable."
-              }
-            }
-          : {})
-      });
-      const projects = [entry("koed", "2026-11-03T11:00:00Z")];
-      const statusStore = new DesktopStatusStore();
-      const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
-      vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
-      await render({
-        entries: projects,
-        clients: homeClients(status),
-        statusStore,
-        view: selectHomeView(status, projects)
-      });
-      const repair = [...container.querySelectorAll("button")].find(
-        (button) =>
-          (button.getAttribute("aria-label") ?? button.textContent) ===
-          "Repair Claude Code"
-      )!;
-      expect(container.textContent).not.toContain(diagnostic);
-      await act(async () => repair.click());
-      expect(run).not.toHaveBeenCalled();
-      expect(container.textContent).toContain(
-        "replace the MCP Server entry named “custom-koed”"
-      );
-      const popup = () =>
-        container.querySelector<HTMLElement>(".v1-home-consent");
-      if (surface === "keycap") {
-        expect(
-          container.querySelector('[aria-label="View details for Claude Code"]')
-        ).toBeNull();
-        expect(popup()?.textContent).not.toContain(diagnostic);
-        await click("View Details", popup()!);
-        const details = document.querySelector<HTMLElement>(
-          '[data-slot="dialog-popup"]'
-        )!;
-        expect(details.querySelector("pre > code")?.textContent).toBe(
-          diagnostic
-        );
-        await click("Close", details);
-        await click("Cancel repair", popup()!);
-        expect(popup()).toBeNull();
-        expect(document.activeElement).toBe(repair);
-        expect(run).not.toHaveBeenCalled();
-        await act(async () => repair.click());
+  it("names the Claude Code MCP Server entry before repair on the recovery screen", async () => {
+    const status = homeStatus({
+      api: {
+        ...homeStatus().api,
+        state: "needs_attention",
+        message: "API unavailable."
+      },
+      claudeCode: {
+        state: "needs_attention",
+        detected: true,
+        configured: false,
+        message:
+          "Claude Code already has a user-scoped MCP server named custom-koed.",
+        details: { mcpEntryConflict: true, mcpName: "custom-koed" }
       }
-      const confirm = [
-        ...(popup() ?? container).querySelectorAll<HTMLButtonElement>("button")
-      ].find((button) => button.textContent === "Replace and repair")!;
-      await act(async () => confirm.click());
-      expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
-        replaceMcpEntryNamed: "custom-koed",
-        operatorConsented: true
-      });
-    }
-  );
+    });
+    const projects = [entry("koed", "2026-11-03T11:00:00Z")];
+    const statusStore = new DesktopStatusStore();
+    const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
+    await render({
+      entries: projects,
+      clients: homeClients(status),
+      statusStore,
+      view: selectHomeView(status, projects)
+    });
+    await click("Repair Claude Code");
+    expect(run).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(
+      "replace the MCP Server entry named “custom-koed”"
+    );
+    await click("Replace and repair");
+    expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
+      replaceMcpEntryNamed: "custom-koed",
+      operatorConsented: true
+    });
+  });
 
   it("only shows an unrepairable client's diagnostic after View details", async () => {
     await render({
@@ -3146,7 +2979,6 @@ describe("Home", () => {
           id: "claude",
           name: "Claude Code",
           state: "attention",
-          repairable: false,
           modelProblem: true,
           label: "Capture unavailable",
           detail: "The transcript watcher stopped.",
