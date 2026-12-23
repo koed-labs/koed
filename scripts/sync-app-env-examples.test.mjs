@@ -187,7 +187,7 @@ test("sync output is deterministic", () => {
   assert.equal(second, first);
 });
 
-test("Desktop examples sync public account defaults with DESKTOP_ACCOUNT root names", () => {
+test("Desktop examples sync account and seasonal Kin defaults to the root", () => {
   const root = path.resolve(import.meta.dirname, "..");
   const entries = collectAppEnvEntries(root).filter(
     (entry) => entry.source === "Desktop"
@@ -219,6 +219,16 @@ test("Desktop examples sync public account defaults with DESKTOP_ACCOUNT root na
         appKey: "KOED_ACCOUNT_FORWARDER_URL",
         rootKey: "DESKTOP_ACCOUNT_FORWARDER_URL",
         value: ""
+      },
+      {
+        appKey: "KOED_KIN_CHRISTMAS_ENABLED",
+        rootKey: "DESKTOP_KIN_CHRISTMAS_ENABLED",
+        value: "false"
+      },
+      {
+        appKey: "KOED_KIN_HALLOWEEN_ENABLED",
+        rootKey: "DESKTOP_KIN_HALLOWEEN_ENABLED",
+        value: "false"
       }
     ]
   );
@@ -228,11 +238,14 @@ test("env setup preserves Desktop opt-in and adds missing prefixed settings", ()
   const root = path.resolve(import.meta.dirname, "..");
   const example = syncRootEnvExample(root).next;
   const existing =
-    "DESKTOP_ACCOUNT_ENABLED=true\nDESKTOP_ACCOUNT_CLIENT_ID=client_developerfixture\nDESKTOP_ACCOUNT_FORWARDER_URL=https://login.example.test/desktop/callback\n";
+    "DESKTOP_ACCOUNT_ENABLED=true\nDESKTOP_ACCOUNT_CLIENT_ID=client_developerfixture\nDESKTOP_ACCOUNT_FORWARDER_URL=https://login.example.test/desktop/callback\n" +
+    "DESKTOP_KIN_CHRISTMAS_ENABLED=true\n";
   const values = parseEnv(
     renderSetupEnv({ example, existing, generatedValues: new Map() })
   );
   assert.equal(values.get("DESKTOP_ACCOUNT_ENABLED"), "true");
+  assert.equal(values.get("DESKTOP_KIN_CHRISTMAS_ENABLED"), "true");
+  assert.equal(values.get("DESKTOP_KIN_HALLOWEEN_ENABLED"), "false");
   assert.equal(
     values.get("DESKTOP_ACCOUNT_CLIENT_ID"),
     "client_developerfixture"

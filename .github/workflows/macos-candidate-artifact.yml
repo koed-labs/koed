@@ -70,6 +70,8 @@ jobs:
           node-version: 24.13.1
       - name: Build untrusted candidate without signing credentials
         env:
+          KOED_KIN_CHRISTMAS_ENABLED: ${{ vars.DESKTOP_KIN_CHRISTMAS_ENABLED }}
+          KOED_KIN_HALLOWEEN_ENABLED: ${{ vars.DESKTOP_KIN_HALLOWEEN_ENABLED }}
           DESKTOP_MACOS_APPLE_TEAM_ID: ${{ vars.DESKTOP_MACOS_APPLE_TEAM_ID }}
         run: |
           set -euo pipefail

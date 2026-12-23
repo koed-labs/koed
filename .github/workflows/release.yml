@@ -827,6 +827,8 @@ jobs:
     if: github.ref == 'refs/heads/main' && needs.release.outputs.desktop_assets_enabled == 'true'
     env:
       KOED_COMPONENT_MANIFEST_CATALOG: ${{ github.workspace }}/release-components/component-manifest-hashes.json
+      KOED_KIN_CHRISTMAS_ENABLED: ${{ vars.DESKTOP_KIN_CHRISTMAS_ENABLED }}
+      KOED_KIN_HALLOWEEN_ENABLED: ${{ vars.DESKTOP_KIN_HALLOWEEN_ENABLED }}
       KOED_ACCOUNT_ENABLED: ${{ vars.DESKTOP_ACCOUNT_ENABLED || 'false' }}
       KOED_ACCOUNT_CLIENT_ID: ${{ vars.DESKTOP_ACCOUNT_CLIENT_ID }}
       KOED_ACCOUNT_ENVIRONMENT: production
@@ -986,6 +988,8 @@ jobs:
     environment: desktop-release
     env:
       KOED_COMPONENT_MANIFEST_CATALOG: ${{ github.workspace }}/release-components/component-manifest-hashes.json
+      KOED_KIN_CHRISTMAS_ENABLED: ${{ vars.DESKTOP_KIN_CHRISTMAS_ENABLED }}
+      KOED_KIN_HALLOWEEN_ENABLED: ${{ vars.DESKTOP_KIN_HALLOWEEN_ENABLED }}
       KOED_ACCOUNT_ENABLED: ${{ vars.DESKTOP_ACCOUNT_ENABLED || 'false' }}
       KOED_ACCOUNT_CLIENT_ID: ${{ vars.DESKTOP_ACCOUNT_CLIENT_ID }}
       KOED_ACCOUNT_ENVIRONMENT: production
