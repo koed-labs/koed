@@ -75,6 +75,10 @@ later creates Memory Events, `POST /v1/memory/curated/reconcile` or the
 periodic backend reconciliation path can attach the derived `memory_event` and
 `lcm_summary` links without AI involvement.
 
+Quote matching, review, and evidence expansion use the same text for an
+authorized User Conversation Item, including Codex User messages held in a raw
+event without a separate text column.
+
 Only active direct evidence keeps an assertion recallable. Deleted, invalidated,
 or memory-excluded sources cannot satisfy eligibility, Search Domain, temporal
 filters, or evidence expansion. Derived Memory Event or LCM links cannot
