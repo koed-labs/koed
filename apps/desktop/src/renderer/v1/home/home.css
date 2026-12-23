@@ -1009,7 +1009,11 @@ button.v1-home-host {
   --v1-home-floor-inset: calc(var(--v1-footer-height) + 17px);
 }
 .v1-home-caption:has(+ .v1-home-inspector) {
-  /* useStageBox already adds the 44px caption inset. */
+  /* Keep the stage's 28px bottom padding above the sticky footer. */
+  padding-block-end: var(--v1-footer-height);
+}
+.v1-home-caption:empty:has(+ .v1-home-inspector) {
+  /* Without caption content, useStageBox already adds the 44px inset. */
   padding-block-end: calc(var(--v1-home-floor-inset) - 44px);
 }
 /* Anchor the inspector to the scrollport without adding to the measured
