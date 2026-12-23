@@ -26,12 +26,12 @@ test("Desktop packaging receives both seasonal settings in CI, candidates and re
         const env = { ...config.env, ...job.env, ...step.env };
         assert.equal(
           env.KOED_KIN_CHRISTMAS_ENABLED,
-          "${{ vars.DESKTOP_KIN_CHRISTMAS_ENABLED || 'false' }}",
+          "${{ vars.DESKTOP_KIN_CHRISTMAS_ENABLED }}",
           step.name
         );
         assert.equal(
           env.KOED_KIN_HALLOWEEN_ENABLED,
-          "${{ vars.DESKTOP_KIN_HALLOWEEN_ENABLED || 'false' }}",
+          "${{ vars.DESKTOP_KIN_HALLOWEEN_ENABLED }}",
           step.name
         );
       }
