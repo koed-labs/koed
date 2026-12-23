@@ -327,7 +327,7 @@ function ShellContent(
               </>,
               props.onSettings
             )}
-            <AccountMenu api={props.accountApi} />
+            <AccountMenu api={props.accountApi} compact={!projectsVisible} />
           </SidebarMenu>
         </SidebarFooter>
       </Sidebar>
