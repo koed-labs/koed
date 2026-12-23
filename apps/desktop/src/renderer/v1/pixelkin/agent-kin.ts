@@ -184,11 +184,18 @@ const projectShapes: readonly KinShape[] = [
   "capsule"
 ];
 
+const christmasEnabled =
+  typeof __KOED_KIN_CHRISTMAS_ENABLED__ !== "undefined" &&
+  __KOED_KIN_CHRISTMAS_ENABLED__;
+const halloweenEnabled =
+  typeof __KOED_KIN_HALLOWEEN_ENABLED__ !== "undefined" &&
+  __KOED_KIN_HALLOWEEN_ENABLED__;
+
 export const PROJECT_KIN_ACCESSORIES = PixelkinAccessories.filter(
   (item) =>
     item.unlockBit === undefined ||
-    (__KOED_KIN_CHRISTMAS_ENABLED__ && item.theme === "Christmas") ||
-    (__KOED_KIN_HALLOWEEN_ENABLED__ && item.theme === "Halloween")
+    (christmasEnabled && item.theme === "Christmas") ||
+    (halloweenEnabled && item.theme === "Halloween")
 );
 const projectKinItemIds = new Set(PROJECT_KIN_ACCESSORIES.map(({ id }) => id));
 const projectKinItems = (items: readonly string[]) =>
