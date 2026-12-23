@@ -81,30 +81,55 @@ test("all job dependencies exist; publication requires successful signer", () =>
     /needs\['signed-desktop-release-assets'\]\.result == 'success'/
   );
 });
-test("production release jobs use GitHub-hosted runners only", () => {
+const macRunner = ["self-hosted", "macOS", "ARM64"];
+test("only main release macOS builds use self-hosted runners with Xcode 27", () => {
+  assert.deepEqual(workflow.on, {
+    push: { branches: ["main"], paths: ["packages/koed/package.json"] }
+  });
+  const macJobs = new Set([
+    "frozen-macos-native-runtime",
+    "frozen-macos-mlx-native-runtime",
+    "macos-native-packages",
+    "signed-desktop-release-assets"
+  ]);
+  const matrices = new Set([
+    "frozen-component-release-assets",
+    "standalone-koed-server-release-assets"
+  ]);
   for (const [name, job] of Object.entries(jobs)) {
     assert.equal(
       job.uses,
       undefined,
       `${name} must not delegate runner selection`
     );
-    if (job["runs-on"] === "${{ matrix.runner }}") {
+    if (matrices.delete(name)) {
+      assert.equal(job["runs-on"], "${{ fromJSON(matrix.runner) }}");
       assert.deepEqual(
-        job.strategy.matrix.include.map((entry) => entry.runner).sort(),
-        ["ubuntu-24.04", "xcode-27"]
+        job.strategy.matrix.include.map(({ platform, runner }) => [
+          platform,
+          JSON.parse(runner)
+        ]),
+        [
+          ["linux", "ubuntu-24.04"],
+          ["macos", macRunner]
+        ]
       );
+    } else if (macJobs.delete(name)) {
+      assert.deepEqual(job["runs-on"], macRunner);
     } else {
-      assert.match(
-        job["runs-on"],
-        /^(ubuntu-22\.04|ubuntu-24\.04|xcode-27)$/,
-        `${name} must use a fixed hosted runner`
-      );
+      assert.match(job["runs-on"], /^ubuntu-(22|24)\.04$/);
+      continue;
     }
+    const check = job.steps[0];
+    assert.equal(check.if, "runner.os == 'macOS'");
+    assert.match(check.run, /xcodebuild -version/);
+    assert.ok(check.run.includes("^Xcode 27"));
   }
+  assert.equal(macJobs.size + matrices.size, 0);
 });
 test("signer restricted to approved main SHA, inline production builder, scoped secrets", () => {
   assert.equal(desktop.environment, "desktop-release");
-  assert.equal(desktop["runs-on"], "xcode-27");
+  assert.deepEqual(desktop["runs-on"], macRunner);
   assert.match(desktop.if, /github.ref == 'refs\/heads\/main'/);
   assert.equal(step("Checkout").with.ref, "${{ github.sha }}");
   assert.match(
@@ -115,7 +140,13 @@ test("signer restricted to approved main SHA, inline production builder, scoped 
     step("Build signed Desktop artifacts").env.APPLE_API_KEY,
     "${{ steps.signing.outputs.apple-api-key-path }}"
   );
-  assert.equal(step("Remove temporary signing key").if, "always()");
+  const cleanup = step("Remove temporary signing key");
+  assert.equal(cleanup.if, "always()");
+  assert.equal(cleanup.run, 'rm -f "${RUNNER_TEMP}/koed-desktop-notary.p8"');
+  assert.ok(
+    desktop.steps.indexOf(cleanup) >
+      desktop.steps.indexOf(step("Build signed Desktop artifacts"))
+  );
   assert.equal(desktop.uses, undefined);
   for (const s of desktop.steps)
     if (JSON.stringify(s).includes("secrets.DESKTOP_MACOS"))

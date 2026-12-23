@@ -325,14 +325,15 @@ test("Every Mac release signs Swift MLX in the protected freeze job", () => {
   const { jobs } = parse(release);
   const mlx = jobs["frozen-macos-mlx-native-runtime"];
   assert.equal(mlx.environment, "desktop-release");
-  assert.equal(mlx["runs-on"], "xcode-27");
+  assert.deepEqual(mlx["runs-on"], ["self-hosted", "macOS", "ARM64"]);
   assert.equal(mlx.permissions.contents, "read");
   assert.equal(
     mlx.if,
     "github.ref == 'refs/heads/main' && needs.release.outputs.desktop_assets_enabled == 'true'"
   );
-  assert.equal(mlx.steps[0].with.ref, "${{ github.sha }}");
-  assert.equal(mlx.steps[0].with["persist-credentials"], false);
+  const checkout = mlx.steps.find((s) => s.name === "Checkout");
+  assert.equal(checkout.with.ref, "${{ github.sha }}");
+  assert.equal(checkout.with["persist-credentials"], false);
   const sign = mlx.steps.find((s) =>
     s.run?.includes("assemble-signed-mlx.mjs")
   );

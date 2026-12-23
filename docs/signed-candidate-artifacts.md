@@ -91,13 +91,16 @@ password as process arguments. Restrict runner and job diagnostics access. Clean
 failure fails the job and prevents artifact upload.
 
 Candidate build, inspection, signing, and smoke jobs each run on a separate fresh
-GitHub-hosted `xcode-27` macOS runner. Production release and trusted cache jobs
-also use GitHub-hosted runners. The candidate workflow disables cache access with
+GitHub-hosted `xcode-27` macOS runner. Trusted cache jobs also use GitHub-hosted
+runners. Stable macOS releases from `main` use self-hosted ARM64 runners instead.
+The candidate workflow disables cache access with
 `cache-mode: none` so candidate code cannot poison shared Actions caches. These
 controls isolate the runner and Actions cache, not the network, artifact transfers,
 or other shared services; they do not make candidate artifacts trustworthy.
 
-Self-hosted runners registered separately with the public repository remain
+Restrict release runners to the trusted release workflow at the infrastructure
+level and start each job from a clean environment. Labels do not enforce access.
+Self-hosted runners registered directly with the public repository remain
 available to other eligible workflows, including potentially modified PR workflows.
 Removing them from this workflow does not restrict their access. See GitHub's
 self-hosted runner security guidance.

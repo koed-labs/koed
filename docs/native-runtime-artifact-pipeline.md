@@ -124,8 +124,10 @@ dist/native-runtime/macos-arm64/
   provenance.json
 ```
 
-Release and trusted cache-maintenance macOS jobs run on GitHub-hosted `xcode-27`
-runners; see [candidate trust boundaries](signed-candidate-artifacts.md). The
+Stable `main` releases require self-hosted macOS ARM64 runners with Xcode 27
+selected. Each macOS job checks the active version before checkout. Trusted
+cache maintenance still uses GitHub-hosted `xcode-27` runners; see
+[candidate trust boundaries](signed-candidate-artifacts.md). The
 cache key includes the Xcode version, so different toolchain versions use
 separate entries.
 
