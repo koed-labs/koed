@@ -52,9 +52,12 @@ export class SwitchBlocked extends MigrationBlocked {
   }
 }
 
-export function checkSwitchCoverage(coverage: Coverage) {
-  const { historical, unsupported, incomplete, invalid, team, claims } =
-    coverage;
+export function checkSwitchCoverage(
+  coverage: Coverage,
+  reuseLegacyGguf = false
+) {
+  const { unsupported, incomplete, invalid, team, claims } = coverage;
+  const historical = reuseLegacyGguf ? 0 : coverage.historical;
   if (historical || unsupported || incomplete || invalid || team || claims) {
     const sources = (count: number) =>
       count + (count === 1 ? " source" : " sources");
@@ -221,7 +224,7 @@ export async function embeddingSwitchPlan(
       "The selected runtime belongs to a different database.",
       coverage
     );
-  checkSwitchCoverage(coverage);
+  checkSwitchCoverage(coverage, !!index.legacyGguf);
   const identity = {
     version: 2 as const,
     rule: localEmbeddingRule(engine, "local"),

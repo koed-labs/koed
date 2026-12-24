@@ -417,7 +417,8 @@ KOED_LEGACY_RELEASE="$writer" MLX_SWITCH_TEST=gguf-metal node benchmarks/embeddi
 
 Only the first write uses the archived Worker handler and repository on
 the current schema. The real staged GGUF service supplies the vector.
-The parent process records its digest and signs it with a disposable key.
-The first review must block. Supplying the original observation permits
-a new review under the test policy. The other runs use current writers
+The first review must accept the unstamped GGUF source without a signed
+observation. Confirm that both switches retain it and that the Worker
+leaves its vector and missing processing contract unchanged.
+The other runs use current writers
 throughout. The separate upgrade fixture covers original database schemas.

@@ -15,11 +15,7 @@ export async function configureSwitchFixture(catalog) {
   const data = pathToFileURL(
     resolve(root, "packages/shared/dist/embedding-permissions.js")
   ).href;
-  if (process.env.MLX_TEST_AUTHORITY) {
-    const authority = JSON.parse(process.env.MLX_TEST_AUTHORITY);
-    const authorities = pathToFileURL(
-      resolve(root, "packages/shared/dist/legacy-gguf-authorities.js")
-    ).href;
+  if (process.env.MLX_TEST_WRITER) {
     const workflow = pathToFileURL(
       resolve(root, "apps/worker/dist/embedding-workflow.js")
     ).href;
@@ -29,20 +25,7 @@ export async function configureSwitchFixture(catalog) {
     registerHooks({
       resolve(specifier, context, next) {
         const entry = next(specifier, context);
-        return process.env.MLX_TEST_WRITER && entry.url === workflow
-          ? { ...entry, url: writer }
-          : entry;
-      },
-      load(url, context, next) {
-        return url === authorities
-          ? {
-              format: "module",
-              shortCircuit: true,
-              source:
-                "export const legacyGgufAuthorities=" +
-                JSON.stringify([authority])
-            }
-          : next(url, context);
+        return entry.url === workflow ? { ...entry, url: writer } : entry;
       }
     });
   }

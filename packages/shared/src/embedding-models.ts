@@ -122,7 +122,10 @@ export const localRetrievalSchema = z.discriminatedUnion("version", [
     version: z.literal(2),
     rule: digest,
     target: z.enum(["swift-mlx", "llama-server"]),
-    legacy: digest.optional()
+    legacy: digest.optional(),
+    // A reviewed local switch can reuse the original GGUF format without
+    // asserting a processing contract on the stored rows.
+    legacyGguf: z.literal("qwen3-0.6b-v1").optional()
   })
 ]);
 export type LocalRetrieval = z.infer<typeof localRetrievalSchema>;

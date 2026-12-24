@@ -3,6 +3,7 @@ import {
   ggufDatabaseIdentitySql as databaseIdentity,
   ggufSourceSetsSql,
   legacyGgufMatchSql,
+  localPairApproved,
   releaseEmbeddingPolicy,
   type LegacyGgufEvidence
 } from "@koed-labs/shared";
@@ -119,7 +120,20 @@ export function parseGgufAudit(value: string) {
 
 export type GgufAudit = ReturnType<typeof parseGgufAudit>;
 
-export function describeGgufAudit(audit: GgufAudit) {
+// Only complete, local, pinned GGUF sets can reach the historical bucket.
+// Preserve the stricter source-specific scope of any signed observation.
+export function canReuseLegacyGguf(history?: LegacyGgufEvidence) {
+  return (
+    !history &&
+    localPairApproved("swift-mlx", "recall") &&
+    localPairApproved("swift-mlx", "work")
+  );
+}
+
+export function describeGgufAudit(
+  audit: GgufAudit,
+  history?: LegacyGgufEvidence
+) {
   const {
     verified,
     historical,
@@ -129,7 +143,8 @@ export function describeGgufAudit(audit: GgufAudit) {
     team,
     claims
   } = audit;
-  const unverified = historical;
+  const unverified = canReuseLegacyGguf(history) ? 0 : historical;
+  const eligible = verified + historical - unverified;
   const blocked = unsupported + invalid + incomplete + unverified;
   const reasons = [];
   if (unverified)
@@ -149,7 +164,7 @@ export function describeGgufAudit(audit: GgufAudit) {
     scope: "gguf_source_coverage",
     verified,
     historical,
-    eligible: verified,
+    eligible,
     blocked,
     unverified,
     unsupported,
@@ -158,7 +173,7 @@ export function describeGgufAudit(audit: GgufAudit) {
     team,
     claims,
     message: [
-      `${verified} eligible GGUF sources, ${blocked} blocked. This audit does not authorise switching.`,
+      `${eligible} eligible GGUF sources, ${blocked} blocked. This audit does not authorise switching.`,
       ...reasons
     ].join(" ")
   };

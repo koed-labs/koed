@@ -89,13 +89,14 @@ metadata establish a tested processing path.
    evidence. Check model digest, tokenizer, transforms, pooling,
    normalization, dimensions, valid vector values, source and input hashes
    and complete chunk sets against the rule.
-2. Where older records omit a processing detail, require trustworthy
-   historical evidence or qualify every possible variant consistent with
-   the retained evidence. Today's installed binary cannot prove yesterday's
-   settings. If an untested variant cannot be ruled out, keep the existing
-   retrieval path and explain the gap.
-3. Record the rule revision and the rows or source generations it covers
-   separately from the original provenance. Recheck new or changed rows.
+2. For the original local Qwen3 GGUF format, accept a missing processing
+   contract when all these checks pass. Koed shipped one standard embedder.
+   A custom service that wrote indistinguishable records carries the same
+   local assumption. Exclude conflicting contracts and unstamped vectors
+   mapped to peers. This exception grants no import or publication rights.
+3. Bind the `qwen3-0.6b-v1` legacy rule to the reviewed database and index
+   digest in the local switch receipt. Recheck producer metadata, source
+   identity and vector validity for local Recall and completed work.
    Never backfill a processing fingerprint, rewrite vector bytes or relabel
    GGUF as MLX. A sample of matching search results cannot certify an index.
 

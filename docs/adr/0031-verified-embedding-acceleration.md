@@ -193,8 +193,9 @@ the direct CPU install for an empty home remain separate paths.
 
 The switch binds one local database and its verified sources to the
 [pinned Qwen3 pair](0071-embedding-space-compatibility.md#initial-candidates).
-Every active row must pass review. Unverified historical rows block the
-switch. The receipt permits local queries over verified rows from both
+Every active row must pass review. The [legacy GGUF rule](0071-embedding-space-compatibility.md#existing-gguf-embeddings)
+allows local reuse when only the processing contract is missing.
+The receipt permits local queries over verified rows from both
 engines and preserves completed work.
 It grants no permission to import, replicate or claim work across runtimes.
 
