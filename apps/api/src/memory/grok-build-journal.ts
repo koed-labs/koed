@@ -142,8 +142,8 @@ async function cliAnchor(
   return anchor;
 }
 
-// A signed snapshot must cover the entire pre-connection range. Only
-// an absent or empty historical component permits an unsigned boundary.
+// Verify every retained historical byte. An incomplete suffix is an
+// excluded gap. The watcher must verify the signed prefix before resuming.
 async function historicalPrefix(
   repo: ReturnType<ApiRouteContext["requireRepository"]>,
   actor: { userId: string },
@@ -159,7 +159,10 @@ async function historicalPrefix(
   if (
     history.logicalSourceId !== anchor.logicalSourceId ||
     history.sourceFingerprint !== anchor.sourceFingerprint ||
-    history.liveStartOffset !== anchor.journalStartOffset
+    history.liveStartOffset > anchor.journalStartOffset ||
+    (history.liveStartOffset === anchor.journalStartOffset
+      ? history.liveStartLine !== anchor.journalStartLine
+      : history.liveStartLine >= anchor.journalStartLine)
   )
     conflict();
   if (history.currentJournalSequence < 0) {
@@ -175,7 +178,8 @@ async function historicalPrefix(
   if (
     !segment ||
     segment.sourceStartOffset !== 0 ||
-    segment.sourceEndOffset !== anchor.journalStartOffset ||
+    segment.sourceEndOffset !== history.liveStartOffset ||
+    segment.sourceEndLine !== history.liveStartLine ||
     history.providerCursorOffset !== segment.sourceEndOffset
   )
     conflict();
@@ -554,7 +558,7 @@ export async function captureGrokBuildTurn(
     visibility: "personal",
     workClass: "live_capture_projection",
     conversationItemIds: persisted.map((row) => row.id),
-    limit: 2
+    limit: persisted.length
   });
   if (projection.rawItemsWaitingForAgentSeal) conflict();
   await context.capture.scheduleProjectedMemoryEventProcessing(
@@ -732,6 +736,13 @@ export async function prepareGrokBuildHistory(
   if (!range) return skipped;
   if ("status" in range) return range;
   const { bytes, lines } = range;
+  const snapshotLines = range.snapshotLines ?? lines;
+  const partial = bytes.length < frontierOffset;
+  if (
+    bytes.length > frontierOffset ||
+    (partial ? snapshotLines <= lines : snapshotLines !== lines)
+  )
+    conflict();
   if (!artifact) {
     const sourceGenerationId = randomUUID();
     const originKeyId = randomUUID();
@@ -753,9 +764,9 @@ export async function prepareGrokBuildHistory(
       sourceCreatedAt: new Date(candidate.created).toISOString(),
       redactedSourceLabel: "transcript.jsonl",
       replicaRole: "origin_local" as const,
-      liveStartLine: lines,
-      liveStartOffset: bytes.length,
-      currentSourceLength: bytes.length
+      liveStartLine: snapshotLines,
+      liveStartOffset: frontierOffset,
+      currentSourceLength: frontierOffset
     };
     // Anchor future live appends after the snapshot, with no historical
     // content in the live component. Both belong to the same generation.
@@ -775,13 +786,14 @@ export async function prepareGrokBuildHistory(
         },
         artifact: {
           ...base,
-          journalStartLine: lines,
-          journalStartOffset: bytes.length
+          journalStartLine: snapshotLines,
+          journalStartOffset: frontierOffset
         }
       })
     ).artifact;
     if (
-      parent.journalStartOffset !== bytes.length ||
+      parent.journalStartOffset !== frontierOffset ||
+      parent.journalStartLine !== snapshotLines ||
       parent.sourceFingerprint !== fingerprint
     )
       return skipped;
@@ -796,6 +808,9 @@ export async function prepareGrokBuildHistory(
       storagePrefix: parent.storagePrefix,
       journalStartOffset: 0,
       journalStartLine: 0,
+      liveStartLine: lines,
+      liveStartOffset: bytes.length,
+      currentSourceLength: bytes.length,
       sourceComponentId: "history",
       sourceComponentRole: "auxiliary",
       parentSourceComponentId: "main"
@@ -844,6 +859,7 @@ export async function prepareGrokBuildHistory(
   check();
   return {
     status: "ready",
+    ...(partial ? { partial: true } : {}),
     artifactId: artifact.id,
     digest: segment.plaintextDigest
   };

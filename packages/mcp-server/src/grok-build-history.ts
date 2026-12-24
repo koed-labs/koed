@@ -16,9 +16,10 @@ import {
   grokBuildTranscriptPath,
   grokBuildTurnLimit,
   parseGrokBuildTurn,
+  inspectGrokBuildTurn,
   type GrokBuildTranscript
 } from "./grok-build-transcript.js";
-import { grokBuildItems } from "./grok-build-items.js";
+import { grokBuildItems, grokBuildItemLimit } from "./grok-build-items.js";
 
 export function grokBuildHistoryGrant(
   home: string,
@@ -289,14 +290,27 @@ export async function readGrokBuildHistory(
     const parsed = parseHistorySnapshot(candidate.installation, bytes);
     if (!parsed || "status" in parsed) return parsed;
     if (
-      parsed.turns.some(
-        (turn) =>
-          turn.time + 60000 <= candidate.created ||
-          turn.time > Date.parse(candidate.latestActivityAt)
-      )
+      parsed.firstTime + 60000 <= candidate.created ||
+      parsed.lastTime > Date.parse(candidate.latestActivityAt)
     )
       return invalidTimestamp;
-    return { bytes, lines: parsed.lines };
+    if (!parsed.turns.length)
+      return {
+        status: "skipped",
+        diagnosticCode: "grok_history_incomplete_turn"
+      } as const;
+    // The live anchor stays at the original EOF. Only the contiguous
+    // verified prefix is signed, stored and passed to Historical Import.
+    return {
+      bytes:
+        parsed.prefixEnd === bytes.length
+          ? bytes
+          : Buffer.from(bytes.subarray(0, parsed.prefixEnd)),
+      lines: parsed.lines,
+      ...(parsed.prefixEnd < bytes.length
+        ? { snapshotLines: parsed.snapshotLines }
+        : {})
+    };
   } finally {
     await handle.close();
   }
@@ -351,7 +365,9 @@ export function parseGrokBuildHistory(
   bytes: Buffer
 ) {
   const parsed = parseHistorySnapshot(installation, bytes);
-  return parsed && "turns" in parsed ? parsed : null;
+  return parsed && "turns" in parsed && parsed.prefixEnd === bytes.length
+    ? { turns: parsed.turns, lines: parsed.lines }
+    : null;
 }
 
 function parseHistorySnapshot(
@@ -369,11 +385,21 @@ function parseHistorySnapshot(
   let lines = 0;
   let start = 0;
   let time = 0;
+  let firstTime = 0;
+  let prefixEnd = 0;
+  let snapshotLines = 0;
+  let ranges = 0;
   function finish(end: number) {
-    const turn = parseGrokBuildTurn(installation, bytes.subarray(start, end));
-    if (!turn || turns.length >= 500) return false;
-    turns.push({ turn, time, start, line: lines });
-    lines += turn.lines;
+    if (++ranges > 500) return false;
+    const turn = inspectGrokBuildTurn(installation, bytes.subarray(start, end));
+    if (!turn) return false;
+    if (start === 0) firstTime = time;
+    snapshotLines += turn.lines;
+    if (start === prefixEnd && !("incomplete" in turn)) {
+      turns.push({ turn, time, start, line: lines });
+      prefixEnd = end;
+      lines += turn.lines;
+    }
     start = end;
     return true;
   }
@@ -381,14 +407,17 @@ function parseHistorySnapshot(
     const end = bytes.indexOf(10, offset);
     let record: {
       role?: unknown;
-      message?: { content?: { text?: unknown }[] };
+      message?: { content?: { text?: unknown; type?: unknown }[] };
     } | null;
     try {
       record = JSON.parse(bytes.toString("utf8", offset, end)) as typeof record;
     } catch {
       return null;
     }
-    if (record?.role === "user") {
+    if (
+      record?.role === "user" &&
+      record.message?.content?.[0]?.type !== "tool_result"
+    ) {
       if (offset && !finish(offset)) return null;
       const next = timestampMillis(record.message?.content?.[0]?.text);
       if (next === null || next < time) return invalidTimestamp;
@@ -397,7 +426,7 @@ function parseHistorySnapshot(
     offset = end + 1;
   }
   if (!finish(bytes.length)) return null;
-  return { turns, lines };
+  return { turns, lines, prefixEnd, snapshotLines, firstTime, lastTime: time };
 }
 
 export function buildGrokBuildHistory(
@@ -411,8 +440,10 @@ export function buildGrokBuildHistory(
 ) {
   const parsed = parseGrokBuildHistory(installation, bytes);
   if (!parsed) throw new Error("grok_history_invalid");
-  const items = parsed.turns.flatMap(({ turn, time, start, line }) =>
-    grokBuildItems({
+  let remainingToolItems = grokBuildItemLimit - 2 * parsed.turns.length;
+  const items = parsed.turns.flatMap(({ turn, time, start, line }) => {
+    const batch = grokBuildItems({
+      remainingToolItems,
       installation,
       sessionId: source.sessionId,
       externalSessionId: source.sourceSessionId,
@@ -421,7 +452,9 @@ export function buildGrokBuildHistory(
       observedAt: new Date(time).toISOString(),
       lineIndexOffset: line,
       turn
-    }).map(
+    });
+    remainingToolItems -= batch.length - 2;
+    return batch.map(
       ({
         sourceKind: _sourceKind,
         sourceAdapterVersion: _sourceAdapterVersion,
@@ -433,7 +466,7 @@ export function buildGrokBuildHistory(
         ...item,
         metadata: { ...item.metadata, transcriptByteOffset: start }
       })
-    )
-  );
+    );
+  });
   return { items, sourceLine: parsed.lines, parserState: {} };
 }

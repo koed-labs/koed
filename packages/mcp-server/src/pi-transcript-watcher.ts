@@ -30,6 +30,7 @@ export interface PiTranscriptWatcherSignal {
   observedAt?: string;
 }
 interface PiWatcherState {
+  managedProjection?: boolean;
   version: 1;
   activatedAt: string;
   baselines: Record<string, number>;
@@ -706,7 +707,8 @@ export const processPiTranscriptSignal = async (
     sessionId: artifact.sessionId,
     externalSessionId: identity.id,
     sourceFingerprint: artifact.sourceFingerprint ?? hash(identity.id),
-    prior: parserState
+    prior: parserState,
+    managedProjection: state.managedProjection
   });
   const persisted = await persistRawConversationItems(
     client,

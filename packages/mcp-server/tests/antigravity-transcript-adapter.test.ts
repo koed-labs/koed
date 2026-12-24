@@ -6,6 +6,7 @@ import {
 } from "@koed-labs/shared";
 import {
   buildAntigravityHistoricalJournalRange,
+  buildAntigravityTurnCompletion,
   parseAntigravityTranscriptSegment
 } from "../src/antigravity-transcript-adapter.js";
 
@@ -177,3 +178,147 @@ describe("Antigravity Conversation source Projection input", () => {
     ).toThrow("antigravity_transcript_semantic_steps_not_in_order");
   });
 });
+
+it.each([antigravityAppSourceAdapter, antigravityCliSourceAdapter])(
+  "retains the verified $sourceKind boundary separately from its outcome",
+  (source) => {
+    for (const [status, outcome] of [
+      ["DONE", "completed"],
+      ["ERROR", "failed"],
+      ["CANCELED", "cancelled"],
+      ["CANCELLED", "cancelled"],
+      ["RUNNING", null]
+    ] as const) {
+      const bytes = jsonl(user(0, "request"), {
+        ...assistant(1, "private details"),
+        status
+      });
+      const segment = parseAntigravityTranscriptSegment({
+        ...inputs,
+        bytes,
+        source
+      });
+      const marker = buildAntigravityTurnCompletion({
+        ...inputs,
+        source,
+        bytes,
+        rawCursorState: segment.parserState
+      });
+      if (!outcome) {
+        expect(marker).toBeNull();
+        continue;
+      }
+      expect(marker).toMatchObject({
+        sourceEventType: "antigravity_turn_completed",
+        observationComponent: "control",
+        metadata: { turnOutcome: outcome }
+      });
+      expect(JSON.stringify(marker)).not.toContain("private details");
+      expect(segment.items.length).toBe(status === "DONE" ? 2 : 1);
+    }
+  }
+);
+
+it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
+  "preserves ordered Personal tools and consent boundaries for $sourceRuntime",
+  (source) => {
+    const calls = {
+      ...assistant(1, "Checking"),
+      thought: "private",
+      tool_calls: [
+        {
+          name: "run_command",
+          id: "a",
+          args: { cmd: "example " + "i".repeat(900) + "input tail" },
+          internal: "private"
+        },
+        { name: "inspect", id: "b", args: {} },
+        { name: "invalid tool name", args: "private" }
+      ]
+    };
+    const pending = jsonl(user(0, "test"), calls);
+    const parsed = parseAntigravityTranscriptSegment({
+      ...inputs,
+      source,
+      bytes: pending
+    });
+    expect(
+      buildAntigravityTurnCompletion({
+        ...inputs,
+        source,
+        bytes: pending,
+        rawCursorState: parsed.parserState
+      })?.metadata.turnOutcome
+    ).toBe("unknown");
+    const output = {
+      ...assistant(2, "internal"),
+      type: "RUN_COMMAND",
+      tool_call_id: "a",
+      exit_code: 2,
+      output: "failed " + "x".repeat(1200) + "output tail"
+    };
+    const rest = jsonl(
+      calls,
+      output,
+      { ...assistant(3, "private"), type: "GENERIC" },
+      assistant(4, "done")
+    );
+    const bytes = Buffer.concat([jsonl(user(0, "test")), rest]);
+    const live = parseAntigravityTranscriptSegment({
+      ...inputs,
+      source,
+      bytes
+    });
+    const history = buildAntigravityHistoricalJournalRange({
+      ...inputs,
+      source,
+      bytes
+    });
+    expect(history.items.map((i) => i.canonicalItemKey)).toEqual(
+      live.items.map((i) => i.canonicalItemKey)
+    );
+    expect(live.items.map((i) => i.sourceEventType)).toEqual([
+      "user_message",
+      "agent_message",
+      "tool_call",
+      "tool_call",
+      "tool_result",
+      "agent_message"
+    ]);
+    expect(new Set(live.items.map((i) => i.externalItemId)).size).toBe(6);
+    expect(live.items[2]?.rawText).toContain("example");
+    expect(live.items[2]?.rawText).not.toContain("input tail");
+    expect(live.items[4]?.rawText).not.toContain("output tail");
+    expect(live.items[4]?.metadata).toMatchObject({
+      status: "failed",
+      exitCode: 2,
+      toolCallId: live.items[2]?.metadata.toolCallId
+    });
+    expect(JSON.stringify(live.items)).not.toContain("private");
+    expect(
+      parseAntigravityTranscriptSegment({ ...inputs, source, bytes: rest })
+        .items
+    ).toEqual([]);
+    expect(
+      parseAntigravityTranscriptSegment({
+        ...inputs,
+        source,
+        bytes: rest,
+        prior: parseAntigravityTranscriptSegment({
+          ...inputs,
+          source,
+          bytes: jsonl(user(0, "test"))
+        }).parserState,
+        captureNotBeforeMs: 0
+      }).items
+    ).toEqual([]);
+    expect(() =>
+      buildAntigravityHistoricalJournalRange({
+        ...inputs,
+        source,
+        bytes,
+        maximumItems: 3
+      })
+    ).toThrow("antigravity_transcript_too_many_items");
+  }
+);

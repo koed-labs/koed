@@ -15,6 +15,7 @@ export interface ClaudeTranscriptWatcherSignal {
   cwd: string;
   hookEventName?: string;
   turnBoundary?: boolean;
+  boundaryHook?: "Stop" | "StopFailure";
   observedAt?: string;
 }
 
@@ -49,6 +50,7 @@ export const signalClaudeTranscriptWatcher = (
     `${identity}.json`
   );
   let priorTurnBoundary = false;
+  let boundaryHook: ClaudeTranscriptWatcherSignal["boundaryHook"];
   try {
     if (existsSync(target)) {
       const parsed: unknown = JSON.parse(readFileSync(target, "utf8"));
@@ -57,15 +59,36 @@ export const signalClaudeTranscriptWatcher = (
         parsed !== null &&
         "turnBoundary" in parsed &&
         parsed.turnBoundary === true;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "boundaryHook" in parsed &&
+        (parsed.boundaryHook === "Stop" ||
+          parsed.boundaryHook === "StopFailure")
+      ) {
+        boundaryHook = parsed.boundaryHook;
+      }
     }
   } catch {
     priorTurnBoundary = false;
   }
+  // Coalescing a wake or SessionEnd must not overwrite a prior failure.
+  // Never carry the outcome to another user request.
+  if (
+    signal.hookEventName === "UserPromptSubmit" ||
+    signal.hookEventName === "SessionStart"
+  ) {
+    boundaryHook = undefined;
+    priorTurnBoundary = false;
+  }
+  if (signal.hookEventName === "Stop" || signal.hookEventName === "StopFailure")
+    boundaryHook = signal.hookEventName;
   writePrivateFile(
     target,
     `${JSON.stringify({
       ...signal,
       observedAt,
+      boundaryHook,
       turnBoundary: priorTurnBoundary || signal.turnBoundary === true
     })}\n`
   );

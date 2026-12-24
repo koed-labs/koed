@@ -1,3 +1,4 @@
+import { toolDisplayLimit } from "./transcript-tool.js";
 import {
   codexSourceTimeRepositoryIdentity,
   codexSourceTimeProjectDirectory
@@ -553,7 +554,9 @@ const toolCallContent = (metadata: Record<string, unknown>): string => {
   return [
     metadata.toolSummary,
     status ? `Status: ${status}` : "",
-    input !== undefined ? `Input:\n${compactDisplay(input, 800)}` : ""
+    input !== undefined
+      ? `Input:\n${compactDisplay(input, toolDisplayLimit.input)}`
+      : ""
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -567,7 +570,7 @@ const toolOutputContent = (metadata: Record<string, unknown>): string => {
   return [
     metadata.toolSummary,
     status ? `Status: ${status}` : "",
-    output !== undefined ? compactDisplay(output, 1200) : "",
+    output !== undefined ? compactDisplay(output, toolDisplayLimit.output) : "",
     error !== undefined ? `Error:\n${compactDisplay(error, 800)}` : ""
   ]
     .filter(Boolean)
@@ -2137,6 +2140,9 @@ export const buildCodexTranscriptConversationItems = (
                     ? { managedConversationReconciliation: true }
                     : {})
                 }
+              : {}),
+            ...(adaptedItem.metadata.turnOutcome
+              ? { turnOutcome: adaptedItem.metadata.turnOutcome }
               : {}),
             ...(managedTurnComplete
               ? { semanticControl: "turn_completed" }

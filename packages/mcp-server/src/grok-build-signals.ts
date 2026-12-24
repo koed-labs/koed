@@ -69,7 +69,15 @@ const record = z.strictObject({
 const queue = z.strictObject({
   version: z.literal(1),
   records: z.array(record).max(128),
-  closed: z.array(id).max(512)
+  closed: z.array(id).max(512),
+  // Installation-local diagnostics. No request, path, ID or error text.
+  skipped: z
+    .strictObject({
+      failed: z.int().nonnegative(),
+      cancelled: z.int().nonnegative(),
+      incomplete: z.int().nonnegative()
+    })
+    .optional()
 });
 type Queue = z.infer<typeof queue>;
 const maxBytes = 2 * 1024 * 1024;
@@ -120,7 +128,19 @@ function read(file: string): Queue {
   }
 }
 
-function close(state: Queue, turnId: string) {
+function close(
+  state: Queue,
+  turnId: string,
+  reason?: "failed" | "cancelled" | "incomplete"
+) {
+  if (reason && state.records.some((row) => row.request.turnId === turnId)) {
+    const skipped = (state.skipped ??= {
+      failed: 0,
+      cancelled: 0,
+      incomplete: 0
+    });
+    skipped[reason]++;
+  }
   state.records = state.records.filter((row) => row.request.turnId !== turnId);
   if (!state.closed.includes(turnId))
     state.closed = [...state.closed.slice(-511), turnId];
@@ -266,6 +286,7 @@ export function grokBuildSignals(
           .object({
             hook_event_name: z.string(),
             reason: z.string().optional(),
+            status: z.unknown().optional(),
             session_id: id,
             promptId: id.optional(),
             generation_id: id.optional()
@@ -291,7 +312,24 @@ export function grokBuildSignals(
         )
           return false;
         update((state) => {
-          if (turnId) close(state, turnId);
+          if (turnId) {
+            const pending = state.records.some(
+              (row) =>
+                !row.completion &&
+                row.request.turnId === turnId &&
+                row.request.sessionId === sessionId
+            );
+            const status = cli ? event.data.reason : event.data.status;
+            const reason =
+              name === "StopFailure" ||
+              status === "error" ||
+              status === "failed"
+                ? "failed"
+                : status === "cancelled" || status === "canceled"
+                  ? "cancelled"
+                  : "incomplete";
+            close(state, turnId, pending ? reason : undefined);
+          }
           if (
             name === "SessionEnd" ||
             name === "sessionEnd" ||
@@ -300,7 +338,7 @@ export function grokBuildSignals(
           )
             for (const row of state.records)
               if (row.request.sessionId === sessionId && !row.completion)
-                close(state, row.request.turnId);
+                close(state, row.request.turnId, "incomplete");
         });
         return false;
       }
@@ -317,7 +355,7 @@ export function grokBuildSignals(
           }
           for (const row of state.records)
             if (!row.completion && row.request.sessionId === signal.sessionId)
-              close(state, row.request.turnId);
+              close(state, row.request.turnId, "incomplete");
           if (state.records.length === 128) {
             close(state, signal.turnId);
             return false;
@@ -388,8 +426,13 @@ export function grokBuildSignals(
         })
       );
     },
-    acknowledge(turnId: string) {
-      update((state) => close(state, turnId));
+    skipped() {
+      return update(
+        (state) => state.skipped ?? { failed: 0, cancelled: 0, incomplete: 0 }
+      );
+    },
+    acknowledge(turnId: string, reason?: "incomplete") {
+      update((state) => close(state, turnId, reason));
     }
   };
 }

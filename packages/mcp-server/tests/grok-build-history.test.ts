@@ -29,6 +29,10 @@ import {
   deviceInstanceId,
   exampleTurn,
   localTurn,
+  jsonl,
+  userRecord,
+  toolRecord,
+  ended,
   first,
   second,
   folder
@@ -51,7 +55,11 @@ it.each([
     sourceSessionId: session,
     sourceFingerprint: "abc"
   });
-  expect(items.map((item) => item.eventTime)).toEqual([expected, expected]);
+  expect(items.map((item) => item.eventTime)).toEqual([
+    expected,
+    expected,
+    expected
+  ]);
 });
 
 it("compares absolute instants across offset changes", () => {
@@ -203,7 +211,7 @@ it.each(["cli", "desktop"] as const)(
       sourceSessionId: item.sourceSessionId,
       sourceFingerprint: "abc"
     });
-    expect(new Set(range.items.map((i) => i.canonicalItemKey)).size).toBe(4);
+    expect(new Set(range.items.map((i) => i.canonicalItemKey)).size).toBe(6);
     expect(
       parseGrokBuildHistory(
         installation,
@@ -215,6 +223,41 @@ it.each(["cli", "desktop"] as const)(
         throw new Error("withdrawn");
       })
     ).rejects.toThrow("withdrawn");
+    const incomplete = jsonl(
+      userRecord(desktop, "excluded"),
+      toolRecord,
+      ...(desktop ? [{ ...ended, status: "error" }] : [])
+    );
+    async function inspect(snapshot: Buffer) {
+      writeFileSync(transcript, snapshot);
+      utimesSync(transcript, updated / 1000, updated / 1000);
+      const [selected] = await discoverGrokBuildHistory(grant, check);
+      return readGrokBuildHistory(grant, selected!, check);
+    }
+    // A zero-length prefix cannot produce an artifact. Never splice
+    // across the gap or treat the suffix as authority for earlier bytes.
+    expect(await inspect(incomplete)).toEqual({
+      status: "skipped",
+      diagnosticCode: "grok_history_incomplete_turn"
+    });
+    for (const tail of [
+      incomplete,
+      Buffer.concat([incomplete, local]),
+      jsonl(userRecord(desktop))
+    ]) {
+      const mixed = Buffer.concat([bytes, tail]);
+      expect(await inspect(mixed)).toEqual({
+        bytes,
+        lines: range.sourceLine,
+        snapshotLines: mixed.toString().split("\n").length - 1
+      });
+      expect(parseGrokBuildHistory(installation, mixed)).toBeNull();
+    }
+    expect(
+      await inspect(
+        Buffer.concat([bytes, jsonl(userRecord(desktop), { type: "bad" })])
+      )
+    ).toBeNull();
     // Each replacement keeps valid metadata and a fresh snapshot. The
     // recorded offsets put the given times outside the session window.
     for (const zone of ["UTC+1", "UTC-1", "UTC+1:99"]) {
@@ -246,3 +289,95 @@ it.each(["cli", "desktop"] as const)(
     expect(await discoverGrokBuildHistory(grant, check)).toEqual([]);
   }
 );
+
+it.each(["cli", "desktop"] as const)(
+  "projects %s tool results only for a matching request in the same turn",
+  (installation) => {
+    const desktop = installation === "desktop";
+    const call = {
+      role: "assistant",
+      message: {
+        content: [
+          { type: "tool_use", id: "a", name: "test", input: { cmd: "run" } },
+          { type: "tool_use", id: "b", name: "test", input: { cmd: "check" } }
+        ]
+      }
+    };
+    const result = {
+      role: "user",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "b",
+            is_error: true,
+            content: "denied"
+          }
+        ]
+      }
+    };
+    const turn = (...records: unknown[]) =>
+      jsonl(
+        userRecord(desktop),
+        ...records,
+        {
+          role: "assistant",
+          message: { content: [{ type: "text", text: "done" }] }
+        },
+        ...(desktop ? [ended] : [])
+      );
+    for (const bytes of [
+      turn(result),
+      turn(call, result, result),
+      turn(call, call),
+      turn(call, {
+        ...result,
+        message: {
+          content: [
+            ...result.message.content,
+            { type: "text", text: "another prompt" }
+          ]
+        }
+      })
+    ]) {
+      expect(parseGrokBuildHistory(installation, bytes)).toBeNull();
+    }
+    const bytes = turn(call, result);
+    const history = buildGrokBuildHistory(
+      installation,
+      Buffer.concat([bytes, bytes]),
+      { sessionId: first, sourceSessionId: session, sourceFingerprint: "abc" }
+    );
+    const items = history.items;
+    expect(items.slice(0, 5).map((i) => i.sourceEventType)).toEqual([
+      "user_message",
+      "tool_call",
+      "tool_call",
+      "tool_result",
+      "agent_message"
+    ]);
+    expect(new Set(items.map((i) => i.canonicalItemKey)).size).toBe(10);
+    expect(items[3]?.metadata).toMatchObject({
+      status: "failed",
+      toolCallId: items[2]?.metadata.toolCallId
+    });
+    expect(items[3]?.metadata.toolCallId).not.toBe(
+      items[8]?.metadata.toolCallId
+    );
+    expect(items[3]?.rawText).toContain("denied");
+  }
+);
+
+it("reserves room for all messages when historical tools exceed the item limit", () => {
+  const bytes = Buffer.concat(Array<Buffer>(500).fill(exampleTurn(false)));
+  const { items } = buildGrokBuildHistory("cli", bytes, {
+    sessionId: first,
+    sourceSessionId: session,
+    sourceFingerprint: "abc"
+  });
+  expect(items).toHaveLength(1000);
+  expect(items.at(-1)).toMatchObject({
+    sourceEventType: "agent_message",
+    metadata: { omittedToolItems: 1 }
+  });
+});

@@ -4,6 +4,11 @@ import {
   readPiToolProvenance
 } from "@koed-labs/shared";
 import type { RawConversationItemRequest } from "./conversation-source-types.js";
+import {
+  assistantUsage,
+  piTurnOutcome,
+  toolResultMetadata
+} from "./transcript-observations.js";
 
 type JsonRecord = Record<string, unknown>;
 export interface PiSessionParserState extends Record<string, unknown> {
@@ -60,6 +65,7 @@ export const parsePiSessionJournalBytes = (input: {
   externalSessionId: string;
   sourceFingerprint: string;
   prior?: PiSessionParserState;
+  managedProjection?: boolean;
   sourceTransport?: "transcript" | "historical_import";
 }): PiSessionParseResult => {
   const bytes = Buffer.from(input.bytes);
@@ -105,7 +111,23 @@ export const parsePiSessionJournalBytes = (input: {
         : type === "message"
           ? [message.content]
           : [entry];
-    blocks.forEach((rawBlock, blockIndex) => {
+    const assistant =
+      !input.managedProjection && type === "message" && role === "assistant";
+    const outcome = assistant ? piTurnOutcome(message.stopReason) : undefined;
+    // An aborted response may have no visible text. Leave reasoning raw-only
+    // and give the boundary its own contentless item in that case.
+    const terminalControl =
+      outcome &&
+      (!blocks.length ||
+        !["text", "toolCall"].includes(String(record(blocks.at(-1)).type)));
+    const emptyTool =
+      !input.managedProjection &&
+      type === "message" &&
+      (role === "toolResult" || role === "bashExecution") &&
+      !blocks.length;
+    const parts = terminalControl || emptyTool ? [...blocks, null] : blocks;
+    parts.forEach((rawBlock, blockIndex) => {
+      const last = blockIndex === parts.length - 1;
       const block = record(rawBlock);
       const entryId =
         typeof entry.id === "string" && entry.id
@@ -117,7 +139,11 @@ export const parsePiSessionJournalBytes = (input: {
       let rawText = "";
       let component = "unknown";
       let projectionStatus: "pending" | "raw_only" = "raw_only";
-      if (type === "message" && role === "user") {
+      if (last && terminalControl) {
+        transcriptType = "turn_completed";
+        component = "control";
+        projectionStatus = "pending";
+      } else if (type === "message" && role === "user") {
         actor = "user";
         transcriptType = "user_message";
         rawText = contentText(rawBlock);
@@ -178,13 +204,21 @@ export const parsePiSessionJournalBytes = (input: {
         rawText = typeof block.thinking === "string" ? block.thinking : "";
         component = "reasoning";
       }
-      const rawJson = {
-        type: "pi_session_record",
-        ...(blockIndex === 0 || blockIndex === blocks.length - 1
-          ? { sourceRecord: entry }
-          : { sourceRecordReference: entryId }),
-        contentBlock: rawBlock
-      };
+      const rawJson =
+        last && terminalControl
+          ? {
+              type: "pi_turn_boundary",
+              entryId,
+              blockCount: blocks.length,
+              stopReason: message.stopReason
+            }
+          : {
+              type: "pi_session_record",
+              ...(blockIndex === 0 || blockIndex === blocks.length - 1
+                ? { sourceRecord: entry }
+                : { sourceRecordReference: entryId }),
+              contentBlock: rawBlock
+            };
       const toolProvenance = readPiToolProvenance({
         sourceKind: "pi",
         sourceEventType: transcriptType,
@@ -236,6 +270,15 @@ export const parsePiSessionJournalBytes = (input: {
         projectionVersion: "pi-session-v1",
         metadata: {
           actor,
+          ...(last && assistant ? assistantUsage("pi", message, entryId) : {}),
+          ...(last && outcome ? { turnOutcome: outcome } : {}),
+          ...(!input.managedProjection && component === "tool_result"
+            ? toolResultMetadata(
+                message.isError,
+                message.exitCode,
+                message.cancelled
+              )
+            : {}),
           ...(toolProvenance
             ? {
                 toolName: toolProvenance.toolName,

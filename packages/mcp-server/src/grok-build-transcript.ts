@@ -4,6 +4,12 @@ import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { grokBuildSourceAdapters } from "@koed-labs/shared";
 import { z } from "zod";
+import {
+  transcriptToolName,
+  transcriptToolId,
+  type TranscriptTool
+} from "./transcript-tool.js";
+import { toolResultMetadata } from "./transcript-observations.js";
 import { isConversationDirectory } from "./conversation-directory.js";
 
 export type GrokBuildInstallation = keyof typeof grokBuildSourceAdapters;
@@ -22,18 +28,26 @@ export const grokBuildDigest = (value: string | Buffer) =>
 const text = z.strictObject({ type: z.literal("text"), text: z.string() });
 const tool = z.object({
   type: z.literal("tool_use"),
-  name: z.string(),
+  name: transcriptToolName,
+  id: transcriptToolId.optional(),
   input: z.unknown()
+});
+const result = z.object({
+  type: z.literal("tool_result"),
+  tool_use_id: transcriptToolId,
+  content: z.union([z.string(), z.array(text)]),
+  is_error: z.boolean().optional(),
+  exit_code: z.int().optional()
 });
 const message = z.strictObject({
   role: z.enum(["user", "assistant"]),
   message: z.strictObject({
-    content: z.array(z.discriminatedUnion("type", [text, tool])).min(1)
+    content: z.array(z.discriminatedUnion("type", [text, tool, result])).min(1)
   })
 });
-const successfulEnd = z.strictObject({
+const turnEnd = z.strictObject({
   type: z.literal("turn_ended"),
-  status: z.literal("success")
+  status: z.enum(["success", "error", "failed", "cancelled", "canceled"])
 });
 const envelope =
   /^<timestamp>[^<>\r\n]+<\/timestamp>\n(<message_address>t[0-9]+u<\/message_address>\n)?<user_query>\n/;
@@ -44,13 +58,27 @@ export function parseGrokBuildTurn(
   installation: GrokBuildInstallation,
   bytes: Buffer
 ) {
+  const result = inspectGrokBuildTurn(installation, bytes);
+  return result && !("incomplete" in result) ? result : null;
+}
+
+// History may stop at an incomplete but well-formed request. Corrupt
+// records, ambiguous replies and unrecognised markers still fail closed.
+export function inspectGrokBuildTurn(
+  installation: GrokBuildInstallation,
+  bytes: Buffer
+) {
   if (!bytes.length || bytes.length > grokBuildTurnLimit || bytes.at(-1) !== 10)
     return null;
   const desktop = installation === "desktop";
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let prompt: string | undefined;
   let answer: string | undefined;
+  const tools: (TranscriptTool & { line: number; block: number })[] = [];
+  const calls = new Map<string, string>();
+  const answered = new Set<string>();
   let lines = 0;
+  let completed = !desktop;
   for (let start = 0; start < bytes.length;) {
     const end = bytes.indexOf(10, start);
     if (end < 0 || ++lines > 4096) return null;
@@ -62,8 +90,11 @@ export function parseGrokBuildTurn(
     }
     start = end + 1;
     if (desktop && start === bytes.length) {
-      if (!successfulEnd.safeParse(raw).success) return null;
-      break;
+      const terminal = turnEnd.safeParse(raw);
+      if (terminal.success) {
+        completed = terminal.data.status === "success";
+        break;
+      }
     }
     const parsed = message.safeParse(raw);
     if (!parsed.success || answer !== undefined) return null;
@@ -84,15 +115,54 @@ export function parseGrokBuildTurn(
       prompt = only.text.slice(match[0].length, -suffix.length);
       if (!prompt.trim()) return null;
     } else {
-      if (role !== "assistant") return null;
-      // Tool requests sometimes carry intermediary text. Neither is the final reply.
-      if (content.some((part) => part.type === "tool_use")) continue;
+      // Only a structurally linked result may occupy another User envelope.
+      // Never accept a second prompt or interpret intermediate prose as output.
+      if (role === "user") {
+        for (const [block, part] of content.entries()) {
+          if (part.type !== "tool_result") return null;
+          const id = part.tool_use_id;
+          const name = calls.get(id);
+          if (!name || answered.has(id)) return null;
+          answered.add(id);
+          tools.push({
+            kind: "output",
+            name,
+            id,
+            value: part.content,
+            line: lines - 1,
+            block,
+            ...toolResultMetadata(part.is_error, part.exit_code)
+          });
+        }
+        continue;
+      }
+      if (content.some((part) => part.type === "tool_result")) return null;
+      if (content.some((part) => part.type === "tool_use")) {
+        for (const [block, part] of content.entries()) {
+          if (part.type !== "tool_use") continue;
+          if (part.id) {
+            if (calls.has(part.id)) return null;
+            calls.set(part.id, part.name);
+          }
+          tools.push({
+            kind: "call",
+            name: part.name,
+            id: part.id,
+            value: part.input,
+            line: lines - 1,
+            block
+          });
+        }
+        continue;
+      }
       if (only?.type !== "text" || !only.text.trim()) return null;
       answer = only.text;
     }
   }
-  if (prompt === undefined || answer === undefined) return null;
-  return { prompt, answer, lines, digest: grokBuildDigest(bytes) };
+  if (prompt === undefined) return null;
+  if (!completed || answer === undefined)
+    return { lines, incomplete: true } as const;
+  return { prompt, answer, lines, tools, digest: grokBuildDigest(bytes) };
 }
 
 export function grokBuildTranscriptPath(source: GrokBuildTranscript) {

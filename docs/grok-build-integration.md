@@ -22,8 +22,12 @@ even with **This Mac** selected. Its hooks ran, but Koed could not save
 the turn. Reconnecting the same installation cannot supply a missing
 transcript. Historical Import does not recover these turns.
 
-Capture saves eligible turns as Personal Memory. A turn includes a request
-and its final response. The Capture Hook signals the Transcript Watcher.
+Capture saves eligible turns as Personal Memory. A turn includes a request,
+its final response and supported tool calls. Koed links results when the
+transcript supplies them with matching call IDs. Arguments and output can
+include commands and file contents. The Conversation shows tools collapsed.
+[Short previews](raw-ingestion-projection.md#personal-tool-activity) are searchable.
+The Capture Hook signals the Transcript Watcher.
 The watcher reads only the range for that turn. Koed skips incomplete turns
 and requests with more than one Folder.
 
@@ -181,8 +185,11 @@ while permission remains active.
 
 Koed selects local transcripts last active before the original connection.
 It skips files that changed since the connection, including Conversations
-you resumed later. Each file needs one recorded local Folder, complete
-turns and a supported transcript format. Koed accepts up to 4 MiB and
+you resumed later. Each file needs one recorded local Folder and a
+supported transcript format. If a request has no final reply or Desktop
+reports an unsuccessful ending, Koed can import complete turns before it.
+It skips that request and the rest of the snapshot. If the first turn is
+incomplete, Koed skips the Conversation. Koed accepts up to 4 MiB and
 500 turns per Conversation. Desktop needs a matching
 local workspace header. A Conversation visible only in the Agents Window
 cannot supply the missing transcript. See [how Koed checks the files](raw-ingestion-projection.md#grok-build-historical-import).

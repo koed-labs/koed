@@ -5,7 +5,7 @@ import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { MemoryApiClient } from "./index.js";
 import {
   adaptMessages,
-  isHumanUserMessage,
+  currentClaudeTurn,
   turnBoundaryControl
 } from "./claude-transcript-adapter.js";
 import {
@@ -144,6 +144,8 @@ export const processClaudeTranscriptSignal = async (
           capturedSessionId,
           cwd: signal.cwd,
           timestamps: index.timestamps,
+          envelopes: index.envelopes,
+          managed: options.managedProjection !== undefined,
           observedAt: signal.observedAt ?? new Date().toISOString(),
           minimumMessageIndex: cursor,
           ...(cursor === 0 ? { activationTime: activation } : {}),
@@ -166,9 +168,7 @@ export const processClaudeTranscriptSignal = async (
   const mainArtifact =
     artifacts.find((artifact) => artifact.sourceComponentId === "main") ??
     artifacts[0];
-  const currentTurn = [...mainMessages]
-    .reverse()
-    .find(isHumanUserMessage)?.uuid;
+  const currentTurn = currentClaudeTurn(mainMessages, mainIndex.envelopes);
   if (
     !waitingForNewline &&
     capturedSessionId &&
@@ -183,10 +183,11 @@ export const processClaudeTranscriptSignal = async (
       turnBoundaryControl({
         signal,
         capturedSessionId,
-        externalTurnId: currentTurn,
+        externalTurnId: currentTurn.id,
         frontierOffset: mainArtifact.providerCursorOffset,
         frontierLine: mainArtifact.providerCursorLine,
-        sourceSequence: mainMessages.length * 1_000 + 999
+        sourceSequence: mainMessages.length * 1_000 + 999,
+        nativeOutcome: currentTurn.outcome
       })
     );
   }

@@ -745,9 +745,8 @@ const appServerTokenUsageFromRaw = (
   };
 };
 
-const transcriptTokenUsageFromRaw = (
-  rawJson: unknown
-): {
+type TranscriptUsage = {
+  occurrence?: string;
   model: string | null;
   modelContextWindow: number | null;
   inputTokens: number | null;
@@ -755,7 +754,69 @@ const transcriptTokenUsageFromRaw = (
   outputTokens: number | null;
   reasoningOutputTokens: number | null;
   totalTokens: number | null;
-} | null => {
+};
+
+// The live Claude SDK exposes blocks, while import and Pi retain the native
+// envelope. Both adapters attach one response-level observation to a block.
+const assistantTranscriptUsage = (
+  row: ConversationProjectionRawRow
+): TranscriptUsage | null => {
+  if (
+    !row.session_id ||
+    row.session_metadata?.managedConversation === true ||
+    !["transcript", "historical_import"].includes(row.source_transport) ||
+    !(
+      (row.source_kind === "pi" &&
+        row.source_adapter_version === "pi-session-v1") ||
+      (row.source_kind === "claude-code" &&
+        row.source_adapter_version === "claude-code-transcript-v1")
+    )
+  )
+    return null;
+  const usage = row.metadata?.transcriptUsage;
+  if (
+    !isRecord(usage) ||
+    typeof usage.occurrence !== "string" ||
+    !/^[0-9a-f]{64}$/.test(usage.occurrence)
+  )
+    return null;
+  const fields = [
+    usage.inputTokens,
+    usage.cachedInputTokens,
+    usage.outputTokens,
+    usage.reasoningOutputTokens,
+    usage.totalTokens
+  ];
+  if (
+    fields.every((n) => n === null) ||
+    !fields.every(
+      (n) =>
+        n === null ||
+        (typeof n === "number" &&
+          Number.isInteger(n) &&
+          n >= 0 &&
+          n <= 2147483647)
+    )
+  )
+    return null;
+  return {
+    occurrence: usage.occurrence,
+    model:
+      typeof usage.model === "string" && usage.model.length <= 512
+        ? usage.model
+        : null,
+    modelContextWindow: null,
+    inputTokens: numberField(usage, "inputTokens"),
+    cachedInputTokens: numberField(usage, "cachedInputTokens"),
+    outputTokens: numberField(usage, "outputTokens"),
+    reasoningOutputTokens: numberField(usage, "reasoningOutputTokens"),
+    totalTokens: numberField(usage, "totalTokens")
+  };
+};
+
+const transcriptTokenUsageFromRaw = (
+  rawJson: unknown
+): TranscriptUsage | null => {
   if (!isRecord(rawJson)) {
     return null;
   }
@@ -1437,7 +1498,9 @@ const conversationItemTurnCompleteSealReason = (row: {
       row.source_event_type === "turn_completed") ||
     (row.source_adapter_version === "claude-code-hook-signal-v1" &&
       row.source_event_type === "turn_completed") ||
-    (row.source_adapter_version === "pi-session-v1" &&
+    (["pi-session-v1", "claude-code-transcript-v1"].includes(
+      row.source_adapter_version ?? ""
+    ) &&
       stringField(row.metadata ?? {}, "semanticControl") ===
         "turn_completed") ||
     (row.source_transport === "transcript" &&
@@ -1542,7 +1605,7 @@ const turnCompleteSignalSql = (alias: string): string => `
     (${alias}.source_adapter_version = 'claude-code-hook-signal-v1'
       and ${alias}.source_event_type = 'turn_completed')
     or
-    (${alias}.source_adapter_version = 'pi-session-v1'
+    (${alias}.source_adapter_version in ('pi-session-v1', 'claude-code-transcript-v1')
       and coalesce(${alias}.metadata ->> 'semanticControl' = 'turn_completed', false))
     or
     (${alias}.source_transport='transcript' and ${alias}.source_event_type='agent_message'
@@ -5316,6 +5379,12 @@ const buildMemorySourceRepository = (
           select
             ci.id, ci.visibility, ci.session_id, ci.source_sequence,
             ci.projection_work_class, ci.agent_seal_waiting_at,
+            -- Native Pi links each entry to its parent. That parent changes
+            -- after every tool exchange, even within the same User turn.
+            (ci.source_adapter_version = 'pi-session-v1'
+              and ci.metadata ? 'piEntryId'
+              and coalesce(s.metadata ->> 'managedConversation', 'false') <> 'true')
+              as pi_entry_chain,
             case when $6::bigint is not null then
               octet_length(ci.raw_json::text)
               + octet_length(coalesce(ci.raw_text, ''))
@@ -5421,6 +5490,9 @@ const buildMemorySourceRepository = (
             *,
             bool_or(
               is_turn_complete_signal
+              -- Admit the whole Pi segment with its terminal record. Splitting
+              -- it by parent can process the seal before earlier tool blocks.
+              and pi_entry_chain is not true
               and ($3::uuid[] is null or id = any($3::uuid[]))
             ) over (
               partition by boundary_session, boundary_thread,
@@ -5605,6 +5677,9 @@ const buildMemorySourceRepository = (
           pi.is_turn_complete_signal asc,
           pi.source_sequence asc nulls last,
           pi.boundary_order_at asc,
+          -- A native record can contain visible text and several tool blocks.
+          -- Use their numeric position instead of random row IDs to break ties.
+          ci.metadata -> 'transcriptBlockIndex' asc nulls first,
           case ci.metadata ->> 'canonicalConversationItemKind'
             when 'tool_call' then 0
             when 'tool_result' then 1
@@ -6040,7 +6115,8 @@ const buildMemorySourceRepository = (
             const tokenUsage = appServerTokenUsageFromRaw(row.raw_json);
             const transcriptTokenUsage = tokenUsage
               ? null
-              : transcriptTokenUsageFromRaw(row.raw_json);
+              : (assistantTranscriptUsage(row) ??
+                transcriptTokenUsageFromRaw(row.raw_json));
             const projectionMetadata = canonicalProjectMetadata({
               metadata: row.metadata,
               sessionMetadata: row.session_metadata,
@@ -6754,12 +6830,14 @@ const buildMemorySourceRepository = (
                       ),
                     sourceLineNumber: row.source_sequence
                   },
-                  idempotencyKey: providerTokenUsageIdempotencyKey({
-                    sessionId: row.session_id,
-                    turnId: row.turn_id,
-                    scope: "last",
-                    occurrenceIdentity: logicalItem.sourceIdentity
-                  })
+                  idempotencyKey: transcriptTokenUsage.occurrence
+                    ? `token:response:${row.session_id}:${transcriptTokenUsage.occurrence}`
+                    : providerTokenUsageIdempotencyKey({
+                        sessionId: row.session_id,
+                        turnId: row.turn_id,
+                        scope: "last",
+                        occurrenceIdentity: logicalItem.sourceIdentity
+                      })
                 }
               );
               result.tokenUsageRowsCreated += 1;

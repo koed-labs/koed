@@ -1,3 +1,4 @@
+import { antigravityTranscriptTools } from "./antigravity-transcript-tools.js";
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -201,7 +202,8 @@ export const createAntigravityHistoricalProviderAdapter = ({
                 file,
                 stat.size,
                 (record) =>
-                  parseAntigravityTranscriptMessage(record)?.eventTime,
+                  parseAntigravityTranscriptMessage(record)?.eventTime ??
+                  antigravityTranscriptTools(record)?.eventTime,
                 { allowPartialTail: true, maximumScanBytes: 16 * 1024 * 1024 }
               );
           if (!latestActivityAt) continue;

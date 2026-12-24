@@ -937,7 +937,7 @@ signal and every 30 seconds. The headless runtime skips both watchers.
    It signs the source segment with the device key. A gap starts a new
    generation. Byte offsets remain absolute. Line numbers count retained
    records with one marker per gap.
-3. The API reads back the segment, projects the two messages and schedules
+3. The API reads back the segment, projects messages and supported tool records, and schedules
    further processing. It advances the live cursor only after these steps.
    After an interruption it can finish from the journal. Repeating a
    native turn reuses its existing items. Another turn with the same text

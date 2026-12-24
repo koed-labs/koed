@@ -60,13 +60,22 @@ async function fixture(installation: GrokBuildInstallation) {
 
 describe.each(["cli", "desktop"] as const)("Grok Build %s", (installation) => {
   const desktop = installation === "desktop";
-  it("returns only the exact User text and final reply", () => {
+  it("keeps exact messages and structured calls without intermediate prose", () => {
     const literal =
       "\n<timestamp>now</timestamp>\n<user_query>\n🐝\n</user_query>\n";
     const bytes = exampleTurn(desktop, literal);
     expect(parseGrokBuildTurn(installation, bytes)).toEqual({
       prompt: literal,
       answer: reply,
+      tools: [
+        {
+          line: 1,
+          block: 1,
+          name: "test_fact",
+          value: { detail: "tool only" },
+          kind: "call"
+        }
+      ],
       digest: grokBuildDigest(bytes),
       lines: desktop ? 4 : 3
     });
