@@ -93,7 +93,8 @@ The [installation guide](docs/optional-privacy-installation.md) defines compatib
 ## Personal recommendations
 
 The [local pilot](docs/recommendations.md#running-the-local-pilot) is opt-in.
-Each later stage depends on the preceding gates.
+The [design](docs/recommendations.md#decision) adds a shared base and three
+detectors. Work in order. Each step depends on the preceding gates.
 
 - [x] Extract pure matching and evidence checks shared with the offline
       evaluator. Add synthetic regressions and compare bounded incremental
@@ -103,6 +104,20 @@ Each later stage depends on the preceding gates.
       export, purge and recovery before exposing any cards.
 - [x] Add the Desktop feed, evidence view and reversible feedback through
       typed Personal IPC. Verify zero model calls and no automatic application.
+- [ ] Build the [shared base](docs/recommendations.md#shared-comparison-base).
+      Key state by owner and detector, revise the unreleased migration and move
+      the existing pilot onto the contract with unchanged results. Measure the
+      row triggers during a large Historical Import.
+- [ ] Add [Project assignment](docs/recommendations.md#project-assignment).
+      Test it offline against hidden memberships and User-labelled unassigned
+      Conversations before building the Desktop flow. Exclude Projects used by
+      an active sharing rule.
+- [ ] Add clustering for [patterns and issues](docs/recommendations.md#patterns-and-issues).
+      Compare it with the fixed catalogue in the study package. Validate
+      drafted text before displaying it.
+- [ ] Extract tool outcomes and usage from retained Claude Code records in
+      Projection. Then evaluate [agent evaluation](docs/recommendations.md#agent-evaluation)
+      offline against blind User labels.
 - [ ] Evaluate additional local matches against unseen history, including
       ambiguous copy edits, contradictory instructions and coverage by skills.
       Measure refresh latency during ongoing capture before enabling polling.

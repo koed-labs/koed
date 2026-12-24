@@ -1,10 +1,15 @@
 # Personal recommendations
 
-**Implementation status · 16 December 2026.** The branch has an
+**Implementation status · 24 December 2026.** The branch has an
 [offline evaluator](../packages/evals/src/recommendations/README.md) and an
-opt-in local pilot with a Desktop preview and a one-time Codex review.
-Scheduled review and portable results remain proposals. This document grants no permission
-to read history or invoke an AI Client.
+opt-in local pilot with a Desktop preview and a one-time Codex review. The
+pilot covers one part of the target design, repeated instructions, using a
+fixed catalogue. The [shared base](#shared-comparison-base),
+[Project assignment](#project-assignment), clustering for
+[patterns and issues](#patterns-and-issues) and
+[agent evaluation](#agent-evaluation) are proposals. So are scheduled review
+and portable results. This document grants no permission to read history or
+invoke an AI Client.
 
 ## Running the local pilot
 
@@ -241,15 +246,30 @@ for the narrower operations available now.
 
 ## Decision
 
-Build one owner-scoped recommendation feed in the local Personal deployment.
-Derive candidates incrementally from eligible Personal Memory. Use deterministic
-rules to find and explain a repeated choice. Spend AI Client tokens only on
-bounded questions the User has elected to ask. Keep the feed usable without
-an AI Client.
+Build one owner-scoped recommendation engine in the local Personal deployment.
+Put eligibility, comparison, evidence, feedback, review and presentation in a
+shared base. Add three detectors on top of it, in this order.
+
+| Order | Detector                                    | Question it answers                                                              | What the User can do                              |
+| ----: | ------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------- |
+|     1 | [Project assignment](#project-assignment)   | Which named Project does this unassigned Conversation belong to?                 | Confirm, choose another Project, or dismiss       |
+|     2 | [Patterns and issues](#patterns-and-issues) | What does the User keep asking for, and which problems keep coming back?         | Save, hide, or copy a proposal                    |
+|     3 | [Agent evaluation](#agent-evaluation)       | Did the agent meet the target and stay on track, and what repeatedly went wrong? | Save, hide, copy a proposal, or dispute a finding |
+
+Project assignment comes first because existing memberships supply answers to
+test against. It exercises the comparison code before anything depends on
+interpretation. Agent evaluation comes last because it needs evidence the
+engine does not read today and judgements that need their own validation.
+
+Derive candidates incrementally from eligible Personal Memory. Compare locally
+first. Spend AI Client tokens only on bounded questions the User has elected
+to ask. Keep every detector useful, or clearly unavailable, without an AI
+Client. Recommending a model or reasoning effort is out of scope. History
+cannot show that a different setting would have produced the same result.
 
 A useful suggestion answers four questions. When does it apply? What could
-the User stop repeating? Which independent examples support it? What would
-change if the User adopted it?
+the User stop repeating or correcting? Which independent examples support it?
+What would change if the User adopted it?
 
 For example, suppose a User repeatedly asks for release notes in audience
 order, always with a migration section. An installed writing skill might
@@ -264,11 +284,16 @@ that the convention is already a default.
 | **Improve**  | An existing practice repeatedly needs the same additional instruction | An output convention attached to a specific task            |
 | **Automate** | A bounded mechanical step recurs with a predictable input and result  | A proposed check for missing release-note sections          |
 
-All three are suggestions. In the first release the User can inspect, rate,
-hide, save for later or copy a proposal. Adoption, file edits, skill
-installation, changes to instructions, scheduling and workflow execution
-remain outside this feature. A rating cannot become an instruction, an
-approval, a Curated Memory assertion or evidence for another recommendation.
+These outcomes apply to patterns, issues and agent evaluation. In the first
+release the User can inspect, rate, hide, save for later or copy a proposal.
+File edits, skill installation, changes to instructions, scheduling and
+workflow execution remain outside this feature. A rating cannot become an
+instruction, an approval, a Curated Memory assertion or evidence for another
+recommendation.
+
+Project assignment is the only detector with an action. It changes
+organisation after an explicit confirmation for each Conversation. No detector
+acts automatically.
 
 ## Why this design
 
@@ -319,7 +344,7 @@ flowchart TB
 
 | Component                              | Responsibility                                                                                                         |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `packages/core`                        | Pure identity, evidence, clustering, eligibility-independent scoring and ranking functions shared with evaluation      |
+| `packages/core`                        | Pure identity, evidence, comparison, scoring and ranking functions, plus the detector contract, shared with evaluation |
 | `packages/db`                          | Drizzle schema, owner-scoped queries, access checks, invalidation, transaction and lease invariants                    |
 | `apps/worker`                          | Low-priority page processing, reconciliation, expiry and local ranking. No model credentials                           |
 | `apps/api`                             | Authenticate, resolve scope, enforce lifecycle, serve the feed, account for usage and validate optional review results |
@@ -344,13 +369,90 @@ accepted results under that authority and rebuild local indexes. On a
 topology change, stop dispatch, fence old work and require a new capability
 check. Do not silently reuse a local budget on a new backend.
 
+## Shared comparison base
+
+A detector declares what it reads and how a result qualifies. The base does
+the rest. A detector cannot open its own database connection, call an AI
+Client, write a membership or render its own card.
+
+| The base provides                                                     | Each detector declares                                            |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Owner, lifecycle, Capture Policy and source checks                    | Input kinds, and the consent they need                            |
+| Dirty work, paging, expiry and invalidation                           | Scope, such as selected Projects or unassigned Conversations      |
+| Nearest-neighbour lookup and clustering over the same prepared inputs | Unit of comparison and compatibility checks                       |
+| Source references, support counts and contrary evidence               | Qualification rule, abstention rule and ranking                   |
+| Feedback, suppression, export, pause and erase                        | Stable suggestion key and permitted decisions                     |
+| Review previews, reservations, usage and result checks                | Whether review is allowed, its question, schema and own allowance |
+| Feed, evidence view and coverage state                                | Card fields and an optional typed action                          |
+
+Version the detector, comparison contract and qualification rule separately.
+Enable, pause, rebuild and erase one detector without affecting another. An
+absent or failed detector hides its own results and leaves the others usable.
+
+### Comparing requests and Conversations
+
+Use two operations. **Nearest** ranks labelled Conversations against one
+Conversation. Project assignment uses it. **Cluster** groups items that
+repeat. The other two detectors use it. Both start from the bounded search in
+[similarity.ts](../packages/core/src/recommendations/similarity.ts), which
+only the offline evaluator uses today.
+
+1. Prepare one item per complete User request, with its existing whole-turn
+   vector, Conversation, time and parsed qualifiers. Represent a Conversation
+   by its set of request items and current Leaf vectors. Do not average them
+   into a single vector, because one Conversation can cover several topics.
+2. Use existing vectors only. A missing vector reduces coverage. It never
+   triggers an embedding. Compare vectors produced under the same exact
+   document contract. [ADR 0071](adr/0071-embedding-space-compatibility.md)
+   qualifies query-to-document pairings for Recall. That does not qualify
+   comparing two documents from different producers. Qualify that separately
+   before mixing them.
+3. Let vectors nominate neighbours. The current evaluator groups by exact
+   parsed action before it compares vectors, so it can miss the same request
+   phrased differently. Search neighbours first, then check compatibility.
+   Measure both orders on the same frozen history before replacing one.
+4. Check meaning after similarity. “Use bullets” and “don't use bullets” can
+   sit close together. Compare polarity, conditions, order, named tools and
+   destinations. Send unresolved pairs to optional review or abstain.
+   A similarity score is never shown as confidence and never counts as support.
+5. Bound every search by items, comparisons and time. Report what was skipped.
+
+Do not carry the evaluator's 0.90 threshold into production unexamined. It
+tests mechanics on fixtures. Choose thresholds per detector on development
+history, freeze them, then measure on unseen history.
+
+### What the pilot must change first
+
+The pilot tables and API assume one detector, one fixed selection of Projects
+and one kind of source event per owner. Before adding a detector, key
+settings, observations, candidates and feedback by owner **and detector**.
+Let an observation reference a Conversation, a request or a tool record. Give
+each detector its own generation, so changing one selection does not discard
+another index. The recommendation migration has not shipped. Revise it before
+merging to `main` instead of layering a second schema on top.
+
+Measure the row triggers on `memory_events`, `memory_event_sources`,
+`conversation_items` and `encrypted_field_payloads` during a large Historical
+Import, with the pilot off and on. They run for every installation. Move to
+statement-level triggers or a change consumer if the cost is material.
+
 ## What may count
 
-The User enables discovery for named Projects. An optional Personal-wide
-selection requires its own explicit choice. Default to off for the pilot.
+The User enables each detector separately, for named Projects. An optional
+Personal-wide selection requires its own explicit choice. Default to off for
+the pilot. Consent for one detector does not extend to another.
+
+| Detector            | Reads                                                                                            | Never reads                           |
+| ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| Project assignment  | User requests and completed Leaves in unassigned Conversations and the chosen candidate Projects | Tool output, agent replies            |
+| Patterns and issues | User requests and completed Leaves in the selected Projects                                      | Tool output, agent replies as support |
+| Agent evaluation    | The above, plus agent replies, tool records, turn endings and token usage, under its own consent | Hidden reasoning, transcript files    |
+
 Use the [canonical membership predicate](adr/0069-canonical-personal-project-recall.md)
 with a pinned owner and selection. A missing Project, excluded Conversation or
-unresolved identity cannot expand the selection. Account for overlapping
+unresolved identity cannot expand the selection. Reading unassigned
+Conversations is a distinct selection that the User enables for Project
+assignment. It is not a fallback for the others. Account for overlapping
 Projects once per logical occurrence. Do not infer independent Projects from
 multiple memberships of a single Conversation. A Project page can show only
 support and counts independently valid within that Project.
@@ -365,10 +467,12 @@ a full snapshot transaction on every change.
    Projection, and source readiness before decrypting. Apply the same checks
    at hydration, claim, dispatch, result acceptance and display. Missing keys
    or ambiguous provenance exclude evidence. Report incomplete coverage.
-2. Admit complete user-authored logical submissions only. Deduplicate
+2. Admit complete user-authored logical submissions as requests. Deduplicate
    checkpoint copies and retries by logical identity. Never assemble split
-   prompts from uncertain chunks. Exclude Approval Activity, tool output,
-   system scaffolding, reviewer sessions and generated recommendations.
+   prompts from uncertain chunks. Exclude Approval Activity, system
+   scaffolding, reviewer sessions and generated recommendations. Only agent
+   evaluation may admit tool records and agent replies. It treats them as
+   evidence of what happened and never as User requests.
    The worker never opens transcript files or the Conversation Source Journal.
 3. Use existing whole-turn vectors only with verified input and compatible
    contracts. A missing vector does not block exact or lexical matching.
@@ -391,8 +495,9 @@ worker. The dirty set survives dropped messages. Policy, Project, source
 and lifecycle changes advance a visibility generation in the write
 transaction so a stale page becomes unusable immediately.
 
-For initial opt-in, register the change consumer first. Walk the last 90 days
-in bounded keyset pages, with a fixed end time. Drain concurrent invalidations
+For initial opt-in, register the change consumer first. Walk the detector's
+window in bounded keyset pages, with a fixed end time. The window is 90 days
+except for Project assignment. Drain concurrent invalidations
 and additions before declaring coverage current. Page by stable owner and
 source keys. Use change generations for progress and occurrence time for
 recurrence. A late import with an old timestamp must still be observed.
@@ -421,7 +526,80 @@ On a detector change, build a separately versioned index, catch it up, then
 switch the active version atomically. Keep the evaluator's bounded comparison
 and deadline guards. Expose backlog age, partial coverage and rebuild progress.
 
-## Discovery, selection and ranking
+## Project assignment
+
+Suggest a named Project for a Conversation that belongs to none. Imported
+history often lacks a usable Git Anchor. On one test machine described in
+[ADR 0070](adr/0070-inferred-git-anchors-for-unresolved-history.md), 113 of
+140 Conversations were unresolved.
+
+**Recorded evidence comes first.** Folder and Git Anchor hints rest on
+recorded facts and already have a [review flow](organizing-conversations.md#review-hints-before-applying-them).
+Offer a content-based suggestion only when no eligible hint exists. Similar
+content cannot establish a Folder, a Git Anchor or where work took place.
+Never create or correct either from it.
+
+1. **Select.** Take main Conversations with no effective membership in any
+   named Project. The 90-day window does not apply, because imported history
+   is often older. Work from the newest backwards in bounded pages. Skip subagent Conversations and those with fewer than two
+   complete requests and no completed Leaf. Never suggest a Project that
+   currently excludes the Conversation.
+2. **Compare.** Find the nearest Conversations inside each candidate Project.
+   Count each neighbouring Conversation once, so one long Conversation cannot
+   carry a Project. Correct for Project size. Give little weight to requests
+   that are common across Projects, such as “run the tests”.
+3. **Decide.** Require several independent neighbours and a clear lead over
+   the next Project. If two Projects are close, show both with neither
+   preferred. Otherwise say nothing. “No suitable Project” is a normal result.
+4. **Explain.** Show up to three similar Conversations from the suggested
+   Project, with dates. State that the match is based on content. Do not show
+   a percentage.
+5. **Confirm.** Preview the change, then add a direct inclusion through the
+   existing versioned organisation operation. Recheck the Conversation,
+   exclusions, Project version and supporting neighbours at confirmation.
+   Undo removes that inclusion. Dismissal is remembered for that Conversation
+   and Project.
+
+**Membership has consequences.** It changes what
+[Project Recall](adr/0069-canonical-personal-project-recall.md) returns to an
+agent, and the preview must say so. A Project can also be a selector for
+[continuous Team sharing](recall-and-continuous-sharing-model.md), where adding
+a Conversation extends what is shared. In the first release, never suggest a
+Project used by an active sharing rule. Check again at confirmation. If that
+state cannot be established, withhold the suggestion. Supporting shared
+Projects later requires the existing sharing review.
+
+Handle one Conversation at a time in the first release. Do not add a bulk
+accept or create Projects. A membership confirmed from a suggestion is a real
+User decision and can inform later comparisons. Record its origin so
+evaluation can exclude it and the engine cannot be scored on its own output.
+
+This detector makes no AI Client calls.
+
+## Patterns and issues
+
+A **pattern** is an instruction, preference or workflow the User repeats. An
+**issue** is a problem that recurs. Both come from the same clustering step
+and differ in what qualifies. This replaces the pilot's fixed catalogue as
+the source of new candidates.
+
+1. Cluster compatible requests within the selected Project.
+2. Split a cluster when the examples disagree on polarity, conditions or
+   scope. Keep contrary examples attached.
+3. Apply the qualification rule below. Discard one-off work on a shared topic.
+4. Describe the cluster. Without review, a card states observed facts only,
+   such as “Similar request in five Conversations”, with links to the examples.
+   With optional review, the AI Client can judge whether the examples express
+   the same instruction and draft a proposal under the
+   [drafted text rules](#text-drafted-by-an-ai-client).
+
+Keep the [fixed catalogue](#activity-preference-matcher) as a comparator until
+clustering recovers its known matches on unseen history. Then retire it. A
+contradiction should narrow or withhold the cluster it concerns. The
+catalogue withholds every suggestion for the same task, which is broader than
+necessary.
+
+### Selection and ranking
 
 Start with general task and constraint extraction. Keep privately validated
 examples out of shipped rules. Represent a preference as a trigger, target,
@@ -439,12 +617,17 @@ alongside supporting evidence.
 
 Count each Conversation once towards independent support. Preserve request
 counts separately. Collapse copied openings for diversity, keep meaningful
-variations, and avoid letting one long Conversation dominate. Use verified
-actions and rare phrase postings to bound similarity comparisons. Reuse
-compatible existing vectors within those blocks. Record any work skipped.
+variations, and avoid letting one long Conversation dominate. Exact actions
+and rare phrases can nominate matches alongside
+[vector neighbours](#comparing-requests-and-conversations), including where a
+vector is missing. Record any work skipped.
 
-**Proposed pilot gates.** Queue a candidate after four independent
-Conversations on three dates with three distinct normalised wordings.
+**Proposed pilot gates.** Queue a pattern after four independent
+Conversations on three dates with three distinct normalised wordings. Queue
+an issue after three independent Conversations on two dates. The evaluator
+already uses three Conversations for problems. The date rule is new. Identical
+error text is expected, so wording diversity does not apply. A report that a
+problem occurred is different from a request to test for it.
 Require current evidence, a concrete step saved and an explanation of
 coverage. Prefer Project scope. Offer a Personal default only with opt-in
 and independent support in at least two Projects. A conflict narrows the
@@ -482,6 +665,75 @@ stable owner-scoped key to break ties. Interleave distinct tasks before a
 second suggestion for the same activity. Serve at most ten cards, including
 fewer or none when evidence is weak. Never pad the list with acknowledgements.
 
+## Agent evaluation
+
+Review past agent work and look for causes that repeat. Ask two questions
+separately, because an agent can wander and still finish, or stay on track and
+fail.
+
+| Question              | Compares                                                   | Answers                                                   |
+| --------------------- | ---------------------------------------------------------- | --------------------------------------------------------- |
+| Was the target met?   | What the User asked for against evidence of the result     | Met, partly met, not met, or cannot tell                  |
+| Did it stay on track? | The agent's actions against the target current at the time | On track, drifted then recovered, drifted, or cannot tell |
+
+**Cannot tell** is a full answer. Many Conversations simply stop, and silence
+is neither success nor failure. Always report how many answers fall there.
+
+### The target can move
+
+Build a timeline of the User's requests before judging any work. Each request
+adds to, narrows, replaces or cancels the target. Judge each stretch of work
+against the target in force when it happened. A change of direction by the User
+is never drift. Extra work the User accepts or continues from is not drift
+either. If the requests do not establish a target, both answers are cannot tell.
+
+### Evidence of the outcome
+
+| Strength | Evidence                                                                                                                     | Limits                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Strong   | The User explicitly confirms or rejects the result. A relevant test or build ends successfully after the last related change | A passing test shows only what it covers. A reply of “thanks” is weak    |
+| Useful   | The User corrects the work, repeats the request, interrupts, asks for an undo, or returns to the same problem later          | An interruption can have unrelated causes. Similar later work can be new |
+| Weak     | The agent says it finished                                                                                                   | Never enough for met on its own                                          |
+
+Coverage differs by AI Client. Report it per client and never compare clients
+on partial evidence.
+
+| Evidence                 | Current state                                                                                                                                                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| User and agent messages  | Captured for the supported clients                                                                                                                                                                                      |
+| Tool success or failure  | The Codex parser reads command exit codes and status. The Claude Code and Pi parsers keep the original records without extracting an outcome. Antigravity and Grok Build capture keeps messages, not tool records       |
+| Turn endings             | Codex records completed and aborted turns. Claude Code completions come from a live hook signal, so imported history lacks them. Grok Build records successful endings only. Verify every client before relying on this |
+| Token usage              | Codex transcript turns are recorded. Claude Code records are retained, and any usage in them is not extracted. See [token attribution](token-usage-attribution.md)                                                      |
+| Merged or reverted later | Not recorded. Do not infer it                                                                                                                                                                                           |
+
+Extract missing signals from retained records in Projection. Do not add an
+ingestion pass or have the detector open transcripts.
+
+### From one Conversation to a suggestion
+
+1. **Screen locally.** Use corrections, repeated requests, interruptions and
+   failed commands to choose Conversations worth reviewing. Include some with
+   no such signals, or the results describe only failures.
+2. **Review.** Goal judgements need an AI Client. Send a bounded, redacted
+   packet under separate consent. Require a citation for each answer. Check
+   the citations locally and turn an unsupported answer into cannot tell.
+3. **Look for repetition.** Cluster the causes of partly met, not met and
+   drifted work within one kind of activity. Apply the pattern gate of four
+   Conversations on three dates.
+4. **Suggest.** Show the denominator and a concrete change. For example, “In
+   5 of 12 interface tasks the agent also changed unrelated files and you
+   asked it to undo them. Consider a scope rule for this Project.”
+
+Do not show a score for a single Conversation, a ranking of clients or models,
+or a trend across periods with different coverage. A finding can be disputed,
+which hides it until it is reviewed again. These records concern the User's own
+Personal Memory. Never expose them to a Team or use them to assess a person.
+
+Token use supports a finding and is never a verdict. Repeated identical reads,
+retries of the same failing command and very large tool output are observable
+waste. A high total alone is not. State usage as recorded and mark missing
+usage as unknown.
+
 ## Durable state and removal
 
 Use [Drizzle and the existing repository pattern](adr/0003-drizzle-schema-and-hybrid-db-repositories.md).
@@ -491,14 +743,14 @@ the [protected storage boundary](curated-memory.md#protected-storage) to all
 recommendation content, including inferred behaviour, support references,
 drafts and feedback. Keep plaintext operational metadata minimal.
 
-| Record                     | Identity and invariant                                                                                                                                           |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Settings                   | Owner, selection, consent generation, modes, budget and effective flow. Compare the reviewed version on writes                                                   |
-| Dirty work and checkpoints | Source or selection key, pending and applied generations, lease fence and retry time. One active generation per key                                              |
-| Observations               | Stable logical occurrence, representation revision, detector version and contribution key. Point to source evidence. No second transcript store                  |
-| Candidates and support     | Stable opaque candidate ID, semantic key, scope, version, status and support edges. Unique per candidate and logical occurrence. Index the reverse source lookup |
-| Feedback                   | Candidate lineage, scope, decision, optional expiry and reviewed version. Separate relevance, usefulness and adoption intent                                     |
-| Review work and usage      | Packet identity, contract, consent version, attempt, reservation, fence, terminal outcome and measured or unknown usage. One accepted result per work identity   |
+| Record                     | Identity and invariant                                                                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Settings                   | Owner, detector, selection, consent generation, modes, budget and effective flow. Compare the reviewed version on writes                                                   |
+| Dirty work and checkpoints | Source or selection key, pending and applied generations, lease fence and retry time. One active generation per key                                                        |
+| Observations               | Detector, stable logical occurrence, representation revision, detector version and contribution key. Point to source evidence. No second transcript store                  |
+| Candidates and support     | Detector, stable opaque candidate ID, semantic key, scope, version, status and support edges. Unique per candidate and logical occurrence. Index the reverse source lookup |
+| Feedback                   | Candidate lineage, scope, decision, optional expiry and reviewed version. Separate relevance, usefulness and adoption intent                                               |
+| Review work and usage      | Packet identity, contract, consent version, attempt, reservation, fence, terminal outcome and measured or unknown usage. One accepted result per work identity             |
 
 Use the [logical source adapter](adr/0033-generic-logical-memory-source-revisions.md)
 for durable source bindings. Pin an exact source revision when creating
@@ -519,7 +771,9 @@ hidden pending review. Suppression and withdrawal override any queued result.
   suppresses the same suggestion across surfaces until undone. **Already
   covered** suppresses it until the applicable coverage changes. **Snooze**
   expires at a User-selected time. An evidence dispute hides the card for
-  revalidation. No decision raises access or authorises an action.
+  revalidation. No decision raises access or authorises an action. Confirming
+  a Project assignment is a separate organisation operation with its own
+  preview. Erasing recommendations does not undo a confirmed membership.
 - **Pause or lost eligibility** hides dependent content, including cached
   counts, and stops new work. Rebuild from currently permitted sources before
   resuming. A Capture Pause does not delete Memory. Changing recommendation
@@ -567,7 +821,8 @@ before opt-in. Do not switch providers or fall back to backend synthesis.
 
 Proposed pilot settings are **zero automatic calls by default**, at most
 **40,000 total tokens and two calls for initial review**, and **40,000 total
-tokens and five calls per rolling 30 days** across _all_ recommendation work.
+tokens and five calls per rolling 30 days** across _all_ review of patterns
+and issues.
 The initial review also counts against the rolling limit. Retrying setup,
 switching Projects or changing modes cannot reset it. Use one in-flight call
 per owner. Coalesce scheduled work at most once per 28 days, with a bounded
@@ -575,6 +830,35 @@ follow-up within that run. No timer-only analysis, unused allowance rollover
 or per-message model hook. A due batch with no new eligible evidence costs
 zero. These are proposed admission ceilings, not a guarantee about provider
 billing. The supervisor may impose lower limits.
+
+**Allowances per detector.** The limits above apply to patterns and issues.
+Project assignment has none, because it makes no calls. Agent evaluation reads
+longer material and needs its own allowance, preview and consent. Measure real
+packets offline before proposing a number, and keep its review disabled until
+one is set. An owner-wide ceiling covers every detector. Unused allowance never
+moves between them.
+
+### Text drafted by an AI Client
+
+The pilot publishes fixed wording only. Clusters and evaluation findings have
+no prepared wording, so reviewed cards may show a drafted title and proposal.
+Treat a draft as untrusted.
+
+- Accept one short title and one short proposal in plain text. Reject links,
+  paths, identifiers, code, markup, quotations and text copied from an example.
+- Require numbered support for the draft. Recheck the supporting requests,
+  qualification rule and contrary evidence locally before showing it.
+- Label the card as drafted with the named AI Client. Keep the evidence beside it.
+- Never apply a draft, add it to an instruction file or pass it to an agent.
+  Exclude it from Recall and from later detection.
+- If a draft fails, show the observed facts alone or nothing. Do not retry
+  automatically.
+
+The study package already tests similar checks for its discovery responses.
+Move the shared parts into `packages/core` with adversarial tests before
+Desktop displays any drafted text.
+
+### Review steps
 
 1. The API checks eligibility and consent, acquires a versioned work claim
    and builds a bounded packet. The Local AI Runtime prepares the exact
@@ -630,10 +914,12 @@ paths, model instructions or owner overrides from a card action.
 | Operation                                      | Request and result                                                                                                                                                 |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `GET /settings`, `PUT /settings`               | Read modes, allowed selection, current assignment, usage and effective limits. Require expected version and explicit consent for each expansion                    |
-| `GET /feed`                                    | Selected scope and opaque cursor. Return up to ten authorised cards, feed revision, coverage state and refresh time                                                |
+| `GET /feed`                                    | Detector, selected scope and opaque cursor. Return up to ten authorised cards, feed revision, coverage state and refresh time                                      |
 | `GET /cards/:id/evidence`                      | Pin reviewed card version. Return at most three redacted examples from distinct Conversations with current navigable references, dates and any important exception |
 | `POST /cards/:id/feedback`                     | Expected version, idempotency key, decision and optional snooze time. Return the new version and disposition                                                       |
-| `POST /reviews`                                | Reviewed selection, preview digest, expected settings version, accepted upper bound and idempotency key. Return a receipt without blocking the UI                  |
+| `POST /assignments/:id/preview`                | Reviewed card version. Return the Project, its current version, the effect on Project Recall and whether sharing blocks the change                                 |
+| `POST /assignments/:id/confirm`                | Card, Conversation and Project versions from the preview, and an idempotency key. Add one direct inclusion or return a conflict                                    |
+| `POST /reviews`                                | Detector, reviewed selection, preview digest, expected settings version, accepted upper bound and idempotency key. Return a receipt without blocking the UI        |
 | `GET /reviews/:id`, `POST /reviews/:id/cancel` | Return progress, remaining budget and terminal reason. Cancellation stops further dispatch                                                                         |
 | `POST /erase`                                  | Separately confirmed owner action with expected settings version. Fence all work before purging                                                                    |
 
@@ -657,13 +943,23 @@ Never show a Personal-wide count in a Project-only surface.
 
 ## Rollout and acceptance
 
-| Stage              | Release condition                                                                                                                                                          |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Offline parity     | Synthetic fixtures retain original exclusions and rankings. Incremental add, replace and retract converge to full recomputation after duplicate, late and reordered events |
-| Local pilot        | Explicit opt-in, no model calls, one local authority. Verify cross-owner isolation, multi-Project deduplication, pause, expiry, encrypted storage, export and purge        |
-| On-demand review   | Pass provider-specific isolation, token reservation, cancellation, race and capture-loop tests. A missing capability leaves local results usable                           |
-| Scheduled pilot    | Demonstrate the same safety properties after restart, quota loss and concurrent requests. Meet the quality and cost gates on unseen history first                          |
-| Wider availability | Qualify each topology and supported AI Client independently. Keep a kill switch for discovery and a separate one for model dispatch                                        |
+Each step depends on the one before it. A detector can stay in an earlier
+stage while another moves on.
+
+| Step                        | Release condition                                                                                                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Shared base              | The existing pilot runs as one detector on the shared contract with unchanged results. It and a synthetic test detector pause, rebuild and erase independently. Import cost is measured. Incremental updates match full recomputation |
+| 2. Project assignment       | Offline accuracy gate passes. Preview, confirm, undo, exclusion, stale version and shared-Project tests pass. No model calls                                                                                                          |
+| 3. Patterns and issues      | Clustering recovers the catalogue's known matches on unseen history and adds useful ones. Drafted text passes adversarial tests                                                                                                       |
+| 4. Agent evaluation offline | Evidence extraction is verified per AI Client. Answers agree with blind User labels on unseen Conversations                                                                                                                           |
+| 5. Agent evaluation pilot   | Separate consent and allowance work end to end. Findings show denominators and coverage                                                                                                                                               |
+| Later. Scheduled review     | Each detector shows the same safety properties after restart, quota loss and concurrent requests                                                                                                                                      |
+| Later. Wider availability   | Qualify each topology and supported AI Client independently. Keep a kill switch for each detector and a separate one for model dispatch                                                                                               |
+
+Every step keeps explicit opt-in, one local authority, cross-owner isolation,
+encrypted storage, export and purge. On-demand review also needs
+provider-specific isolation, token reservation, cancellation, race and
+capture-loop tests. A missing capability leaves local results usable.
 
 Instrument counts, lag, elapsed and CPU time, peak memory, index size,
 incomplete scans, exclusions by reason, suppressed duplicates, queue age,
@@ -675,6 +971,29 @@ the fence, hides incompatible cards and restores the last compatible index
 only after rechecking eligibility. Preserve feedback and usage debits.
 
 ### Quality and cost gates
+
+These gates differ by detector because a wrong result costs something
+different in each.
+
+- **Project assignment.** Hide the memberships of assigned Conversations and
+  predict them, using only earlier Conversations as neighbours. Strip Folder
+  paths, repository names and other text that gives the answer away. Report
+  directly added Conversations separately from those matched by an Anchor.
+  Then have the User label a sample of genuinely unassigned Conversations,
+  including “none of these”. Hidden memberships are easier than real gaps, so
+  only the second sample can pass the gate. Target at least 90% correct among
+  suggestions shown. Report how often the detector stays silent.
+- **Patterns and issues.** Use the gates below. Compare clustering, the fixed
+  catalogue and AI Client discovery on the same scope and slots. Clustering is
+  not yet a method in the [study package](#standalone-internal-study).
+- **Agent evaluation.** Have the User label 30 to 50 past Conversations for
+  both questions before seeing any answer. Cover several activities, clients
+  and outcomes. Target at least 80% agreement on met against not met where
+  both gave a verdict. Report cannot tell separately, along with the interval
+  for so small a sample. Weight a false “met” as the worst error. Do not ship
+  findings if agreement is lower.
+
+For patterns and issues, apply the following.
 
 Freeze the ten reviewed ideas as private regression cases. Check in only
 independently written synthetic analogues. Keep known-pattern recovery,
@@ -707,6 +1026,9 @@ They do not establish a general production yield or a safe default schedule.
 See the [implementation backlog](../TODO.md#personal-recommendations).
 
 ## Activity preference matcher
+
+This is the pilot's fixed catalogue. It remains until
+[clustering](#patterns-and-issues) replaces it.
 
 The [activity matcher](../packages/core/src/recommendations/choices.ts) recognises
 a limited vocabulary of writing tasks and implementation checks. It requires the same bundle
