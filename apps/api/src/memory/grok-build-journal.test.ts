@@ -152,19 +152,23 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
       publicKey: exportConversationSourceReplicationPublicKey(key.publicKey),
       sign: (data) => sign(null, data, key.privateKey).toString("base64url")
     });
-    const prepare = () => {
+    const prepare = (partial = false) => {
       const snapshot = grokBuildDigest(bytes);
       history.grokBuildHistoryGrant.mockReturnValue({ deviceInstanceId });
       history.discoverGrokBuildHistory.mockResolvedValue([
         {
           snapshot,
           folder,
-          frontierOffset: bytes.length,
+          frontierOffset: partial ? bytes.length * 2 : bytes.length,
           created: now,
           latestActivityAt: new Date(now).toISOString()
         }
       ]);
-      history.readGrokBuildHistory.mockResolvedValue({ bytes, lines: 3 });
+      history.readGrokBuildHistory.mockResolvedValue({
+        bytes,
+        lines: 3,
+        ...(partial ? { snapshotLines: 6 } : {})
+      });
       return prepareGrokBuildHistory(context, storage, signer, user.id, {
         installation,
         externalSessionId,
@@ -335,6 +339,28 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
       expect(await f.events()).toHaveLength(4);
     }
   );
+  it("signs only the history prefix and resumes after the excluded suffix", async () => {
+    const f = await fixture("cli");
+    const prepared = await f.prepare(true);
+    expect(prepared).toMatchObject({
+      status: "ready",
+      partial: true,
+      digest: grokBuildDigest(f.bytes)
+    });
+    expect(await f.prepare(true)).toEqual(prepared);
+    f.next();
+    f.next();
+    expect(await f.capture(false)).toEqual({
+      status: "ready",
+      prefix: {
+        startOffset: 0,
+        endOffset: f.bytes.length,
+        digest: grokBuildDigest(f.bytes)
+      }
+    });
+    expect(await f.capture(true)).toEqual({ status: "done" });
+    expect(await f.events()).toHaveLength(2);
+  });
   it.each(["initial", "history", "successor"] as const)(
     "recovers an empty CLI %s journal after interruption",
     async (stage) => {

@@ -31,9 +31,9 @@ const message = z.strictObject({
     content: z.array(z.discriminatedUnion("type", [text, tool])).min(1)
   })
 });
-const successfulEnd = z.strictObject({
+const turnEnd = z.strictObject({
   type: z.literal("turn_ended"),
-  status: z.literal("success")
+  status: z.enum(["success", "error", "failed", "cancelled", "canceled"])
 });
 const envelope =
   /^<timestamp>[^<>\r\n]+<\/timestamp>\n(<message_address>t[0-9]+u<\/message_address>\n)?<user_query>\n/;
@@ -44,6 +44,16 @@ export function parseGrokBuildTurn(
   installation: GrokBuildInstallation,
   bytes: Buffer
 ) {
+  const result = inspectGrokBuildTurn(installation, bytes);
+  return result && !("incomplete" in result) ? result : null;
+}
+
+// History may stop at an incomplete but well-formed request. Corrupt
+// records, ambiguous replies and unrecognised markers still fail closed.
+export function inspectGrokBuildTurn(
+  installation: GrokBuildInstallation,
+  bytes: Buffer
+) {
   if (!bytes.length || bytes.length > grokBuildTurnLimit || bytes.at(-1) !== 10)
     return null;
   const desktop = installation === "desktop";
@@ -51,6 +61,7 @@ export function parseGrokBuildTurn(
   let prompt: string | undefined;
   let answer: string | undefined;
   let lines = 0;
+  let completed = !desktop;
   for (let start = 0; start < bytes.length;) {
     const end = bytes.indexOf(10, start);
     if (end < 0 || ++lines > 4096) return null;
@@ -62,8 +73,11 @@ export function parseGrokBuildTurn(
     }
     start = end + 1;
     if (desktop && start === bytes.length) {
-      if (!successfulEnd.safeParse(raw).success) return null;
-      break;
+      const terminal = turnEnd.safeParse(raw);
+      if (terminal.success) {
+        completed = terminal.data.status === "success";
+        break;
+      }
     }
     const parsed = message.safeParse(raw);
     if (!parsed.success || answer !== undefined) return null;
@@ -91,7 +105,9 @@ export function parseGrokBuildTurn(
       answer = only.text;
     }
   }
-  if (prompt === undefined || answer === undefined) return null;
+  if (prompt === undefined) return null;
+  if (!completed || answer === undefined)
+    return { lines, incomplete: true } as const;
   return { prompt, answer, lines, digest: grokBuildDigest(bytes) };
 }
 

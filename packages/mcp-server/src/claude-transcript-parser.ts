@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { canonicalConversationItemKey } from "@koed-labs/shared";
 import type { RawConversationItemRequest } from "./conversation-source-types.js";
+import {
+  claudeAssistantMetadata,
+  claudeEnvelope,
+  toolResultMetadata
+} from "./transcript-observations.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -89,6 +94,7 @@ export const parseClaudeTranscriptJournalBytes = (input: {
         : `line:${lineIndex}`;
     const timestamp = claudeTranscriptRecordTimestamp(entry);
     const message = record(entry.message);
+    const envelope = claudeEnvelope(entry);
     const role = typeof message.role === "string" ? message.role : type;
     const content: unknown[] = Array.isArray(message.content)
       ? (message.content as unknown[])
@@ -215,6 +221,25 @@ export const parseClaudeTranscriptJournalBytes = (input: {
         projectionVersion: "claude-code-transcript-v1",
         metadata: {
           actor,
+          ...(transcriptType === "tool_result"
+            ? toolResultMetadata(
+                block.is_error,
+                blocks.length === 1 ? envelope.exitCode : undefined,
+                blocks.length === 1 && envelope.interrupted
+              )
+            : {}),
+          ...(!isProviderInternal &&
+          type === "assistant" &&
+          role === "assistant" &&
+          blockIndex === blocks.length - 1
+            ? claudeAssistantMetadata(
+                message,
+                uuid,
+                sourceComponentId,
+                !isSubagent && sourceComponentId === "main",
+                envelope.apiError
+              )
+            : {}),
           transcriptType,
           transcriptItemDiscriminator: stableItemId,
           sourceRuntime: "claude-code",

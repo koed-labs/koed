@@ -22,6 +22,8 @@ const parserStateSchema = z
 const terminalStepSchema = z.object({
   step_index: stepIndex,
   created_at: z.iso.datetime({ offset: true }),
+  type: z.string().optional(),
+  source: z.string().optional(),
   status: z.enum(["DONE", "ERROR", "CANCELED", "CANCELLED"])
 });
 
@@ -95,7 +97,18 @@ export const buildAntigravityTurnCompletion = (input: {
     projectionVersion: source.sourceAdapterVersion,
     metadata: {
       sourceRole: "system",
-      transcriptType: antigravityTurnCompletionEvent
+      transcriptType: antigravityTurnCompletionEvent,
+      // The signed Stop proves the boundary. Only a final model response
+      // proves success. A DONE request or tool step alone does not.
+      turnOutcome:
+        terminal.data.status === "ERROR"
+          ? "failed"
+          : terminal.data.status !== "DONE"
+            ? "cancelled"
+            : terminal.data.type === "PLANNER_RESPONSE" &&
+                terminal.data.source === "MODEL"
+              ? "completed"
+              : "unknown"
     }
   };
 };

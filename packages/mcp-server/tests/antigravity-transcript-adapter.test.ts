@@ -6,6 +6,7 @@ import {
 } from "@koed-labs/shared";
 import {
   buildAntigravityHistoricalJournalRange,
+  buildAntigravityTurnCompletion,
   parseAntigravityTranscriptSegment
 } from "../src/antigravity-transcript-adapter.js";
 
@@ -177,3 +178,43 @@ describe("Antigravity Conversation source Projection input", () => {
     ).toThrow("antigravity_transcript_semantic_steps_not_in_order");
   });
 });
+
+it.each([antigravityAppSourceAdapter, antigravityCliSourceAdapter])(
+  "retains the verified $sourceKind boundary separately from its outcome",
+  (source) => {
+    for (const [status, outcome] of [
+      ["DONE", "completed"],
+      ["ERROR", "failed"],
+      ["CANCELED", "cancelled"],
+      ["CANCELLED", "cancelled"],
+      ["RUNNING", null]
+    ] as const) {
+      const bytes = jsonl(user(0, "request"), {
+        ...assistant(1, "private details"),
+        status
+      });
+      const segment = parseAntigravityTranscriptSegment({
+        ...inputs,
+        bytes,
+        source
+      });
+      const marker = buildAntigravityTurnCompletion({
+        ...inputs,
+        source,
+        bytes,
+        rawCursorState: segment.parserState
+      });
+      if (!outcome) {
+        expect(marker).toBeNull();
+        continue;
+      }
+      expect(marker).toMatchObject({
+        sourceEventType: "antigravity_turn_completed",
+        observationComponent: "control",
+        metadata: { turnOutcome: outcome }
+      });
+      expect(JSON.stringify(marker)).not.toContain("private details");
+      expect(segment.items.length).toBe(status === "DONE" ? 2 : 1);
+    }
+  }
+);

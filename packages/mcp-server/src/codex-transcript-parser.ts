@@ -2138,6 +2138,9 @@ export const buildCodexTranscriptConversationItems = (
                     : {})
                 }
               : {}),
+            ...(adaptedItem.metadata.turnOutcome
+              ? { turnOutcome: adaptedItem.metadata.turnOutcome }
+              : {}),
             ...(managedTurnComplete
               ? { semanticControl: "turn_completed" }
               : {}),

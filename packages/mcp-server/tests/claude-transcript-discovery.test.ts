@@ -288,3 +288,30 @@ it("selects automatic Claude history by the last complete timed record", async (
     await rm(claudeHome, { recursive: true, force: true });
   }
 });
+
+it("indexes Claude API failures and exit codes without copying error text", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "claude-index-"));
+  try {
+    const file = path.join(root, "transcript.jsonl");
+    const timestamp = "2026-09-01T12:00:00.000Z";
+    await writeFile(
+      file,
+      [
+        {
+          uuid: "result",
+          timestamp,
+          toolUseResult: { exitCode: 2, stderr: "private" }
+        },
+        { uuid: "error", timestamp, isApiErrorMessage: true, error: "private" }
+      ]
+        .map((entry) => JSON.stringify(entry) + "\n")
+        .join("")
+    );
+    const index = await transcriptIndex(file, timestamp);
+    expect(index.envelopes.get("result")).toMatchObject({ exitCode: 2 });
+    expect(index.envelopes.get("error")).toMatchObject({ apiError: true });
+    expect(JSON.stringify([...index.envelopes])).not.toContain("private");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

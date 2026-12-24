@@ -673,6 +673,19 @@ const isPiTerminalBlock = (item: ConversationItemInput): boolean => {
   if (item.sourceKind !== "pi" || item.sourceAdapterVersion !== "pi-session-v1")
     return false;
   const raw = isRecord(item.rawJson) ? item.rawJson : {};
+  if (raw.type === "pi_turn_boundary") {
+    return (
+      item.observationComponent === "control" &&
+      item.sourceEventType === "turn_completed" &&
+      item.rawText === undefined &&
+      typeof raw.entryId === "string" &&
+      typeof raw.blockCount === "number" &&
+      Number.isSafeInteger(raw.blockCount) &&
+      raw.blockCount >= 0 &&
+      item.canonicalStableItemId === `${raw.entryId}:${raw.blockCount}` &&
+      ["stop", "length", "error", "aborted"].includes(String(raw.stopReason))
+    );
+  }
   const entry = isRecord(raw.sourceRecord) ? raw.sourceRecord : {};
   const message = isRecord(entry.message) ? entry.message : {};
   const blocks: unknown[] = Array.isArray(message.content)
@@ -691,6 +704,18 @@ const isPiTerminalBlock = (item: ConversationItemInput): boolean => {
     isDeepStrictEqual(raw.contentBlock, blocks.at(-1))
   );
 };
+
+// Only Historical Import lacks the live Stop hook. A subagent completion
+// cannot seal a parent response, even when the two share a turn ID.
+const isClaudeHistoricalTerminal = (item: ConversationItemInput) =>
+  item.sourceKind === "claude-code" &&
+  item.sourceAdapterVersion === "claude-code-transcript-v1" &&
+  item.sourceTransport === "historical_import" &&
+  item.metadata?.sourceComponentId === "main" &&
+  item.metadata.actor === "assistant" &&
+  ["completed", "failed", "cancelled", "unknown"].includes(
+    String(item.metadata.turnOutcome)
+  );
 
 const isAntigravityTurnCompletion = (item: ConversationItemInput): boolean => {
   const adapter = findAntigravitySourceAdapter(item.sourceKind);
@@ -797,6 +822,7 @@ const withCanonicalConversationIdentity = (
             }
           : {}),
         ...(isPiTerminalBlock(item) ||
+        isClaudeHistoricalTerminal(item) ||
         isAntigravityTurnCompletion(item) ||
         (item.observationComponent === "control" &&
           ((item.sourceAdapterVersion === "codex-app-server-conversation-v1" &&

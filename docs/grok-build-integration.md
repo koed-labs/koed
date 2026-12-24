@@ -181,8 +181,11 @@ while permission remains active.
 
 Koed selects local transcripts last active before the original connection.
 It skips files that changed since the connection, including Conversations
-you resumed later. Each file needs one recorded local Folder, complete
-turns and a supported transcript format. Koed accepts up to 4 MiB and
+you resumed later. Each file needs one recorded local Folder and a
+supported transcript format. If a request has no final reply or Desktop
+reports an unsuccessful ending, Koed can import complete turns before it.
+It skips that request and the rest of the snapshot. If the first turn is
+incomplete, Koed skips the Conversation. Koed accepts up to 4 MiB and
 500 turns per Conversation. Desktop needs a matching
 local workspace header. A Conversation visible only in the Agents Window
 cannot supply the missing transcript. See [how Koed checks the files](raw-ingestion-projection.md#grok-build-historical-import).

@@ -29,6 +29,10 @@ import {
   deviceInstanceId,
   exampleTurn,
   localTurn,
+  jsonl,
+  userRecord,
+  toolRecord,
+  ended,
   first,
   second,
   folder
@@ -215,6 +219,41 @@ it.each(["cli", "desktop"] as const)(
         throw new Error("withdrawn");
       })
     ).rejects.toThrow("withdrawn");
+    const incomplete = jsonl(
+      userRecord(desktop, "excluded"),
+      toolRecord,
+      ...(desktop ? [{ ...ended, status: "error" }] : [])
+    );
+    async function inspect(snapshot: Buffer) {
+      writeFileSync(transcript, snapshot);
+      utimesSync(transcript, updated / 1000, updated / 1000);
+      const [selected] = await discoverGrokBuildHistory(grant, check);
+      return readGrokBuildHistory(grant, selected!, check);
+    }
+    // A zero-length prefix cannot produce an artifact. Never splice
+    // across the gap or treat the suffix as authority for earlier bytes.
+    expect(await inspect(incomplete)).toEqual({
+      status: "skipped",
+      diagnosticCode: "grok_history_incomplete_turn"
+    });
+    for (const tail of [
+      incomplete,
+      Buffer.concat([incomplete, local]),
+      jsonl(userRecord(desktop))
+    ]) {
+      const mixed = Buffer.concat([bytes, tail]);
+      expect(await inspect(mixed)).toEqual({
+        bytes,
+        lines: range.sourceLine,
+        snapshotLines: mixed.toString().split("\n").length - 1
+      });
+      expect(parseGrokBuildHistory(installation, mixed)).toBeNull();
+    }
+    expect(
+      await inspect(
+        Buffer.concat([bytes, jsonl(userRecord(desktop), { type: "bad" })])
+      )
+    ).toBeNull();
     // Each replacement keeps valid metadata and a fresh snapshot. The
     // recorded offsets put the given times outside the session window.
     for (const zone of ["UTC+1", "UTC-1", "UTC+1:99"]) {

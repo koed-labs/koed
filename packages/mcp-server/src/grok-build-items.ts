@@ -71,6 +71,7 @@ export function grokBuildItems(input: {
       projectionVersion: sourceAdapterVersion,
       metadata: {
         actor: role,
+        ...(!user ? { turnOutcome: "completed" } : {}),
         transcriptType: type,
         transcriptItemDiscriminator: externalItemId,
         transcriptSourceLineNumber: sourceLineNumber,
