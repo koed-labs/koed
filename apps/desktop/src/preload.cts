@@ -90,8 +90,7 @@ contextBridge.exposeInMainWorld("koedDesktop", {
       on: (channel, listener) => ipcRenderer.on(channel, listener),
       removeListener: (channel, listener) =>
         ipcRenderer.removeListener(channel, listener)
-    },
-    process.env.KOED_RECOMMENDATIONS_PREVIEW === "1"
+    }
   ),
   managedConversations: createManagedConversationPreloadApi((channel, value) =>
     ipcRenderer.invoke(channel, value)

@@ -28,15 +28,6 @@ For an AI Client connected to an existing backend without local backend
 dependencies, see [Headless Remote MCP](headless-remote-mcp.md). That opt-in path
 does not use the local dependency setup below.
 
-## Personal recommendations preview
-
-Set `KOED_RECOMMENDATIONS_PREVIEW=1` in the Desktop launch environment to
-show suggestions in enrolled Projects on a standalone local Personal deployment.
-The flag is off by default. It does not start a scan or a model call. See the
-[local pilot](recommendations.md#running-the-local-pilot) for scan settings
-and the [one-time review](recommendations.md#one-time-ai-review-in-desktop)
-for the Codex requirements, data destination and usage limits.
-
 ## Seasonal Project Kin accessories
 
 `pnpm env:sync` copies the defaults from `apps/desktop/.env.example` into the

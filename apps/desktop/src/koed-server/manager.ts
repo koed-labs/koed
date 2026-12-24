@@ -122,7 +122,6 @@ import {
   recallActivityPageSchema,
   recallActivityOverviewSchema,
   liveRecallSchema,
-  recommendationResultSchema,
   recallActivityDetailSchema,
   MEMORY_ANSWER_HARD_TIMEOUT_MAX_MS,
   MEMORY_ANSWER_TRANSPORT_OVERHEAD_MS,
@@ -1780,13 +1779,6 @@ export const createKoedServerManager = ({
     },
     caller: { cwd: string }
   ): Promise<Record<string, unknown>> => {
-    return callLocalRuntime("/v1/desktop/ask", { input, caller });
-  };
-
-  const callLocalRuntime = async (
-    path: "/v1/desktop/ask" | "/v1/desktop/recommendations",
-    body: unknown
-  ): Promise<Record<string, unknown>> => {
     const koedHome = resolveKoedHome(environment);
     const registrationPath = resolve(koedHome, "run", "local-ai-runtime.json");
     const stats = statSync(registrationPath);
@@ -1819,7 +1811,7 @@ export const createKoedServerManager = ({
     }
     const remote = await fetchBoundedJsonObject(
       personalMemoryFetch,
-      new URL(path, runtimeUrl),
+      new URL("/v1/desktop/ask", runtimeUrl),
       {
         method: "POST",
         redirect: "error",
@@ -1828,7 +1820,7 @@ export const createKoedServerManager = ({
           authorization: registration.authorization,
           "content-type": "application/json"
         },
-        body: JSON.stringify(body)
+        body: JSON.stringify({ input, caller })
       },
       {
         timeoutMs:
@@ -5214,42 +5206,6 @@ export const createKoedServerManager = ({
     return { scope: v1OwnerScope(origin, data.ownerUserId), data };
   };
 
-  const confirmReview = async (
-    action: Extract<
-      import("@koed-labs/shared").RecommendationInput,
-      { action: "review" }
-    >,
-    expectedScopeKey: string
-  ) => {
-    // Do not retry a confirmation. Recheck the exact owner and origin
-    // before handing the opaque approval to the registered local runtime.
-    const { apiOrigin, apiToken } = await personalMemoryAccess();
-    if (!isLoopbackHostname(new URL(apiOrigin).hostname))
-      throw new PersonalMemoryBoundaryError("not_ready", false);
-    const identity = await fetchPersonalMemoryWithToken(
-      apiToken,
-      new URL(personalIdentityPath, apiOrigin),
-      { method: "GET" },
-      65536
-    );
-    if (!identity.response.ok)
-      throw new PersonalMemoryBoundaryError("not_ready", false);
-    requirePersonalScope(
-      expectedScopeKey,
-      apiOrigin,
-      objectValue(identity.payload.user)?.id
-    );
-    const receipt = recommendationResultSchema.parse(
-      await callLocalRuntime("/v1/desktop/recommendations", {
-        input: action,
-        apiOrigin: new URL(apiOrigin).origin
-      })
-    );
-    requirePersonalScope(expectedScopeKey, apiOrigin, receipt.ownerUserId);
-    if (receipt.state !== "receipt" || receipt.projectId !== action.projectId)
-      throw new PersonalMemoryBoundaryError("conflict", false);
-    return receipt;
-  };
   const dispatchPersonalMemory = (request: PersonalDesktopRequest) => {
     switch (request.operation) {
       case "personal.folders.local.list":
@@ -5314,38 +5270,6 @@ export const createKoedServerManager = ({
           }),
           8 * 1_024 * 1_024
         ).then((payload) => recallActivityDetailSchema.parse(payload));
-      case "personal.recommendations": {
-        if (environment.KOED_RECOMMENDATIONS_PREVIEW !== "1")
-          throw new Error("Recommendations unavailable.");
-        const { expectedScopeKey, request: action } = request.input;
-        if (action.action === "review") {
-          return confirmReview(action, expectedScopeKey);
-        }
-        return authenticatedPersonalMemoryRequest(
-          ({ apiOrigin }) => ({
-            url: new URL("/v1/personal/recommendations", apiOrigin),
-            init: {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(action)
-            }
-          }),
-          64 * 1024,
-          expectedScopeKey,
-          true
-        ).then((payload) => {
-          const result = recommendationResultSchema.parse(payload);
-          if (
-            result.projectId !== action.projectId ||
-            (result.state === "evidence" &&
-              (action.action !== "evidence" ||
-                result.id !== action.id ||
-                result.version !== action.version))
-          )
-            throw new Error("Invalid recommendation scope.");
-          return result;
-        });
-      }
       case "personal.recall.live":
         return readLiveRecall(
           request.input.expectedScopeKey,

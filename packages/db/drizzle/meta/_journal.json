@@ -71,13 +71,6 @@
       "when": 1797737936255,
       "tag": "0009_projection_and_recall",
       "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "7",
-      "when": 1798118874588,
-      "tag": "0010_recommendation_pilot",
-      "breakpoints": true
     }
   ]
 }

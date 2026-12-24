@@ -1,11 +1,4 @@
 import {
-  recommendationInputSchema,
-  recommendationResultSchema,
-  type RecommendationInput,
-  type RecommendationResult
-} from "./personal-recommendations.js";
-export * from "./personal-recommendations.js";
-import {
   liveRecallSchema,
   type LiveRecall,
   recallActivityOverviewInputSchema,
@@ -90,7 +83,7 @@ import { repositoryAssignmentSchema } from "./repository-assignment.js";
 import { repositoryIdentitySchema } from "./repository-identity.js";
 import { conversationPresentationDecisionSchema } from "./conversation-presentation-policy.js";
 
-export const PERSONAL_DESKTOP_CONTRACT_VERSION = 37;
+export const PERSONAL_DESKTOP_CONTRACT_VERSION = 36;
 export const personalDesktopFolderHintInputSchema =
   personalFolderHintRequestSchema.extend({
     expectedScopeKey: z.string().regex(/^[0-9a-f]{64}$/u)
@@ -916,14 +909,6 @@ export const personalDesktopRequestSchema = z.discriminatedUnion("operation", [
       input: recallActivityDetailInputSchema
     })
     .strict(),
-  z.strictObject({
-    contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
-    operation: z.literal("personal.recommendations"),
-    input: z.strictObject({
-      expectedScopeKey: z.string().regex(/^[0-9a-f]{64}$/u),
-      request: recommendationInputSchema
-    })
-  }),
   z
     .object({
       contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
@@ -1263,13 +1248,6 @@ export const personalDesktopResultSchema = z.union([
     })
     .strict(),
   failedResult("personal.recall.live"),
-  z.strictObject({
-    ...resultBase,
-    operation: z.literal("personal.recommendations"),
-    ok: z.literal(true),
-    data: recommendationResultSchema
-  }),
-  failedResult("personal.recommendations"),
   z
     .object({
       ...resultBase,
@@ -1645,10 +1623,6 @@ export const conversationToolKindAndLabel = (
 };
 
 export interface PersonalDesktopApi {
-  recommendations?: (
-    expectedScopeKey: string,
-    request: RecommendationInput
-  ) => Promise<RecommendationResult>;
   loadConversationRecall?: (
     input: PersonalDesktopConversationRecallInput
   ) => Promise<PersonalDesktopConversationRecallData>;

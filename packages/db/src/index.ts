@@ -512,6 +512,3 @@ export {
 } from "./embedding-provenance.js";
 
 export { verifyRecommendationProjection } from "./recommendation-projection.js";
-export * from "./recommendation-pilot-repository.js";
-
-export { recommendationIndexKey } from "./recommendation-preferences.js";

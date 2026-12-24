@@ -1594,19 +1594,6 @@ export class MemoryApiClient {
     );
   }
 
-  recommendationReview(
-    input: import("@koed-labs/shared").RuntimeReviewInput,
-    runtimeAuthorization: string,
-    signal?: AbortSignal
-  ) {
-    return this.request<unknown>(
-      "POST",
-      "/v1/personal/recommendations",
-      input,
-      { runtimeAuthorization, signal }
-    );
-  }
-
   protected async request<T>(
     method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
     path: string,

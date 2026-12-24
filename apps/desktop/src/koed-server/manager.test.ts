@@ -391,30 +391,10 @@ describe("Koed server desktop manager", () => {
       }
     };
     const fetcher = vi.fn<typeof fetch>(async (url, init) => {
-      if (new URL(String(url)).pathname === "/v1/desktop/recommendations") {
-        expect(new Headers(init?.headers).get("authorization")).toBe(
-          "Bearer " + "x".repeat(43)
-        );
-        return Response.json({
-          ownerUserId: id,
-          projectId: id,
-          state: "receipt",
-          accepted: true,
-          tokens: 6040
-        });
-      }
       expect(new Headers(init?.headers).get("authorization")).toBe(
         "Bearer recall_personal_fixture"
       );
       const path = new URL(String(url)).pathname;
-      if (path === "/v1/managed-conversations/access")
-        return Response.json({ user: { id } });
-      if (path === "/v1/personal/recommendations")
-        return Response.json({
-          ownerUserId: id,
-          projectId: id,
-          state: "available"
-        });
       if (path === "/v1/memory/recall-activity/live")
         return Response.json(data.live);
       return new Response(
@@ -430,7 +410,7 @@ describe("Koed server desktop manager", () => {
     const manager = createKoedServerManager({
       repoRoot: "/repo",
       cliPath: "/repo/cli.js",
-      environment: { KOED_HOME: koedHome, KOED_RECOMMENDATIONS_PREVIEW: "1" },
+      environment: { KOED_HOME: koedHome },
       createCliInvocation: (args) => ({
         command: "/node",
         args: ["/repo/cli.js", ...args],
@@ -495,67 +475,6 @@ describe("Koed server desktop manager", () => {
           input: { ...range, timezone: "UTC" }
         })
       ).toMatchObject({ ok: true, data: data.overview });
-      const suggestions = (owner: string, projectId = id) =>
-        manager.personalMemory({
-          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
-          operation: "personal.recommendations",
-          input: {
-            expectedScopeKey: v1OwnerScope("http://localhost:4170", owner),
-            request: { projectId, action: "status" }
-          }
-        });
-      expect(await suggestions(id)).toMatchObject({
-        ok: true,
-        data: { state: "available" }
-      });
-      expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1]?.body))).toEqual({
-        action: "status",
-        projectId: id
-      });
-      const calls = fetcher.mock.calls.length;
-      expect(await suggestions("another-owner")).toMatchObject({ ok: false });
-      expect(fetcher.mock.calls).toHaveLength(calls + 1);
-      expect(
-        await suggestions(id, "00000000-0000-4000-8000-000000000088")
-      ).toMatchObject({ ok: false });
-      mkdirSync(resolve(koedHome, "run"), { recursive: true });
-      writeFileSync(
-        resolve(koedHome, "run/local-ai-runtime.json"),
-        JSON.stringify({
-          protocolVersion: 1,
-          url: "http://127.0.0.1:9021",
-          authorization: "Bearer " + "x".repeat(43)
-        }),
-        { mode: 0o600 }
-      );
-      const approval = {
-        action: "review" as const,
-        projectId: id,
-        expiresAt: new Date(Date.now() + 60000).toISOString(),
-        fence: "a".repeat(43)
-      };
-      const confirm = (owner: string) =>
-        manager.personalMemory({
-          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
-          operation: "personal.recommendations",
-          input: {
-            expectedScopeKey: v1OwnerScope("http://localhost:4170", owner),
-            request: approval
-          }
-        });
-      expect(await confirm("other")).toMatchObject({ ok: false });
-      expect(await confirm(id)).toMatchObject({
-        ok: true,
-        data: { accepted: true, tokens: 6040 }
-      });
-      const reviews = fetcher.mock.calls.filter(([url]) =>
-        String(url).endsWith("/v1/desktop/recommendations")
-      );
-      expect(reviews).toHaveLength(1);
-      expect(JSON.parse(String(reviews[0]![1]?.body))).toEqual({
-        input: approval,
-        apiOrigin: "http://localhost:4170"
-      });
       const live = (owner: string) =>
         manager.personalMemory({
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,

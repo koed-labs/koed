@@ -1847,7 +1847,6 @@ export const memoryEvents = pgTable(
     invalidationReason: text("invalidation_reason")
   },
   (table) => [
-    unique("memory_events_owner_id_unique").on(table.ownerUserId, table.id),
     uniqueIndex("memory_events_idempotency_key_unique")
       .on(table.ownerUserId, table.visibility, table.idempotencyKey)
       .where(sql`${table.idempotencyKey} is not null`),
@@ -16333,76 +16332,4 @@ export const personalProjectDefaultReconciliation = pgTable(
       .defaultNow(),
     updatedAt: updatedNow()
   }
-);
-
-// An opaque selection fingerprint is enough to resume an explicitly invoked
-// pilot. A worker cannot recover a Project list or credentials from this row.
-// Content-free rolling reservations survive pilot erasure. No Project or source identifiers.
-export const recommendationUsage = pgTable(
-  "recommendation_usage",
-  {
-    ownerUserId: uuid("owner_user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    attempt: text("attempt").primaryKey(),
-    started: timestamp("started", { withTimezone: true })
-      .defaultNow()
-      .notNull(),
-    tokens: bigint("tokens", { mode: "number" }),
-    settled: boolean("settled").notNull().default(false)
-  },
-  (t) => [
-    index("recommendation_usage_window").on(t.ownerUserId, t.started),
-    uniqueIndex("recommendation_usage_pending")
-      .on(t.ownerUserId)
-      .where(sql`not ${t.settled}`)
-  ]
-);
-
-export const recommendationPilots = pgTable("recommendation_pilots", {
-  preferences: jsonb("preferences").$type<EncryptedPayloadEnvelope>(),
-  ownerUserId: uuid("owner_user_id")
-    .primaryKey()
-    .references(() => users.id, { onDelete: "cascade" }),
-  selection: text("selection").notNull(),
-  runId: uuid("run_id"),
-  generation: bigint("generation", { mode: "number" }).notNull().default(1),
-  scanUntil: timestamp("scan_until", { withTimezone: true }).notNull(),
-  cursor: uuid("cursor"),
-  seeded: boolean("seeded").notNull().default(false)
-});
-
-// One coalescing work item per physical event. A dirty item never contributes.
-// A hard purge also removes the reverse lookup, including unprocessed work.
-export const recommendationObservations = pgTable(
-  "recommendation_observations",
-  {
-    ownerUserId: uuid("owner_user_id").notNull(),
-    eventId: uuid("event_id").notNull(),
-    generation: bigint("generation", { mode: "number" }).notNull().default(0),
-    retryAt: timestamp("retry_at", { withTimezone: true }),
-    gap: boolean("gap").notNull().default(false),
-    posting: jsonb("posting").$type<EncryptedPayloadEnvelope>()
-  },
-  (table) => [
-    primaryKey({ columns: [table.ownerUserId, table.eventId] }),
-    foreignKey({
-      name: "recommendation_observations_pilot_fk",
-      columns: [table.ownerUserId],
-      foreignColumns: [recommendationPilots.ownerUserId]
-    }).onDelete("cascade"),
-    foreignKey({
-      name: "recommendation_observations_owner_event_fk",
-      columns: [table.ownerUserId, table.eventId],
-      foreignColumns: [memoryEvents.ownerUserId, memoryEvents.id]
-    }).onDelete("cascade"),
-    index("recommendation_observations_pending_idx").on(
-      table.ownerUserId,
-      table.generation,
-      table.eventId
-    ),
-    index("recommendation_observations_retry_idx")
-      .on(table.ownerUserId, table.retryAt)
-      .where(sql`${table.retryAt} is not null`)
-  ]
 );

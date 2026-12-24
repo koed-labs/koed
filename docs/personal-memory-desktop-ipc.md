@@ -372,33 +372,3 @@ semantics. Missing older fields stay unknown. Operation lists are bounded at 100
 with explicit truncation. No raw trace or omitted evidence content reaches this
 surface. See `docs/observability.md` for the accounting boundaries and one-time
 historical scope projection.
-
-## Suggestions preview
-
-Contract version 37 adds `personal.recommendations`. Electron main and preload
-require `KOED_RECOMMENDATIONS_PREVIEW=1`. The input contains `expectedScopeKey`
-and a typed request for one named Project. Electron main verifies the local
-origin and the authenticated User before every attempt. It strips the scope
-key before calling the API and checks the response owner and Project.
-An evidence response also has to match the requested card ID and version.
-An absent API, disabled flag or unenrolled Project hides the section.
-
-The standalone local Personal API exposes `POST /v1/personal/recommendations`
-when it has a pool and protected storage. It requires a Personal API Token.
-Requests select one of four actions.
-
-| Action     | Result                                                                              |
-| ---------- | ----------------------------------------------------------------------------------- |
-| `status`   | Availability or pause state, without loading the observation index                  |
-| `feed`     | At most ten suggestions, or a coverage state that withholds the cards               |
-| `evidence` | Version-pinned access to up to three dated session IDs from different Conversations |
-| `feedback` | Version-pinned save, hide or reset with a unique request ID and updated feed        |
-
-The API rechecks the registered selection and active local deployment, the
-90-day window, authorisation, membership, current Projection and Capture Policy.
-Feedback requires a current card. Repeating the most recent identical operation
-is safe. A conflicting receipt or superseded version requires a refresh.
-Feedback is owner-scoped and encrypted with the registered selection.
-The API accepts no source text, owner override, executable instruction,
-review request or enrolment operation. See the
-[local pilot instructions](recommendations.md#desktop-preview).

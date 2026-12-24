@@ -1,4 +1,3 @@
-import { ProjectRecommendations } from "./ProjectRecommendations.js";
 import {
   useCallback,
   useContext,
@@ -55,7 +54,6 @@ type ProjectPageProps = {
   group: SidebarProject;
   api: PersonalDesktopApi | null;
   active?: boolean;
-  scopeKey?: string | null;
   revision: number | string;
   summaryCards?: ConversationSummaryCards | null;
   onOpenAnchor?: (anchorId: string | null, opener: HTMLElement) => void;
@@ -116,7 +114,6 @@ export function ProjectPage({
   group,
   api,
   active = true,
-  scopeKey,
   revision,
   summaryCards,
   onOpenAnchor,
@@ -414,17 +411,6 @@ export function ProjectPage({
               projectId={project.id}
               visible={active}
               variant="project"
-            />
-          )}
-          {active && scopeKey && projectId && api?.recommendations && (
-            <ProjectRecommendations
-              key={`${scopeKey}:${projectId}`}
-              revision={revision}
-              scopeKey={scopeKey}
-              projectId={projectId}
-              load={api.recommendations}
-              conversations={group.conversations}
-              open={onOpenConversation}
             />
           )}
           <section

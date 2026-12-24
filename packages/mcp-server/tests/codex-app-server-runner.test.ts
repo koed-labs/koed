@@ -1,14 +1,7 @@
-import { randomUUID } from "node:crypto";
-import {
-  grantAiClientConnection,
-  revokeAiClientConnection
-} from "@koed-labs/shared/ai-client-connections";
-import { runRecommendationReview } from "../src/recommendation-review.js";
-import { defaultConfig } from "../src/index.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { memoryAnswerNativeUsage } from "../src/memory-answer-native-usage.js";
 import {
   checkCodexAppServerAvailability,
@@ -44,7 +37,6 @@ const isolatedHomeConfigLines = [
 const writeFakeAppServer = (
   directory: string,
   options: {
-    reviewAnswer?: string;
     malformedStdout?: string;
     versionOutput?: string;
     versionExitCode?: number;
@@ -185,10 +177,6 @@ lineReader.on("line", (line) => {
     send({ id: message.id, result: page.response });
     return;
   }
-  if (message.method === "account/rateLimits/read") {
-    send({id:message.id,result:{rateLimits:{primary:{usedPercent:10},credits:{hasCredits:false}}}});
-    return;
-  }
   if (message.method === "account/read") {
     if (message.params.refreshToken !== false) {
       console.error("expected account/read without token refresh");
@@ -213,7 +201,7 @@ lineReader.on("line", (line) => {
       console.error("expected persistExtendedHistory false");
       process.exit(48);
     }
-    send({ id: message.id, result: { thread: { id: threadId, ephemeral: message.params.ephemeral }, model: message.params.model, modelProvider: "openai", serviceTier: null, cwd: message.params.cwd, runtimeWorkspaceRoots: [], instructionSources: [], approvalPolicy: "never", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null, reasoningEffort: null } });
+    send({ id: message.id, result: { thread: { id: threadId }, model: message.params.model, modelProvider: "openai", serviceTier: null, cwd: message.params.cwd, runtimeWorkspaceRoots: [], instructionSources: [], approvalPolicy: "never", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null, reasoningEffort: null } });
     return;
   }
   if (message.method === "turn/start") {
@@ -227,7 +215,7 @@ lineReader.on("line", (line) => {
     if (transientErrorBeforeCompletion) {
       send({ method: "error", params: { threadId, turnId, error: { message: "Reconnecting... 2/5" } } });
     }
-    send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: "message-test", delta: ${JSON.stringify(options.reviewAnswer ?? null)} ?? ("app-server answer " + turnId) } });
+    send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: "message-test", delta: "app-server answer " + turnId } });
     send({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { total: { totalTokens: 3 * turnIndex, inputTokens: 2 * turnIndex, cachedInputTokens: turnIndex, outputTokens: turnIndex, reasoningOutputTokens: 0 }, last: { totalTokens: 3, inputTokens: 2, cachedInputTokens: 1, outputTokens: 1, reasoningOutputTokens: 0 }, modelContextWindow: 1000 } } });
     if (currentTurnStatus === "running") {
       return;
@@ -1447,114 +1435,3 @@ describe("Codex app-server runner", () => {
     }
   });
 });
-
-const reviewScenarios = [
-  "valid",
-  "malformed",
-  "cancelled",
-  "disconnected",
-  "disconnected after turn"
-] as const;
-it.each(reviewScenarios)(
-  "settles a single recommendation claim when %s",
-  async (scenario) => {
-    const valid = scenario === "valid";
-    const controller = new AbortController();
-    const shouldRun = scenario !== "cancelled" && scenario !== "disconnected";
-    const tokens = shouldRun ? 3 : null;
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "koed-review-test-"));
-    const run = CodexAppServerThreadSession.prototype.runTurn;
-    const turns = vi.spyOn(CodexAppServerThreadSession.prototype, "runTurn");
-    try {
-      if (scenario === "disconnected after turn")
-        turns.mockImplementationOnce(async function (
-          this: CodexAppServerThreadSession,
-          ...args
-        ) {
-          const result = await run.apply(this, args);
-          revokeAiClientConnection(home, "codex");
-          return result;
-        });
-      grantAiClientConnection(home, "codex", 0);
-      const model = "gpt-6-luna";
-      const server = writeFakeAppServer(home, {
-        nodeEntry: true,
-        accountResponse: { account: { type: "chatgpt" } },
-        modelPages: [
-          {
-            response: {
-              data: [
-                {
-                  id: model,
-                  model,
-                  supportedReasoningEfforts: [{ reasoningEffort: "medium" }]
-                }
-              ]
-            }
-          }
-        ],
-        reviewAnswer:
-          scenario !== "malformed"
-            ? '{"votes":["support"]}'
-            : '{"votes":["support","support"]}'
-      });
-      const input = {
-        action: "review",
-        projectId: randomUUID(),
-        expiresAt: new Date(Date.now() + 60000).toISOString(),
-        fence: "a".repeat(43)
-      };
-      const scope = { projectId: input.projectId, ownerUserId: randomUUID() };
-      const apiOrigin = "http://127.0.0.1:3300";
-      const steps: string[] = [];
-      const result = await runRecommendationReview(
-        { input, apiOrigin },
-        {
-          config: {
-            ...defaultConfig({}),
-            apiToken: "fixture",
-            apiUrl: apiOrigin
-          },
-          recommendationReview: async (request, auth) => {
-            steps.push(request.action);
-            expect(auth).toBe("runtime");
-            if (request.action === "claim") {
-              if (scenario === "cancelled") controller.abort();
-              if (scenario === "disconnected")
-                revokeAiClientConnection(home, "codex");
-              return {
-                ...scope,
-                state: "packet",
-                fence: input.fence,
-                prompt: "Classify sample",
-                count: 1
-              };
-            }
-            expect(request.votes).toEqual(valid ? ["support"] : null);
-            expect(request.tokens).toBe(tokens);
-            return { ...scope, state: "receipt", tokens, accepted: valid };
-          }
-        },
-        "runtime",
-        home,
-        {
-          CODEX_HOME: home,
-          HOME: home,
-          PATH: process.env.PATH,
-          MEMORY_CODEX_APP_SERVER_BINARY: server
-        },
-        controller.signal
-      );
-      expect(turns).toHaveBeenCalledTimes(shouldRun ? 1 : 0);
-      expect(steps).toEqual(["claim", "settle"]);
-      expect(result).toMatchObject({
-        state: "receipt",
-        accepted: valid,
-        tokens
-      });
-    } finally {
-      turns.mockRestore();
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  }
-);

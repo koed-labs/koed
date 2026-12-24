@@ -1,4 +1,3 @@
-import { runRecommendationReview } from "./recommendation-review.js";
 import {
   newConversationsOnly,
   readHistoricalWindowConfig
@@ -1435,33 +1434,6 @@ export const startLocalAiRuntime = async ({
                 error: "Floating Kin activity is unavailable"
               });
             }
-          }
-          return;
-        }
-        if (
-          request.method === "POST" &&
-          requestUrl.pathname === "/v1/desktop/recommendations"
-        ) {
-          const release = answerCapacity.tryAcquire();
-          if (!release) {
-            json(response, 429, { error: "Runtime busy" });
-            return;
-          }
-          try {
-            const result = await runRecommendationReview(
-              await readJsonBody(request),
-              apiClient,
-              authorization,
-              koedHome,
-              environment,
-              requestAbort.signal
-            );
-            if (!requestAbort.signal.aborted) json(response, 200, result);
-          } catch {
-            if (!requestAbort.signal.aborted)
-              json(response, 503, { error: "Review unavailable" });
-          } finally {
-            release();
           }
           return;
         }

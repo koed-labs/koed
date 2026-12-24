@@ -1,4 +1,3 @@
-import { registerPersonalRecommendationRoutes } from "../memory/personal-recommendation-routes.js";
 import { resolveTerminalExecutionAuthority } from "../managed-conversations/terminal-execution-authority.js";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
@@ -2079,12 +2078,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   registerMemoryAnswerTaskRoutes(app, routeContext);
   registerLcmRoutes(app, routeContext);
   registerGraphRoutes(app, routeContext);
-  registerPersonalRecommendationRoutes(
-    app,
-    routeContext,
-    pool,
-    privacyFingerprintRoot
-  );
   graphStreamService.registerRoutes();
   collaborationRealtimeService?.registerRoutes();
   collaborationRealtimeBroker?.registerRoutes();

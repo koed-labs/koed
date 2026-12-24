@@ -26,7 +26,6 @@ import {
   personalDesktopSessionTitleInputSchema,
   personalDesktopSessionPresentationInputSchema,
   type PersonalDesktopApi,
-  type RecommendationInput,
   type PersonalDesktopRequest,
   type PersonalDesktopResult
 } from "@koed-labs/shared/personal-desktop";
@@ -71,8 +70,7 @@ const requireSuccess = <Result extends PersonalDesktopResult>(
 
 export const createPersonalMemoryPreloadApi = (
   invoke: Invoke,
-  events: { on: On; removeListener: RemoveListener },
-  recommendationsEnabled = false
+  events: { on: On; removeListener: RemoveListener }
 ): PersonalDesktopApi =>
   Object.freeze({
     recallActivityOverview: async (
@@ -103,23 +101,6 @@ export const createPersonalMemoryPreloadApi = (
         throw new Error("Invalid Recall detail result.");
       return result.data;
     },
-    ...(recommendationsEnabled && {
-      recommendations: async (
-        expectedScopeKey: string,
-        request: RecommendationInput
-      ) => {
-        const result = requireSuccess(
-          await invokePersonalMemory(invoke, {
-            contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
-            operation: "personal.recommendations",
-            input: { expectedScopeKey, request }
-          })
-        );
-        if (result.operation !== "personal.recommendations")
-          throw new Error("Invalid recommendation result.");
-        return result.data;
-      }
-    }),
     liveRecall: async (expectedScopeKey: string, taskId?: string) => {
       const response = await invokePersonalMemory(invoke, {
         contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
