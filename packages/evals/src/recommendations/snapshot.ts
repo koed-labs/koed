@@ -206,6 +206,8 @@ export function adaptStorageSnapshot(
   const sessions = snapshot.sessions.map((row) => ({
     id: row.logical_session_id,
     projectIds: row.project_ids,
+    directProjectIds: row.direct_project_ids,
+    excludedProjectIds: row.excluded_project_ids,
     startedAt: row.first_activity_at.toISOString(),
     lastActivityAt: row.last_activity_at.toISOString(),
     access

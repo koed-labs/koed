@@ -9,7 +9,10 @@ import { createDb } from "./connection.js";
 import { CURRENT_CONVERSATION_PROJECTION_VERSION } from "./conversation-semantic-projection.js";
 import { embeddingTableForDimensions } from "./embedding-coverage.js";
 import { decryptAuthorizedEncryptedFieldPayloadWithClient } from "./encrypted-payload-repository.js";
-import { personalProjectCatalogReadySql } from "./personal-membership-selection-sql.js";
+import {
+  personalGraphExclusionBlocksSql,
+  personalProjectCatalogReadySql
+} from "./personal-membership-selection-sql.js";
 import {
   personalSessionProjectMembershipSql,
   personalSourceSelectionSql
@@ -56,6 +59,9 @@ export interface RecommendationSnapshotLimits {
 export interface RecommendationSnapshotRequest {
   ownerUserId: string;
   projectIds: readonly string[];
+  /** Also read main Conversations that belong to no named Project. This is a
+   * separate choice by the User, never a fallback for a missing Project. */
+  includeUnassigned?: boolean;
   from: string;
   until: string;
   tokenHash: string;
@@ -66,7 +72,12 @@ export interface RecommendationSnapshotRequest {
 interface SnapshotSession {
   id: string;
   logical_session_id: string;
+  /** Empty only for an unassigned Conversation that was explicitly requested. */
   project_ids: string[];
+  /** Members added one at a time, rather than through a Git Anchor or Folder. */
+  direct_project_ids: string[];
+  /** Selected Projects the User has excluded this Conversation from. */
+  excluded_project_ids: string[];
   /** Earliest and latest retained event occurrence in the selected window. */
   first_activity_at: Date;
   last_activity_at: Date;
@@ -149,6 +160,34 @@ export interface RecommendationStorageSnapshot {
     leaf_embedding_unreadable: number;
   };
 }
+
+// Suggestions are for Conversations the User started. A subagent belongs with
+// its parent. Any named Project counts, including those outside the selection.
+// A membership still waiting for its source, or in conflict, is not an absence.
+const unassignedConversationSql = `(
+  s.parent_session_id is null and s.parent_external_thread_id is null
+  and s.thread_source is distinct from 'subagent'
+  and coalesce(s.metadata->>'threadKind', s.metadata->>'thread_kind', 'conversation')='conversation'
+  and coalesce(s.source_metadata->>'threadKind', s.source_metadata->>'thread_kind', 'conversation')='conversation'
+  and s.metadata#>'{source,subagent}' is null and s.source_metadata#>'{source,subagent}' is null
+  and not exists (
+    select 1 from personal_named_projects assigned_project
+     where assigned_project.owner_user_id=$1
+       and ${personalSessionProjectMembershipSql("s", "assigned_project")})
+  and not exists (
+    select 1 from personal_project_inclusions held
+      join personal_named_projects held_project on held_project.owner_user_id=held.owner_user_id
+        and held_project.project_id=held.project_id and held_project.deleted_at is null
+     where held.owner_user_id=$1 and held.logical_session_id=s.logical_session_id and held.removed_at is null
+       and not exists (select 1 from personal_project_exclusions held_exclusion
+         where held_exclusion.owner_user_id=$1 and held_exclusion.project_id=held.project_id
+           and held_exclusion.logical_session_id=held.logical_session_id and held_exclusion.cleared_at is null))
+  and not exists (
+    select 1 from personal_membership_entities unresolved
+      join personal_source_bindings unresolved_source on unresolved_source.binding_id=unresolved.source_binding_id
+        and unresolved_source.owner_user_id=unresolved.owner_user_id
+     where unresolved.owner_user_id=$1 and unresolved.entity_kind='direct' and unresolved.state<>'available'
+       and unresolved_source.local_session_id=s.id))`;
 
 export class RecommendationSnapshotError extends Error {}
 
@@ -296,10 +335,27 @@ export async function readRecommendationStorageSnapshot(
       throw new RecommendationSnapshotError(
         "Requested named Projects are unavailable for this User"
       );
+    // An unresolved Project or rule could cover any Conversation.
+    if (
+      request.includeUnassigned &&
+      (
+        await query(
+          `select 1 from personal_membership_entities
+            where owner_user_id=$1 and entity_kind in ('project','rule') and state<>'available' limit 1`,
+          [ownerUserId]
+        )
+      ).length
+    )
+      throw new RecommendationSnapshotError(
+        "Project membership is still being resolved, so unassigned Conversations cannot be identified"
+      );
 
     const candidates = bounded(
       await query<SnapshotSession>(
-        `select s.id, s.logical_session_id, membership.project_ids,
+        `select s.id, s.logical_session_id,
+              coalesce(membership.project_ids, '{}') as project_ids,
+              coalesce(direct.project_ids, '{}') as direct_project_ids,
+              coalesce(excluded.project_ids, '{}') as excluded_project_ids,
               observed.first_activity_at, observed.last_activity_at
          from sessions s
          cross join lateral (
@@ -308,6 +364,21 @@ export async function readRecommendationStorageSnapshot(
              where p.project_id=any($2::uuid[])
                and ${personalSessionProjectMembershipSql("s", "p")}
          ) membership
+         cross join lateral (
+           select array_agg(distinct i.project_id order by i.project_id) as project_ids
+             from personal_project_inclusions i
+             where i.owner_user_id=$1 and i.logical_session_id=s.logical_session_id
+               and i.removed_at is null and i.project_id=any(membership.project_ids)
+         ) direct
+         cross join lateral (
+           select array_agg(p.project_id order by p.project_id) as project_ids
+             from personal_named_projects p
+             where p.owner_user_id=$1 and p.project_id=any($2::uuid[])
+               and (exists (select 1 from personal_project_exclusions e
+                     where e.owner_user_id=$1 and e.project_id=p.project_id
+                       and e.logical_session_id=s.logical_session_id and e.cleared_at is null)
+                 or ${personalGraphExclusionBlocksSql("s", "p.owner_user_id", "p.project_id")})
+         ) excluded
          cross join lateral (
            select min(activity.at) as first_activity_at, max(activity.at) as last_activity_at
              from (
@@ -322,14 +393,16 @@ export async function readRecommendationStorageSnapshot(
              ) activity where activity.at >= $3::timestamptz and activity.at < $4::timestamptz
          ) observed
          where s.owner_user_id=$1 and ${personalSourceSelectionSql("s", "$5")}
-           and membership.project_ids is not null and observed.first_activity_at is not null
-         order by s.logical_session_id limit $6`,
+           and (membership.project_ids is not null or ($6::boolean and ${unassignedConversationSql}))
+           and observed.first_activity_at is not null
+         order by s.logical_session_id limit $7`,
         [
           ownerUserId,
           projectIds,
           from,
           until,
           JSON.stringify({ ownerUserId, searchDomain: "global" }),
+          request.includeUnassigned === true,
           limits.sessions + 1
         ]
       ),

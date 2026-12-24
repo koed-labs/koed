@@ -4,9 +4,11 @@
 Koed Desktop or a Koed server. The branch has an
 [offline evaluator](../packages/evals/src/recommendations/README.md), a
 [read-only history reader](../packages/db/src/recommendation-snapshot-repository.ts)
-that applies the access and evidence checks below, and a
-[bounded vector search](../packages/core/src/recommendations/similarity.ts).
-Everything else is a proposal. This document grants no permission to read
+that applies the access and evidence checks below, a
+[bounded vector search](../packages/core/src/recommendations/similarity.ts) and
+an offline version of [Project suggestions](../packages/core/src/recommendations/project-suggestions.ts).
+Project suggestions have only run on invented data, so their accuracy on real
+history is unknown. Everything else is a proposal. This document grants no permission to read
 history or invoke an AI Client.
 
 An earlier local pilot matched a fixed list of phrases. It had its own tables,
@@ -162,9 +164,11 @@ absent or failed detector hides its own results and leaves the others usable.
 
 Use two operations. **Nearest** ranks labelled Conversations against one
 Conversation. Project suggestions use it. **Cluster** groups items that
-repeat. The other two detectors use it. Both start from the bounded search in
-[similarity.ts](../packages/core/src/recommendations/similarity.ts), which
-only the offline evaluator uses today.
+repeat. The other two detectors use it. Nearest compares every permitted pair
+once, in [nearest.ts](../packages/core/src/recommendations/nearest.ts), and
+stops with an error at its comparison or time limit. Cluster starts from the
+bounded search in [similarity.ts](../packages/core/src/recommendations/similarity.ts).
+Only the offline evaluator uses either today.
 
 1. Prepare one item per complete User request, with its existing whole-turn
    vector, Conversation, time and parsed qualifiers. Represent a Conversation
@@ -316,10 +320,16 @@ Never create or correct either from it.
    Conversation.
 2. **Compare.** Find the nearest Conversations inside each candidate Project.
    Count each neighbouring Conversation once, so one long Conversation cannot
-   carry a Project. Correct for Project size. Give little weight to requests
-   that are common across Projects, such as “run the tests”.
-3. **Decide.** Require several independent neighbours and a clear lead over
-   the next Project. If two Projects are close, show both with neither
+   carry a Project. For each request, measure how much closer it is to one
+   Project than to Projects in general, so requests common to all of them,
+   such as “run the tests”, add nothing. Then compare the result with
+   Conversations known not to belong to that Project. This corrects for Project
+   size and for how far apart a model places text. At least two candidate
+   Projects are needed.
+3. **Decide.** Require the Conversation to stand out from those outsiders, to
+   resemble the Project's own members, to have several independent neighbours
+   and to lead the next Project clearly. A small Project, or one that mixes
+   unrelated work, often gets no suggestion. If two Projects are close, show both with neither
    preferred. Otherwise say nothing. “No suitable Project” is a normal result.
 4. **Explain.** Show up to three similar Conversations from the suggested
    Project, with dates. State that the match is based on content. Do not show
@@ -704,16 +714,16 @@ Never show a Personal-wide count in a Project-only surface.
 Each step depends on the one before it. A detector can stay in an earlier
 stage while another moves on.
 
-| Step                              | Release condition                                                                                                                                                                                              |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Shared base, offline           | Nearest-neighbour search and the detector contract run in the evaluator over the read-only reader, including unassigned Conversations. Bounded search matches exhaustive search on test data. No schema change |
-| 2. Project suggestions, offline   | The accuracy gate passes on User-labelled unassigned Conversations. No model calls                                                                                                                             |
-| 3. Project suggestions in Desktop | Storage is keyed by owner and detector. Dismissal, exclusion, later membership and deletion remove cards. Shared Projects are labelled. Nothing writes a membership. Import cost is measured                   |
-| 4. Patterns and issues            | Clustering finds useful, distinct patterns on unseen history. Drafted text passes adversarial tests                                                                                                            |
-| 5. Agent evaluation, offline      | Evidence extraction is verified per AI Client. Answers agree with blind User labels on unseen Conversations                                                                                                    |
-| 6. Agent evaluation in Desktop    | Separate consent and allowance work end to end. Findings show denominators and coverage                                                                                                                        |
-| Later. Scheduled review           | Each detector shows the same safety properties after restart, quota loss and concurrent requests                                                                                                               |
-| Later. Wider availability         | Qualify each topology and supported AI Client independently. Keep a kill switch for each detector and a separate one for model dispatch                                                                        |
+| Step                              | Release condition                                                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Shared base, offline           | Nearest-neighbour search and the detector contract run in the evaluator over the read-only reader, including unassigned Conversations. Search compares every permitted pair or stops at its limit. No schema change |
+| 2. Project suggestions, offline   | The accuracy gate passes on User-labelled unassigned Conversations. No model calls                                                                                                                                  |
+| 3. Project suggestions in Desktop | Storage is keyed by owner and detector. Dismissal, exclusion, later membership and deletion remove cards. Shared Projects are labelled. Nothing writes a membership. Import cost is measured                        |
+| 4. Patterns and issues            | Clustering finds useful, distinct patterns on unseen history. Drafted text passes adversarial tests                                                                                                                 |
+| 5. Agent evaluation, offline      | Evidence extraction is verified per AI Client. Answers agree with blind User labels on unseen Conversations                                                                                                         |
+| 6. Agent evaluation in Desktop    | Separate consent and allowance work end to end. Findings show denominators and coverage                                                                                                                             |
+| Later. Scheduled review           | Each detector shows the same safety properties after restart, quota loss and concurrent requests                                                                                                                    |
+| Later. Wider availability         | Qualify each topology and supported AI Client independently. Keep a kill switch for each detector and a separate one for model dispatch                                                                             |
 
 Every step keeps explicit opt-in, one local authority, cross-owner isolation,
 encrypted storage, export and purge. On-demand review also needs
@@ -735,8 +745,11 @@ These gates differ by detector because a wrong result costs something
 different in each.
 
 - **Project suggestions.** Hide the memberships of assigned Conversations and
-  predict them, using only earlier Conversations as neighbours. Strip Folder
-  paths, repository names and other text that gives the answer away. Report
+  predict them, using only earlier Conversations as neighbours. An existing
+  vector cannot have text removed from it, so repeat the test without requests
+  and Leaves that contain a path, URL or remote, or that are copied across
+  Conversations. A repository named in plain words can still give the answer
+  away. Compare with always choosing the largest Project. Report
   directly added Conversations separately from those matched by an Anchor.
   Then have the User label a sample of genuinely unassigned Conversations,
   including “none of these”. Hidden memberships are easier than real gaps, so

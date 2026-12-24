@@ -18,7 +18,10 @@ export interface Access {
 
 export interface SampleSession {
   id: string;
+  /** Empty for an unassigned Conversation. */
   projectIds: readonly string[];
+  directProjectIds?: readonly string[];
+  excludedProjectIds?: readonly string[];
   startedAt: string;
   lastActivityAt: string;
   access: Access;
@@ -193,7 +196,10 @@ export interface EmbeddedLeaf {
   vectors: number[][];
 }
 
-export function prepareSample(sample: RecommendationSample) {
+export function prepareSample(
+  sample: RecommendationSample,
+  { includeUnassigned = false } = {}
+) {
   const exclusions = Object.fromEntries(
     exclusionReasons.map((reason) => [reason, 0])
   ) as Exclusions;
@@ -212,7 +218,11 @@ export function prepareSample(sample: RecommendationSample) {
     const projectIds = sortedUnique(
       session.projectIds.filter((project) => scopeProjects.has(project))
     );
-    if (!permitted(session.access, sample.scope.id) || !projectIds.length) {
+    const unassigned = includeUnassigned && !session.projectIds.length;
+    if (
+      !permitted(session.access, sample.scope.id) ||
+      (!projectIds.length && !unassigned)
+    ) {
       sessions.delete(id);
       exclusions.session_scope++;
     } else if (
@@ -384,6 +394,9 @@ export function prepareSample(sample: RecommendationSample) {
     sources,
     submissions: indexById(submissions),
     leaves,
+    leafText: new Map(
+      leaves.map(({ id }) => [id, JSON.stringify(nodes.get(id)?.summary ?? "")])
+    ),
     exclusions
   };
 }

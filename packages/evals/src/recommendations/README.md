@@ -304,6 +304,49 @@ scope and through the User or authorised reviewer. If the source scope or
 policy changes, discard the packet, report and unsent judgments and take a new
 approved snapshot.
 
+### Project suggestions
+
+This mode tests [Project suggestions](../../../../docs/recommendations.md#project-suggestions).
+It hides the Projects of each assigned Conversation and predicts them from
+Conversations that ended before it began. Try it on invented data first.
+
+```sh
+pnpm --silent --filter @koed-labs/evals run eval:recommendations:snapshot project-suggestions --synthetic
+```
+
+On an approved installation it uses the same variables and checks as the other
+personal mode. It also reads main Conversations that belong to no named Project,
+which needs its own flag. Name at least two Projects, and preferably all of
+them. A Conversation in a Project you leave out is never read as unassigned.
+
+```sh
+pnpm --silent --filter @koed-labs/evals run eval:recommendations:snapshot project-suggestions \
+  --authorize-personal-snapshot \
+  --authorize-unassigned-conversations \
+  --user-id "$APPROVED_USER_UUID" \
+  --project-id "$FIRST_PROJECT_UUID" \
+  --project-id "$SECOND_PROJECT_UUID" \
+  > '<private report path>.json'
+```
+
+The window defaults to 365 days and can be up to 3,650. The run reads at most
+500 Conversations by default and stops with an error instead of sampling. On
+invented vectors, 500 Conversations in 20 Projects took about one minute. Raise
+`--max-comparisons` and `--max-analysis-ms` for more. The report holds counts and
+settings. It contains no text, names or identifiers.
+
+| Field                        | Meaning                                                                                             |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `views.all_items`            | Every usable request and Leaf                                                                       |
+| `without_location_or_copies` | Leaves out items with a path, URL or remote, and requests copied between Conversations              |
+| `alwaysLargestProject`       | Accuracy of always choosing the Project with most earlier Conversations. A useful detector beats it |
+| `byMinimumScore`             | Correct suggestions, ties and silence at several strictness settings                                |
+| `addedDirectly`              | Conversations with a direct membership. The others joined through a Git Anchor or Folder            |
+| `unassigned.outcomes`        | How often the detector would speak. These have no known answer, so this is not accuracy             |
+
+Hidden memberships are easier than real gaps. A good result here supports
+labelling a sample of unassigned Conversations. It does not pass the gate.
+
 ### Scope, evidence and coverage
 
 The reader follows the canonical named Project membership predicates, including

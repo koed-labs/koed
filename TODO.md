@@ -98,7 +98,7 @@ on the preceding gates.
 
 - [x] Build an offline evaluator and a read-only history reader with access,
       lineage and embedding checks.
-- [ ] Add nearest-neighbour search and the detector contract to the
+- [x] Add nearest-neighbour search and the detector contract to the
       [shared base](docs/recommendations.md#shared-comparison-base). Extend the
       reader to unassigned Conversations. Change no schema.
 - [ ] Test [Project suggestions](docs/recommendations.md#project-suggestions)

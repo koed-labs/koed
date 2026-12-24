@@ -62,6 +62,8 @@ export function recommendationStorageFixture() {
       id: session.id,
       logical_session_id: session.id,
       project_ids: [...session.projectIds],
+      direct_project_ids: [...session.projectIds],
+      excluded_project_ids: [],
       first_activity_at: new Date(session.startedAt),
       last_activity_at: new Date(session.lastActivityAt)
     })),

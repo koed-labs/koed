@@ -28,9 +28,14 @@ import {
 } from "./snapshot-fixture.js";
 import { adaptStorageSnapshot } from "./snapshot.js";
 import { AnalysisLimitError } from "./discovery.js";
+import { projectSuggestionFixture } from "./project-suggestions-fixture.js";
+import {
+  evaluateProjectSuggestions,
+  projectSuggestionLimits
+} from "./project-suggestions.js";
 import { recommendationChallenge } from "./snapshot-challenge.js";
 
-const usage = `Usage: eval:recommendations:snapshot <synthetic|personal-memory|score>
+const usage = `Usage: eval:recommendations:snapshot <synthetic|personal-memory|project-suggestions|score>
 
   synthetic [--preflight | --review-out NEW_PATH] [--partition held-out|development|full-exploratory]
   personal-memory --authorize-personal-snapshot --user-id USER_UUID --project-id PROJECT_UUID
@@ -39,7 +44,14 @@ const usage = `Usage: eval:recommendations:snapshot <synthetic|personal-memory|s
                   [--prompt-cosine 0.90] [--leaf-cosine 0.90]
                   [--max-sessions 500] [--preflight | --review-out NEW_PRIVATE_PATH]
   Both snapshot modes accept --max-comparisons 1000000 and --max-analysis-ms 60000.
+  project-suggestions --synthetic
+  project-suggestions --authorize-personal-snapshot --authorize-unassigned-conversations
+                  --user-id USER_UUID --project-id PROJECT_UUID --project-id PROJECT_UUID ...
+                  [--window-days 365] [--until UTC_TIMESTAMP] [--max-sessions 500]
+                  [--max-comparisons 20000000] [--max-analysis-ms 120000]
   score --report FROZEN_JSON --labels REVIEW_JSON
+
+project-suggestions prints aggregate counts only. It names no Project or Conversation.
 
 Personal Memory requires explicit KOED_RECOMMENDATIONS_DATABASE_URL (local TCP),
 KOED_RECOMMENDATIONS_API_TOKEN, and KOED_RECOMMENDATIONS_API_TOKEN_PEPPER.
@@ -271,6 +283,191 @@ function parseAnalysisSettings(
   };
 }
 
+const personalOptions = {
+  "authorize-personal-snapshot": { type: "boolean" },
+  "user-id": { type: "string" },
+  "project-id": { type: "string", multiple: true },
+  "window-days": { type: "string" },
+  until: { type: "string" },
+  "max-sessions": { type: "string" }
+} as const;
+
+interface PersonalValues {
+  "authorize-personal-snapshot"?: boolean;
+  "user-id"?: string;
+  "project-id"?: string[];
+  "window-days"?: string;
+  until?: string;
+  "max-sessions"?: string;
+}
+
+async function readPersonalSample(
+  values: PersonalValues,
+  env: NodeJS.ProcessEnv,
+  includeUnassigned = false
+) {
+  if (!values["authorize-personal-snapshot"])
+    throw new UsageError(
+      "Explicit authorization for the Personal Memory snapshot is required"
+    );
+  const ownerUserId = values["user-id"]?.toLowerCase();
+  const projectIds = [
+    ...new Set((values["project-id"] ?? []).map((id) => id.toLowerCase()))
+  ];
+  if (
+    !ownerUserId ||
+    !uuid.test(ownerUserId) ||
+    !projectIds.length ||
+    projectIds.length > 20 ||
+    !projectIds.every((id) => uuid.test(id))
+  )
+    throw new UsageError(
+      "Choose one User UUID and between one and twenty named Project UUIDs"
+    );
+  const scope = {
+    ownerUserId,
+    projectIds,
+    ...dateWindow(
+      positiveInteger(
+        values["window-days"],
+        includeUnassigned ? 365 : 90,
+        includeUnassigned ? 3_650 : 365
+      ),
+      values.until
+    )
+  };
+  const token = env.KOED_RECOMMENDATIONS_API_TOKEN;
+  const pepper = env.KOED_RECOMMENDATIONS_API_TOKEN_PEPPER;
+  if (!token || !/^cmt_[A-Za-z0-9_-]{43}$/.test(token) || pepper === undefined)
+    throw new UsageError(
+      "The owning User's Personal API Token and the deployment pepper are required"
+    );
+
+  const embeddingModel = resolveSupportedEmbeddingModelConfig();
+  const artifactHash =
+    env.KOED_RECOMMENDATIONS_EMBEDDING_MODEL_SHA256 ??
+    embeddingModel.defaultArtifactSha256;
+  if (!/^[a-f0-9]{64}$/.test(artifactHash))
+    throw new UsageError("Use the model artifact's lowercase SHA-256 digest");
+  const contract = {
+    model: embeddingModel.key,
+    dimensions: embeddingModel.dimensions,
+    version: embeddingModel.key,
+    artifactHash,
+    tokenizer: embeddingModel.tokenizer,
+    inputTransform: embeddingModel.inputTransform,
+    pooling: embeddingModel.pooling,
+    normalization: embeddingModel.normalization
+  };
+  const limits = storageLimits(values["max-sessions"]);
+  const provider = createEnvelopeEncryptionProviderFromEnvironment({
+    environment: {
+      API_DATA_ENCRYPTION_KEY: env.KOED_RECOMMENDATIONS_DATA_ENCRYPTION_KEY
+    }
+  });
+  const pool = new pg.Pool(localDatabase(env));
+  // PostgreSQL driver errors can contain connection and query context.
+  pool.on("error", () => undefined);
+  const statementMs: number[] = [];
+  const beforeRead = performance.now();
+  const cpu = process.cpuUsage();
+  let rawSnapshot;
+  try {
+    rawSnapshot = await readRecommendationStorageSnapshot(
+      pool,
+      {
+        ...scope,
+        includeUnassigned,
+        limits,
+        contract,
+        tokenHash: recommendationTokenHash(pepper, token)
+      },
+      provider,
+      (duration) => statementMs.push(duration)
+    );
+  } finally {
+    await pool.end();
+  }
+  const used = process.cpuUsage(cpu);
+  const read = {
+    elapsedMs: performance.now() - beforeRead,
+    clientCpuMs: (used.user + used.system) / 1_000,
+    measuredSelectionStatementLatency: latency(statementMs)
+  };
+  const { sample, exclusions } = adaptStorageSnapshot(
+    rawSnapshot,
+    scope,
+    contract
+  );
+  const { artifactHash: _artifactHash, ...publicContract } = contract;
+  const storageSnapshot = {
+    limits,
+    read,
+    exclusions,
+    usage: storageUsage(rawSnapshot),
+    selectedProjects: projectIds.length,
+    embeddingContract: {
+      ...publicContract,
+      artifact:
+        artifactHash === embeddingModel.defaultArtifactSha256
+          ? "catalog_default"
+          : "explicit_override"
+    }
+  };
+  return { sample, storageSnapshot };
+}
+
+async function runProjectSuggestions(
+  options: string[],
+  env: NodeJS.ProcessEnv,
+  write: (output: string) => void
+) {
+  const { values } = parseArgs({
+    args: options,
+    options: {
+      ...personalOptions,
+      synthetic: { type: "boolean" },
+      "authorize-unassigned-conversations": { type: "boolean" },
+      "max-comparisons": { type: "string" },
+      "max-analysis-ms": { type: "string" }
+    }
+  });
+  const limits = {
+    ...projectSuggestionLimits,
+    maxComparisons: positiveInteger(
+      values["max-comparisons"],
+      projectSuggestionLimits.maxComparisons,
+      100_000_000
+    ),
+    maxAnalysisMs: positiveInteger(
+      values["max-analysis-ms"],
+      projectSuggestionLimits.maxAnalysisMs,
+      600_000
+    )
+  };
+  let sample;
+  let source;
+  if (values.synthetic) {
+    if (Object.keys(personalOptions).some((name) => name in values))
+      throw new UsageError("Synthetic data takes no Personal Memory options");
+    sample = projectSuggestionFixture();
+    source = { evidence: "synthetic" };
+  } else {
+    if (!values["authorize-unassigned-conversations"])
+      throw new UsageError(
+        "Reading unassigned Conversations requires its own explicit authorization"
+      );
+    const read = await readPersonalSample(values, env, true);
+    sample = read.sample;
+    source = {
+      evidence: "authorized_personal_memory",
+      storageSnapshot: read.storageSnapshot
+    };
+  }
+  const { report } = evaluateProjectSuggestions(sample, undefined, limits);
+  write(JSON.stringify({ ...report, ...source }, null, 2) + "\n");
+}
+
 export async function runRecommendationSnapshotCli(
   args: string[],
   env: NodeJS.ProcessEnv,
@@ -349,125 +546,27 @@ export async function runRecommendationSnapshotCli(
     }
     return;
   }
+  if (mode === "project-suggestions") {
+    await runProjectSuggestions(options, env, write);
+    return;
+  }
   if (mode !== "personal-memory")
-    throw new UsageError("Choose synthetic, personal-memory, or score");
+    throw new UsageError(
+      "Choose synthetic, personal-memory, project-suggestions, or score"
+    );
 
   const { values } = parseArgs({
     args: options,
     options: {
       ...analysisOptions,
-      "authorize-personal-snapshot": { type: "boolean" },
-      "user-id": { type: "string" },
-      "project-id": { type: "string", multiple: true },
-      "window-days": { type: "string" },
-      until: { type: "string" },
-      "max-sessions": { type: "string" }
+      ...personalOptions
     }
   });
-  if (!values["authorize-personal-snapshot"])
-    throw new UsageError(
-      "Explicit authorization for the Personal Memory snapshot is required"
-    );
-  const ownerUserId = values["user-id"]?.toLowerCase();
-  const projectIds = [
-    ...new Set((values["project-id"] ?? []).map((id) => id.toLowerCase()))
-  ];
-  if (
-    !ownerUserId ||
-    !uuid.test(ownerUserId) ||
-    !projectIds.length ||
-    projectIds.length > 20 ||
-    !projectIds.every((id) => uuid.test(id))
-  )
-    throw new UsageError(
-      "Choose one User UUID and between one and twenty named Project UUIDs"
-    );
-  const scope = {
-    ownerUserId,
-    projectIds,
-    ...dateWindow(positiveInteger(values["window-days"], 90, 365), values.until)
-  };
   const comparison = parseAnalysisSettings(
     values,
     defaultComparisonSettings.splitSeed
   );
-  const token = env.KOED_RECOMMENDATIONS_API_TOKEN;
-  const pepper = env.KOED_RECOMMENDATIONS_API_TOKEN_PEPPER;
-  if (!token || !/^cmt_[A-Za-z0-9_-]{43}$/.test(token) || pepper === undefined)
-    throw new UsageError(
-      "The owning User's Personal API Token and the deployment pepper are required"
-    );
-
-  const embeddingModel = resolveSupportedEmbeddingModelConfig();
-  const artifactHash =
-    env.KOED_RECOMMENDATIONS_EMBEDDING_MODEL_SHA256 ??
-    embeddingModel.defaultArtifactSha256;
-  if (!/^[a-f0-9]{64}$/.test(artifactHash))
-    throw new UsageError("Use the model artifact's lowercase SHA-256 digest");
-  const contract = {
-    model: embeddingModel.key,
-    dimensions: embeddingModel.dimensions,
-    version: embeddingModel.key,
-    artifactHash,
-    tokenizer: embeddingModel.tokenizer,
-    inputTransform: embeddingModel.inputTransform,
-    pooling: embeddingModel.pooling,
-    normalization: embeddingModel.normalization
-  };
-  const limits = storageLimits(values["max-sessions"]);
-  const provider = createEnvelopeEncryptionProviderFromEnvironment({
-    environment: {
-      API_DATA_ENCRYPTION_KEY: env.KOED_RECOMMENDATIONS_DATA_ENCRYPTION_KEY
-    }
-  });
-  const pool = new pg.Pool(localDatabase(env));
-  // PostgreSQL driver errors can contain connection and query context.
-  pool.on("error", () => undefined);
-  const statementMs: number[] = [];
-  const beforeRead = performance.now();
-  const cpu = process.cpuUsage();
-  let rawSnapshot;
-  try {
-    rawSnapshot = await readRecommendationStorageSnapshot(
-      pool,
-      {
-        ...scope,
-        limits,
-        contract,
-        tokenHash: recommendationTokenHash(pepper, token)
-      },
-      provider,
-      (duration) => statementMs.push(duration)
-    );
-  } finally {
-    await pool.end();
-  }
-  const used = process.cpuUsage(cpu);
-  const read = {
-    elapsedMs: performance.now() - beforeRead,
-    clientCpuMs: (used.user + used.system) / 1_000,
-    measuredSelectionStatementLatency: latency(statementMs)
-  };
-  const { sample, exclusions } = adaptStorageSnapshot(
-    rawSnapshot,
-    scope,
-    contract
-  );
-  const { artifactHash: _artifactHash, ...publicContract } = contract;
-  const storageSnapshot = {
-    limits,
-    read,
-    exclusions,
-    usage: storageUsage(rawSnapshot),
-    selectedProjects: projectIds.length,
-    embeddingContract: {
-      ...publicContract,
-      artifact:
-        artifactHash === embeddingModel.defaultArtifactSha256
-          ? "catalog_default"
-          : "explicit_override"
-    }
-  };
+  const { sample, storageSnapshot } = await readPersonalSample(values, env);
   if (values.preflight) {
     write(
       JSON.stringify(
