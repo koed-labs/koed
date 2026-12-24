@@ -96,6 +96,8 @@ function selectedPair(use: "recall" | "work") {
     use === "recall" || observation?.work ? observation : undefined;
   return {
     database,
+    legacyGguf:
+      swift && local.version === 2 && !local.legacy && local.legacyGguf,
     history,
     query: swift ? mlx : gguf,
     stored: swift ? gguf : mlx,
@@ -177,9 +179,15 @@ export function localEmbeddingMatchSql(
   const stored = pair?.stored ?? peer!.document;
   const authorities: string[] = [];
   if (pair) {
-    const historical = pair.history
-      ? `or (${c}local_processing_contract is null and ${c}id in (${legacyGgufRowsSql(pair.history)}))`
-      : "";
+    // Keep the pinned producer, vector, source and database checks below.
+    // A peer mapping without a receipt is never evidence of a local write.
+    const historical = pair.legacyGguf
+      ? `or (${c}local_processing_contract is null and not exists (
+          select 1 from public.pds_memory_embedding_mappings mapped
+          where mapped.memory_embedding_id=${alias || "memory_embeddings"}.id))`
+      : pair.history
+        ? `or (${c}local_processing_contract is null and ${c}id in (${legacyGgufRowsSql(pair.history)}))`
+        : "";
     authorities.push(`((${c}local_processing_contract='${pair.epoch}' ${historical}) and ${c}pds_embedding_receipt is null
       and (select encode(sha256(convert_to(system_identifier::text || ':' || current_database() || ':' || (select oid::text from pg_catalog.pg_database where datname=current_database()), 'UTF8')), 'hex') from pg_catalog.pg_control_system()) = '${pair.database}')`);
   }

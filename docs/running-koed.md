@@ -1865,23 +1865,18 @@ koed runtime status --provider release --check-gguf-index --json
 Koed uses the bundled PostgreSQL executable in single-user mode with a
 read-only transaction. It opens no listener. PostgreSQL can write normal
 recovery and shutdown records. The report contains aggregate counts only.
-`eligible` counts sources passing the GGUF source checks. `blocked` counts
-sources with unverifiable history, unsupported contracts, invalid data or
-incomplete chunks. The offline check cannot verify encrypted source text.
-Team entries and live claims are reported separately.
-A successful exit means the inspection ran. It grants no switch approval.
+`eligible` includes both verified sources and compatible `historical` sources.
+Older versions of Koed did not record a processing contract. For a local
+switch, Koed accepts those GGUF embeddings when they match the bundled
+Qwen3 model and pass the source, chunk and vector checks. They stay
+searchable and count as completed work without re-embedding. A custom
+service that produced indistinguishable records receives the same treatment.
+This does not grant permission to transfer embeddings between devices.
 
-Older GGUF rows can retain the correct model digest and still lack evidence
-of the implementation that produced them. An external embedding service
-could have returned the same metadata. The check verifies that the ordered
-chunks cover the current source and that each input and vector matches its
-evidence. A historical observation can qualify a specific source for Recall
-while still leaving it ineligible for work reuse or transfer to another device.
-
-No historical signing authority is enabled in this release. Koed ignores
-local history files until a release trusts an original writer. Keep GGUF
-when the report shows unresolved history. Running the check leaves the
-original embeddings untouched and starts no embedding jobs.
+`blocked` counts unresolved history, unsupported settings, invalid data
+and incomplete chunks. The offline check cannot verify encrypted source
+text. Team entries and live claims are reported separately. A successful
+exit means the inspection ran. Review the switch before activating it.
 
 #### Review a switch between GGUF and MLX
 
@@ -1931,8 +1926,8 @@ counts, cached assets, download size and required and available disk space.
 On a stopped installation, `currentPolicy: auto` describes the preference.
 Check the actual backend after startup.
 
-Historical sources with unverifiable settings, incomplete or
-unsupported sets, active device claims and Team embeddings block activation.
+An incompatible model or processing contract, invalid or incomplete sources,
+active device claims and Team embeddings block activation.
 If `allowed` is true, set `planId` to the returned value and confirm the
 same target.
 

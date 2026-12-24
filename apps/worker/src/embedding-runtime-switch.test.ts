@@ -26,7 +26,7 @@ const url = process.env.DATABASE_URL;
 // Exercise Worker and PostgreSQL together. Only inference and the reviewed
 // policy are fixtures. No public catalog entry or accelerator is needed.
 it.skipIf(!url)(
-  "keeps completed Personal work across both runtime switches and Worker restarts",
+  "reuses legacy and stamped Personal embeddings across both switches and Worker restarts",
   async () => {
     const admin = createDbPool({ connectionString: url });
     const name = "worker_switch_" + randomUUID().replaceAll("-", "");
@@ -95,6 +95,7 @@ it.skipIf(!url)(
             core: { components: swift ? { swiftMlx: {} } : { llamaCpp: {} } },
             localRetrieval: {
               version: 2,
+              ...(swift ? { legacyGguf: "qwen3-0.6b-v1" } : {}),
               rule: policy.revision,
               database,
               sourceSelection: previous,
@@ -190,6 +191,8 @@ it.skipIf(!url)(
             blockedOnDeviceClaim: 0,
             pendingMemoryEvents: 1
           });
+          // The original GGUF writer did not record a processing contract.
+          if (ids.length === 1) vi.stubEnv("KOED_LOCAL_GGUF_EPOCH", undefined);
           expect(await workflow.embedSource("memory_event", id)).toMatchObject({
             inserted: true
           });
@@ -197,7 +200,11 @@ it.skipIf(!url)(
           const after = await fingerprints();
           expect(after).toHaveLength(ids.length);
           expect(after.at(-1)?.local_processing_contract).toBe(
-            swift ? shared.localMlxEpoch : shared.localGgufEpoch
+            ids.length === 1
+              ? null
+              : swift
+                ? shared.localMlxEpoch
+                : shared.localGgufEpoch
           );
           const { results } = await repo.searchMemoryNodes(actor, {
             query: "fixture",
@@ -331,6 +338,31 @@ it.skipIf(!url)(
           [ids[2]]
         );
         expect(await claimable()).toEqual([missing, ids[2]!].sort());
+
+        // An unstamped GGUF vector mapped to a peer cannot use the local
+        // legacy rule, even when its source and model match.
+        await pool.query(
+          "update memory_embeddings set local_processing_contract=null where memory_event_id=$1",
+          [ids[2]]
+        );
+        await pool.query(
+          "update memory_events set source_hash=(select source_hash from memory_embeddings where memory_event_id=$1) where id=$1",
+          [ids[2]]
+        );
+        expect(await claimable()).toEqual([missing]);
+        await pool.query(
+          `insert into pds_memory_embedding_mappings(group_id,memory_embedding_id,
+             logical_embedding_id,logical_source_type,logical_source_id,source_content_hash,
+             compatibility_contract_hash,vector_hash)
+           select g.id,m.id,'peer','memory_event',m.memory_event_id::text,'source','contract','vector'
+           from personal_device_groups g cross join memory_embeddings m
+           where g.group_id=$1 and m.memory_event_id=$2`,
+          [groupId, ids[2]]
+        );
+        expect(await claimable()).toEqual([missing, ids[2]!].sort());
+        expect(
+          (await vectorOnly()).results.map((hit) => hit.citation.sourceId)
+        ).toEqual([ids[3]]);
       } finally {
         await pool.end();
         await admin.query(`drop database "${name}"`);

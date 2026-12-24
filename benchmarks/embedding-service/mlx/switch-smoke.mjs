@@ -200,15 +200,6 @@ export async function runSwitchSmoke({
           "--check-embedding-switch",
           target
         );
-      if (history && pass === 1) {
-        const blocked = review();
-        assert.equal(blocked.allowed, false);
-        assert.equal(blocked.coverage?.historical, 1, blocked.reason);
-        history.publish();
-        console.log(
-          "Unobserved historical write blocked before supplying the original test observation"
-        );
-      }
       if (withdrawal && pass === 2) {
         const prior = review();
         assert(prior.allowed, prior.reason);
@@ -240,7 +231,11 @@ export async function runSwitchSmoke({
       }
       const plan = review();
       assert(plan.allowed, plan.reason);
-      assert.equal(plan.coverage.verified, previous.size + Number(peer));
+      assert.equal(plan.coverage.historical, Number(!!history));
+      assert.equal(
+        plan.coverage.verified + plan.coverage.historical,
+        previous.size + Number(peer)
+      );
       assert.equal(
         plan.currentPolicy,
         pass === 2 && other === "gguf-cpu" ? "cpu" : "auto"
@@ -341,7 +336,7 @@ export async function runSwitchSmoke({
       cwd: root,
       env: {
         ...env,
-        ...(pass === 0 && history?.initialEnv),
+        ...(pass === 0 && history),
         NODE_OPTIONS: "--import=" + pathToFileURL(preload[1]).href
       },
       stdio: ["ignore", "pipe", "pipe"]
@@ -377,8 +372,6 @@ export async function runSwitchSmoke({
       if (pass < 3) {
         await capture(pass);
         await verifyRows(model);
-        if (!pass && history)
-          await withDatabase(isolated.env.DATABASE_URL, history.observe);
         await verifyRecall(model);
       }
       await verifyRows();

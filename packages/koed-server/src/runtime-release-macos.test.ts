@@ -440,7 +440,7 @@ describe("synthetic macOS release lifecycle", () => {
     const metal = vi.spyOn(validation, "validateMacGguf").mockResolvedValue();
     const coverage = {
       verified: 2,
-      historical: 0,
+      historical: 1,
       invalid: 0,
       unsupported: 0,
       incomplete: 0,
@@ -455,10 +455,10 @@ describe("synthetic macOS release lifecycle", () => {
         database: "b".repeat(64),
         indexDigest: nativeDigest(String(generation)),
         authorityDigest: nativeDigest(String(authority)),
+        legacyGguf: "qwen3-0.6b-v1" as const,
         coverage
       }));
     for (const reason of [
-      "historical",
       "unsupported",
       "invalid",
       "incomplete",
@@ -469,6 +469,7 @@ describe("synthetic macOS release lifecycle", () => {
         database: "b".repeat(64),
         indexDigest: "c".repeat(64),
         authorityDigest: "e".repeat(64),
+        legacyGguf: "qwen3-0.6b-v1",
         coverage: { ...coverage, [reason]: 1 }
       });
       expect(await preview("mlx-metal")).toMatchObject({
@@ -616,6 +617,7 @@ describe("synthetic macOS release lifecycle", () => {
       expect(selected().localRetrieval).toMatchObject({
         version: 2,
         sourceSelection: previous,
+        legacyGguf: "qwen3-0.6b-v1",
         rule: shared.localEmbeddingRule(
           choice === "mlx-metal" ? "swift-mlx" : "llama-server",
           "local"

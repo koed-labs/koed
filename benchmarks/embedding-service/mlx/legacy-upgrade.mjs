@@ -221,7 +221,7 @@ try {
       const result = await audit();
       assert.equal(result.invalid, valid ? 0 : 1, JSON.stringify(parts));
       assert.equal(result.historical, valid ? 2 : 1);
-      assert.equal(describeGgufAudit(result).eligible, 0);
+      assert.equal(describeGgufAudit(result).eligible, valid ? 2 : 1);
       await pool.query(
         "update memory_embeddings set invalidated_at=now() where memory_event_id=(select memory_event_id from memory_embeddings where id=$1)",
         [sample]
@@ -250,7 +250,7 @@ try {
       "3"
     );
     assert.equal((await audit()).unsupported, 1);
-    assert.equal(describeGgufAudit(await audit()).eligible, 0);
+    assert.equal(describeGgufAudit(await audit()).eligible, 2);
     await exerciseLegacyRecall({
       pool,
       repo: createMemorySourceRepository(pool),
@@ -262,7 +262,7 @@ try {
     });
     const current = await audit();
     assert.deepEqual(current, original);
-    assert.equal(describeGgufAudit(current).blocked, 1);
+    assert.equal(describeGgufAudit(current).blocked, 0);
     for (const [column, value, reason] of [
       ["input_transform", "'unknown'", "unsupported"],
       ["tokenizer", "null", "unsupported"],
@@ -331,8 +331,9 @@ try {
     );
     const mixed = describeGgufAudit(await audit());
     assert.equal(mixed.verified, 1);
-    assert.equal(mixed.unverified, 1);
-    assert.equal(mixed.blocked, 1);
+    assert.equal(mixed.eligible, 2);
+    assert.equal(mixed.unverified, 0);
+    assert.equal(mixed.blocked, 0);
     const mixedAudit = async () => {
       const value = (await pool.query(mixedIndexAuditSql())).rows[0].audit;
       assert.match(value, /^koed-mixed:[a-f0-9]{64}:/);

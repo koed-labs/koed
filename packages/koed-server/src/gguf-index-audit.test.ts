@@ -5,14 +5,15 @@ import { canonicalProcessing } from "./mlx-migration.js";
 describe("stopped GGUF source coverage", () => {
   const fingerprint = "a".repeat(64);
   const valid = fingerprint + ":3:4:1:2:3:1:1";
-  it("keeps unverifiable history blocked and outputs only aggregate evidence", () => {
+  it("counts compatible historical sources separately and reports only aggregate evidence", () => {
     const snapshot = parseGgufAudit(valid);
     const report = describeGgufAudit(snapshot);
     expect(report).toMatchObject({
-      eligible: 3,
+      verified: 3,
+      eligible: 7,
       historical: 4,
-      blocked: 10,
-      unverified: 4,
+      blocked: 6,
+      unverified: 0,
       unsupported: 1,
       invalid: 2,
       incomplete: 3,
