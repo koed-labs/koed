@@ -1,7 +1,11 @@
 import { createHash, randomUUID, sign } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
-import { LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION } from "@koed-labs/core";
+import { createSavepointPool } from "../src/savepoint-pool.js";
+import {
+  estimateTokens,
+  LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION
+} from "@koed-labs/core";
 import { HISTORICAL_RANGE_EXCLUDED } from "@koed-labs/shared/historical-ingestion-progress";
 import {
   calculateConversationSourceReplicationContentDigest,
@@ -1877,6 +1881,97 @@ describeDb("journal-backed historical import repository", () => {
     ).resolves.not.toContainEqual({ userId: owner.id });
   });
 
+  it("keeps old agent output together across import batches and seals the last response at the saved frontier", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: `seal-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const fixture = await createJournalFixture(repo, { ownerId: owner.id });
+    const run = await repo.createHistoricalImportRun(actor);
+    const source = await repo.createHistoricalImportSource(actor, {
+      runId: run.id,
+      artifactId: fixture.artifactId,
+      aiClient: "codex"
+    });
+    for (const [expectedState, state] of [
+      ["discovered", "eligible"],
+      ["eligible", "queued"]
+    ] as const) {
+      await repo.transitionHistoricalImportRun(actor, {
+        runId: run.id,
+        expectedState,
+        state
+      });
+      await repo.transitionHistoricalImportSource(actor, {
+        sourceId: source!.id,
+        expectedState,
+        state
+      });
+    }
+    const append = async (
+      start: number,
+      end: number,
+      line: number,
+      message: string
+    ) => {
+      const item = sourceItem({
+        externalSessionId: fixture.externalSessionId,
+        byteOffset: start,
+        rawText: message
+      });
+      await repo.ingestHistoricalImportBatch(actor, {
+        sourceId: source!.id,
+        expectedSourceOffset: start,
+        sourceOffset: end,
+        sourceLine: line,
+        segmentIndex: fixture.segmentIndex,
+        lastVerifiedDigest: fixture.segmentDigest,
+        items: [
+          {
+            ...item,
+            sourceLineNumber: line,
+            sourceSequence: line,
+            sourceEventType: "agent_message",
+            rawJson: {
+              type: "event_msg",
+              payload: { type: "agent_message", message }
+            },
+            metadata: {
+              ...item.metadata,
+              transcriptType: "agent_message",
+              transcriptItemDiscriminator: "primary:codex_transcript_agent"
+            }
+          }
+        ]
+      });
+    };
+    const project = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        maxRuntimeMs: 15000
+      });
+    await append(0, 64, 1, "I found the print setting.");
+    const partial = await project();
+    expect(partial.memoryEventsCreated).toBe(0);
+    expect(partial.rawItemsWaitingForAgentSeal).toBe(1);
+    expect(partial.nextAgentSealAtMs).toBeUndefined();
+    await append(64, fixture.frontier, 2, "Use printMode in printer.ts.");
+    const result = await project();
+    expect(result.rawItemsProjected).toBe(2);
+    expect(result.memoryEventsCreated).toBe(1);
+    const links = await pool.query<{ raw_text: string }>(
+      `select ci.raw_text from memory_event_sources link
+       join conversation_items ci on ci.id = link.conversation_item_id
+       where link.memory_event_id = $1 order by link.source_order`,
+      [result.memoryEventIds[0]]
+    );
+    expect(links.rows.map((row) => row.raw_text)).toEqual([
+      "I found the print setting.",
+      "Use printMode in printer.ts."
+    ]);
+  });
+
   it("advances canonical historical ingestion and source counters atomically", async () => {
     const repo = createMemorySourceRepository(pool);
     const owner = await repo.createUser({
@@ -1943,6 +2038,9 @@ describeDb("journal-backed historical import repository", () => {
     expect(result.replayed).toBe(false);
     expect(result.items).toHaveLength(1);
     expect(result.items[0]?.sessionId).toBe(fixture.sessionId);
+    await expect(
+      repo.ingestHistoricalImportBatchReceipt({ userId: owner.id }, batch)
+    ).resolves.toEqual({ itemCount: 0, replayed: true });
     expect(result.source).toMatchObject({
       state: "importing",
       historicalCursorOffset: fixture.frontier,
@@ -2428,6 +2526,29 @@ describeDb("journal-backed historical import repository", () => {
       )
     });
 
+    const setCoverage = (chunks: number, hash: string) =>
+      pool.query(
+        `update memory_embeddings set source_chunk_count = $2, source_hash = $3
+          where memory_event_id = $1 and invalidated_at is null`,
+        [liveEvent.id, chunks, hash]
+      );
+    const currentHash = digest(`live-event:${liveFixture.externalSessionId}`);
+    await setCoverage(2, currentHash);
+    await expect(
+      repo.getHistoricalImportSource({ userId: owner.id }, source!.id)
+    ).resolves.toMatchObject({
+      embeddingQueueAheadEstimatedTokenCount:
+        baselineQueueAhead + liveEventTokenCount
+    });
+    await setCoverage(1, digest("previous revision"));
+    await expect(
+      repo.getHistoricalImportSource({ userId: owner.id }, source!.id)
+    ).resolves.toMatchObject({
+      embeddingQueueAheadEstimatedTokenCount:
+        baselineQueueAhead + liveEventTokenCount
+    });
+    await setCoverage(1, currentHash);
+
     await pool.query(
       "delete from embedding_capacity_profiles where profile_key = $1",
       [profileKey]
@@ -2636,6 +2757,191 @@ describeDb("journal-backed historical import repository", () => {
       }
     }
   );
+
+  const seedHistoricalPage = async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: `mixed-page-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const fixture = await createJournalFixture(repo, { ownerId: owner.id });
+    const run = await repo.createHistoricalImportRun(actor);
+    const source = await repo.createHistoricalImportSource(actor, {
+      runId: run.id,
+      artifactId: fixture.artifactId,
+      aiClient: "codex"
+    });
+    if (!source) throw new Error("Expected historical source");
+    for (const [expectedState, state] of [
+      ["discovered", "eligible"],
+      ["eligible", "queued"]
+    ] as const) {
+      await repo.transitionHistoricalImportRun(actor, {
+        runId: run.id,
+        expectedState,
+        state
+      });
+      await repo.transitionHistoricalImportSource(actor, {
+        sourceId: source.id,
+        expectedState,
+        state
+      });
+    }
+    const item = (byteOffset: number) =>
+      sourceItem({ externalSessionId: fixture.externalSessionId, byteOffset });
+    const boundary = {
+      sourceId: source.id,
+      segmentIndex: fixture.segmentIndex,
+      lastVerifiedDigest: fixture.segmentDigest
+    };
+    const first = await repo.ingestHistoricalImportBatch(actor, {
+      ...boundary,
+      expectedSourceOffset: 0,
+      sourceOffset: 64,
+      sourceLine: 1,
+      items: [item(0), item(32)]
+    });
+    const page = {
+      ...boundary,
+      expectedSourceOffset: 64,
+      sourceOffset: fixture.frontier,
+      sourceLine: 2
+    };
+    return { repo, actor, fixture, source, item, first, page };
+  };
+
+  it.each([true, false])(
+    "keeps unresolved observations unlinked when a fresh page contains canonical records: %s",
+    async (mixed) => {
+      const { repo, actor, fixture, item, page } = await seedHistoricalPage();
+      const unresolved = (offset: number): ConversationItemInput => ({
+        ...item(offset),
+        observationOnly: true,
+        observationKind: "control",
+        observationComponent: "unresolved",
+        projectionStatus: "raw_only"
+      });
+      const input = {
+        ...page,
+        items: [unresolved(64), ...(mixed ? [item(80)] : []), unresolved(96)]
+      };
+      const result = await repo.ingestHistoricalImportBatch(actor, input);
+      expect(result.items).toHaveLength(mixed ? 1 : 0);
+      expect(result.source.historicalCursorOffset).toBe(fixture.frontier);
+      await repo.ingestHistoricalImportBatch(actor, input);
+      const rows = await pool.query(
+        `select count(*)::int as total,
+              count(*) filter (where conversation_item_id is null
+                and canonical_item_key is null and ingestion_status = 'identity_unresolved')::int as unresolved
+       from conversation_item_observations where session_id=$1`,
+        [fixture.sessionId]
+      );
+      expect(rows.rows).toEqual([{ total: mixed ? 5 : 4, unresolved: 2 }]);
+    }
+  );
+
+  it("replays known observations after PDS closure without admitting new items", async () => {
+    const { repo, actor, fixture, source, item, first, page } =
+      await seedHistoricalPage();
+    await pool.query(
+      `with identity_row as (
+        insert into local_personal_identities (owner_user_id,opaque_identity_id)
+        values ($1,$3) returning id
+      ), group_row as (
+        insert into personal_device_groups
+          (local_personal_identity_id,group_id,authority_key_id,authority_public_key,
+          recovery_signing_key_id,recovery_signing_public_key,recovery_kem_key_id,
+          recovery_kem_public_key,recovery_kit_hash,current_epoch,head_sequence,head_hash)
+        select id,$3,'a','b','c','d','e','f','g','1','1','h' from identity_row returning id
+      )
+      insert into pds_session_closures
+        (group_id,owner_user_id,source_session_id,source_sequence,terminal_cursor,
+         terminal_item_count,source_closure_hash,package_id,source_manifest_hash,closed_at)
+      select id,$1,$2,'1','2','2',$3,$3,$3,now() from group_row`,
+      [actor.userId, fixture.sessionId, randomUUID()]
+    );
+    await expect(
+      repo.ingestHistoricalImportBatch(actor, {
+        ...page,
+        items: [item(32), item(96)]
+      })
+    ).rejects.toThrow("PDS closed source Session cannot accept later items");
+    expect(
+      (await repo.getHistoricalImportSource(actor, source.id))
+        ?.historicalCursorOffset
+    ).toBe(64);
+    const replay = await repo.ingestHistoricalImportBatch(actor, {
+      ...page,
+      items: [item(0), item(32)]
+    });
+    expect(replay.items.map((row) => row.id)).toEqual(
+      first.items.map((row) => row.id)
+    );
+    expect(replay.source.historicalCursorOffset).toBe(fixture.frontier);
+    const observations = await pool.query(
+      "select id from conversation_item_observations where session_id=$1",
+      [fixture.sessionId]
+    );
+    expect(observations.rows).toHaveLength(2);
+  });
+
+  it("falls back on a known canonical item with a new observation", async () => {
+    const { repo, actor, fixture, item, first, page } =
+      await seedHistoricalPage();
+    const result = await repo.ingestHistoricalImportBatch(actor, {
+      ...page,
+      items: [item(96), { ...item(32), observationKind: "reconciliation" }]
+    });
+    expect(result.items[1]?.id).toBe(first.items[1]?.id);
+    expect(result.source.historicalCursorOffset).toBe(fixture.frontier);
+    const rows = await pool.query<{ observation_kind: string }>(
+      "select observation_kind from conversation_item_observations where conversation_item_id=$1 order by observation_kind",
+      [first.items[1]!.id]
+    );
+    expect(rows.rows.map((row) => row.observation_kind)).toEqual([
+      "reconciliation",
+      "snapshot"
+    ]);
+  });
+
+  it("preserves the cursor and observations when a fresh page collides with an earlier item", async () => {
+    const { repo, actor, fixture, source, item, first, page } =
+      await seedHistoricalPage();
+    await expect(
+      repo.ingestHistoricalImportBatch(actor, {
+        ...page,
+        items: [
+          item(96),
+          {
+            ...item(32),
+            rawText: "different bytes",
+            sourceHash: digest("different bytes")
+          }
+        ]
+      })
+    ).rejects.toMatchObject({ code: "observation_integrity_conflict" });
+    expect(
+      (await repo.getHistoricalImportSource(actor, source.id))
+        ?.historicalCursorOffset
+    ).toBe(64);
+    const count = async () =>
+      (
+        await pool.query<{ items: number; observations: number }>(
+          `select count(distinct ci.id)::int as items,count(o.id)::int as observations
+       from conversation_items ci left join conversation_item_observations o on o.conversation_item_id=ci.id
+       where ci.session_id=$1`,
+          [fixture.sessionId]
+        )
+      ).rows[0];
+    expect(await count()).toEqual({ items: 2, observations: 2 });
+    const final = await repo.ingestHistoricalImportBatch(actor, {
+      ...page,
+      items: [item(96), item(32)]
+    });
+    expect(final.items[1]?.id).toBe(first.items[1]?.id);
+    expect(final.source.historicalCursorOffset).toBe(fixture.frontier);
+    expect(await count()).toEqual({ items: 3, observations: 3 });
+  });
 
   it("reconciles terminal observations rather than distinct canonical items", async () => {
     const repo = createMemorySourceRepository(pool);
@@ -3104,13 +3410,20 @@ describeDb("journal-backed historical import repository", () => {
     });
   });
 
-  it("replays an acknowledged batch with live readiness and no duplicate rows", async () => {
+  const prepareReplayBatch = async (existing?: {
+    owner: { id: string };
+    run: { id: string };
+  }) => {
     const repo = createMemorySourceRepository(pool);
-    const owner = await repo.createUser({
-      email: `historical-replay-${randomUUID()}@example.com`
-    });
+    const owner =
+      existing?.owner ??
+      (await repo.createUser({
+        email: `historical-replay-${randomUUID()}@example.com`
+      }));
     const fixture = await createJournalFixture(repo, { ownerId: owner.id });
-    const run = await repo.createHistoricalImportRun({ userId: owner.id });
+    const run =
+      existing?.run ??
+      (await repo.createHistoricalImportRun({ userId: owner.id }));
     const source = await repo.createHistoricalImportSource(
       { userId: owner.id },
       {
@@ -3123,10 +3436,11 @@ describeDb("journal-backed historical import repository", () => {
       ["discovered", "eligible"],
       ["eligible", "queued"]
     ] as const) {
-      await repo.transitionHistoricalImportRun(
-        { userId: owner.id },
-        { runId: run.id, expectedState, state }
-      );
+      if (!existing)
+        await repo.transitionHistoricalImportRun(
+          { userId: owner.id },
+          { runId: run.id, expectedState, state }
+        );
       await repo.transitionHistoricalImportSource(
         { userId: owner.id },
         { sourceId: source!.id, expectedState, state }
@@ -3150,6 +3464,250 @@ describeDb("journal-backed historical import repository", () => {
         })
       ]
     };
+    return { repo, owner, fixture, run, input };
+  };
+
+  it.each([
+    ["same encoding", "gpt-5.6-luna", null],
+    ["different encoding", "gpt-4", null],
+    ["policy-filtered text", "gpt-5.6-luna", "only this part"]
+  ] as const)(
+    "packs historical LCM leaves using exact counts for %s",
+    async (_, model, filtered) => {
+      const { repo, owner, input, fixture } = await prepareReplayBatch();
+      const actor = { userId: owner.id };
+      const text = "お誕生日おめでとう ".repeat(12).trim();
+      const item = sourceItem({
+        externalSessionId: fixture.externalSessionId,
+        rawText: text
+      });
+      await repo.ingestHistoricalImportBatchReceipt(actor, {
+        ...input,
+        items: [item]
+      });
+      const projected = await repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      expect(projected.memoryEventsCreated).toBe(1);
+      if (filtered)
+        await pool.query(
+          "update memory_events set payload=jsonb_set(payload,'{metadata,lcmContent}',to_jsonb($2::text)) where id=$1",
+          [projected.memoryEventIds[0], filtered]
+        );
+      vi.stubEnv("MEMORY_LCM_SUMMARY_MODEL", model);
+      try {
+        const { leafNodeIds } = await repo.createLcmNodes(actor, {
+          visibility: "personal",
+          workClass: "historical_import_backfill",
+          finalize: true
+        });
+        expect(leafNodeIds).toHaveLength(1);
+        const nodes = await pool.query<{ source_token_estimate: number }>(
+          "select source_token_estimate from memory_nodes where id=$1",
+          [leafNodeIds[0]]
+        );
+        expect(nodes.rows[0]?.source_token_estimate).toEqual(
+          estimateTokens(filtered ?? text, { model })
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it("prepares a discovered source once without advancing its cursor and respects policy changes", async () => {
+    const { repo, owner, run } = await prepareReplayBatch();
+    const actor = { userId: owner.id };
+    const discover = async () => {
+      const fixture = await createJournalFixture(repo, { ownerId: owner.id });
+      const source = await repo.createHistoricalImportSource(actor, {
+        runId: run.id,
+        artifactId: fixture.artifactId,
+        aiClient: "codex"
+      });
+      return { sourceId: source!.id, runId: run.id };
+    };
+    const input = await discover();
+    const prepare = () => repo.prepareHistoricalImportSource(actor, input);
+    await expect(
+      repo.prepareHistoricalImportSource(actor, {
+        ...input,
+        runId: randomUUID()
+      })
+    ).resolves.toBe(false);
+    expect((await Promise.all([prepare(), prepare()])).sort()).toEqual([
+      false,
+      true
+    ]);
+    const ready = await repo.getHistoricalImportSource(actor, input.sourceId);
+    expect(ready?.eligibleAt).toBeTypeOf("string");
+    expect(ready?.queuedAt).toBeTypeOf("string");
+    expect(ready?.importStartedAt).toBeTypeOf("string");
+    expect(ready).toMatchObject({
+      state: "importing",
+      historicalCursorOffset: 0,
+      rawIngestedRecordCount: 0
+    });
+    const blocked = await discover();
+    await repo.upsertCapturePolicy(actor, {
+      targetType: "global",
+      captureState: "disabled",
+      visibility: "personal"
+    });
+    await expect(
+      repo.prepareHistoricalImportSource(actor, blocked)
+    ).rejects.toThrow("Capture Policy");
+    await expect(
+      repo.getHistoricalImportSource(actor, blocked.sourceId)
+    ).resolves.toMatchObject({
+      state: "discovered",
+      eligibleAt: null,
+      queuedAt: null,
+      importStartedAt: null
+    });
+  });
+
+  const waitForBlockedWriter = async (client: pg.PoolClient) => {
+    const { rows } = await client.query<{ pid: number }>(
+      "select pg_backend_pid() as pid"
+    );
+    if (!rows[0]) throw new Error("Missing PostgreSQL backend ID");
+    const { pid } = rows[0];
+    await vi.waitFor(
+      async () => {
+        const blocked = await pool.query(
+          "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+          [pid]
+        );
+        expect(blocked.rows).toHaveLength(1);
+      },
+      { timeout: 2000 }
+    );
+  };
+
+  it("commits an independent source while another Session is busy, then counts both pages once", async () => {
+    const first = await prepareReplayBatch();
+    const second = await prepareReplayBatch(first);
+    const { repo, owner, run, fixture, input } = first;
+    const actor = { userId: owner.id };
+    const blocker = await pool.connect();
+    const submit = () => repo.ingestHistoricalImportBatchReceipt(actor, input);
+    try {
+      await blocker.query("begin");
+      await blocker.query(
+        "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`conversation-projection-session:${owner.id}:${fixture.sessionId}`]
+      );
+      const writing = submit();
+      void writing.catch(() => undefined);
+      try {
+        await waitForBlockedWriter(blocker);
+        // A live writer that already owns the Session must still be able to
+        // finish the same item while historical ingestion waits its turn.
+        const live = await blocker.query<{ acquired: boolean }>(
+          "select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as acquired",
+          [
+            `conversation-item:${owner.id}:personal:${input.items[0]!.idempotencyKey}`
+          ]
+        );
+        expect(live.rows[0]?.acquired).toBe(true);
+        const sibling = repo.ingestHistoricalImportBatchReceipt(
+          actor,
+          second.input
+        );
+        void sibling.catch(() => undefined);
+        await vi.waitFor(
+          async () => {
+            await expect(
+              repo.getHistoricalImportRun(actor, run.id)
+            ).resolves.toMatchObject({ importedRecordCount: 1 });
+          },
+          { timeout: 2000 }
+        );
+        await expect(sibling).resolves.toEqual({
+          itemCount: 1,
+          replayed: false
+        });
+      } finally {
+        await blocker.query("rollback");
+        await writing;
+      }
+      await expect(submit()).resolves.toEqual({ itemCount: 0, replayed: true });
+      await expect(
+        repo.getHistoricalImportRun(actor, run.id)
+      ).resolves.toMatchObject({
+        importedRecordCount: 2,
+        scannedByteCount: fixture.frontier + second.fixture.frontier
+      });
+    } finally {
+      blocker.release(true);
+    }
+  });
+
+  it("serializes simultaneous deliveries at the same source cursor", async () => {
+    const { repo, owner, run, input } = await prepareReplayBatch();
+    const actor = { userId: owner.id };
+    const submit = () => repo.ingestHistoricalImportBatchReceipt(actor, input);
+    const receipts = await Promise.all([submit(), submit()]);
+    expect(receipts).toEqual(
+      expect.arrayContaining([
+        { itemCount: 1, replayed: false },
+        { itemCount: 0, replayed: true }
+      ])
+    );
+    await expect(
+      repo.getHistoricalImportRun(actor, run.id)
+    ).resolves.toMatchObject({ importedRecordCount: 1 });
+  });
+
+  it("orders a Capture Policy update after an in-flight page and blocks the next source", async () => {
+    const first = await prepareReplayBatch();
+    const second = await prepareReplayBatch(first);
+    const { owner, repo, run } = first;
+    const actor = { userId: owner.id };
+    const writer = await pool.connect();
+    try {
+      await writer.query("begin");
+      const tx = createMemorySourceRepository(
+        createSavepointPool(writer, "historical_projection")
+      );
+      await tx.ingestHistoricalImportBatchReceipt(actor, first.input);
+      const disable = repo.upsertCapturePolicy(actor, {
+        targetType: "global",
+        captureState: "disabled",
+        visibility: "personal"
+      });
+      void disable.catch(() => undefined);
+      await waitForBlockedWriter(writer);
+      await writer.query("commit");
+      await disable;
+      await expect(
+        repo.ingestHistoricalImportBatchReceipt(actor, second.input)
+      ).rejects.toThrow("Capture Policy");
+      await expect(
+        repo.getHistoricalImportRun(actor, run.id)
+      ).resolves.toMatchObject({ importedRecordCount: 1 });
+    } finally {
+      writer.release(true);
+    }
+  });
+
+  it("counts canonical results in a receipt, including duplicate observations only on an advancing batch", async () => {
+    const { repo, owner, fixture, input } = await prepareReplayBatch();
+    const batch = { ...input, items: [...input.items, ...input.items] };
+    const submit = () =>
+      repo.ingestHistoricalImportBatchReceipt({ userId: owner.id }, batch);
+    await expect(submit()).resolves.toEqual({ itemCount: 2, replayed: false });
+    await expect(submit()).resolves.toEqual({ itemCount: 0, replayed: true });
+    const stored = await pool.query(
+      "select id from conversation_items where session_id = $1",
+      [fixture.sessionId]
+    );
+    expect(stored.rows).toHaveLength(1);
+  });
+
+  it("replays an acknowledged batch with live readiness and no duplicate rows", async () => {
+    const { repo, owner, fixture, run, input } = await prepareReplayBatch();
     const first = await repo.ingestHistoricalImportBatch(
       { userId: owner.id },
       input
@@ -3280,6 +3838,33 @@ describeDb("journal-backed historical import repository", () => {
       { artifactId: fixture.artifactId }
     );
     expect(resumedSource?.historicalCursorParserState).toEqual(resumeState);
+    const context = await repo.getHistoricalImportSourceContext(
+      { userId: owner.id },
+      resumedSource!.id
+    );
+    expect(context).toMatchObject({
+      artifactId: fixture.artifactId,
+      historicalCursorParserState: resumeState,
+      historicalCursorOffset: resumedSource!.historicalCursorOffset
+    });
+    expect(
+      await repo.getHistoricalImportSourceContext(
+        { userId: owner.id },
+        { artifactId: fixture.artifactId }
+      )
+    ).toEqual(context);
+    expect(
+      await repo.getHistoricalImportSourceContext(
+        { userId: randomUUID() },
+        { artifactId: fixture.artifactId }
+      )
+    ).toBeNull();
+    expect(
+      await repo.getHistoricalImportSourceContext(
+        { userId: randomUUID() },
+        resumedSource!.id
+      )
+    ).toBeNull();
   });
 
   it("fails closed on wrong segment, cursor, ownership, or Capture Policy", async () => {

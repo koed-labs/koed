@@ -156,8 +156,22 @@ succeed. An SDK authentication rejection preserves the prompt without automatica
 resending it. Diagnose the exact selected instance, executable, config-home path,
 and safe auth state before retrying; never dump authentication files or tokens.
 
-Setup and repair treat an existing user-scoped MCP entry under the configured
-name (`koed` by default, or `MEMORY_MCP_NAME`) as a reinstall and replace it with
+Desktop onboarding shows one replacement notice above the connection buttons
+when it detects an existing Koed integration. Connecting Claude Code replaces
+the conflicting user-scoped MCP Server entry under the configured name
+without a second prompt, even if it belongs to another installation or server.
+Home and Settings still ask for confirmation before Repair replaces an entry.
+Desktop checks the name again before replacement. If a different conflict
+appears, refresh status before retrying.
+
+Claude Code tries to connect to an MCP Server before reporting its settings.
+For `claude mcp get`, Koed Desktop gives this connection attempt five seconds
+within a ten-second command timeout. This lets Claude Code report a configured
+entry even when its server is slow. If the command itself times out, Desktop
+leaves the entry in place. This limit only applies to the lookup.
+
+Standalone CLI setup and repair treat an existing user-scoped MCP entry under
+the configured name (`koed` by default, or `MEMORY_MCP_NAME`) as a reinstall and replace it with
 this Koed instance's adapter, even when it points to another installation or an
 unrelated server. App setup removes any partially written replacement and
 restores the exact previous entry if setup fails, including when removal takes

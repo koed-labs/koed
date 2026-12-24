@@ -2,12 +2,16 @@ import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadDotenv, populate } from "dotenv";
-import { loadExplicitServiceEnvFile } from "@koed-labs/shared/env-file";
+import {
+  loadExplicitServiceEnvFile,
+  supervisorOnlyKeys
+} from "@koed-labs/shared/env-file";
 import {
   derivePrivacyFingerprintKey,
   requireEnv,
   resolveTeamCollaborationEnabled,
   resolveKoedQueueBackend,
+  embeddingArtifactOverride,
   resolveSupportedEmbeddingModelConfig,
   validateEnvelopeEncryptionProviderEnvironment,
   type KoedQueueBackend
@@ -72,19 +76,20 @@ export interface WorkerEnvConfig {
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export const loadWorkerEnv = (
-  environment: NodeJS.ProcessEnv = process.env
+  environment: NodeJS.ProcessEnv = process.env,
+  appEnvPath = resolve(appDir, ".env")
 ): void => {
   if (loadExplicitServiceEnvFile(environment)) {
     return;
   }
   const { parsed } = loadDotenv({
-    path: resolve(appDir, ".env"),
+    path: appEnvPath,
     processEnv: { ...environment },
     override: false,
     quiet: true
   });
   if (parsed) {
-    delete parsed.PRIVACY_RUNTIME_CONTROL_TOKEN;
+    for (const key of supervisorOnlyKeys) delete parsed[key];
     populate(environment, parsed);
   }
 };
@@ -233,7 +238,7 @@ export const resolveWorkerEnv = (
     embeddingDimensions: embeddingModel.dimensions,
     embeddingVersion: embeddingModel.key,
     embeddingModelArtifactHash:
-      optionalEnv(environment.KOED_EMBEDDING_MODEL_SHA256) ??
+      embeddingArtifactOverride(environment) ??
       embeddingModel.defaultArtifactSha256,
     embeddingTokenizer: embeddingModel.tokenizer,
     embeddingInputTransform: embeddingModel.inputTransform,
@@ -348,14 +353,14 @@ export const resolveWorkerEnv = (
       maxRows: boundedIntEnv(
         environment,
         "MEMORY_HISTORICAL_IMPORT_BATCH_ROWS",
-        100,
+        500,
         1,
         1000
       ),
       maxBytes: boundedIntEnv(
         environment,
         "MEMORY_HISTORICAL_IMPORT_BATCH_BYTES",
-        1_000_000,
+        4_000_000,
         1,
         10_000_000
       ),

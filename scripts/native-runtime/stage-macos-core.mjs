@@ -112,6 +112,8 @@ if (
   throw new Error(
     "Frozen runtime requires matching pinned macOS build provenance."
   );
+const mlx = Boolean(pinned.swiftMlx);
+const engine = mlx ? "mlx" : "llama.cpp";
 const assets = JSON.parse(
   readFileSync(resolve(input, "runtime-asset-manifest.json"), "utf8")
 );
@@ -122,7 +124,7 @@ if (
   assets.assets
     .map((a) => a.id)
     .sort()
-    .join(",") !== "llama.cpp,postgres"
+    .join(",") !== `${engine},postgres`
 )
   throw new Error("Invalid frozen runtime asset manifest.");
 for (const asset of assets.assets) {
@@ -146,7 +148,7 @@ const runtimeRoot = resolve(out, "koed-runtime");
 mkdirSync(runtimeRoot);
 for (const name of [
   "postgres",
-  "llama.cpp",
+  engine,
   "third-party-licenses",
   "runtime-asset-manifest.json"
 ])
@@ -163,14 +165,17 @@ if (
   );
 const configuration = {
   runtimeVersion: values.version,
-  target: { platform: "macos", architecture: "arm64", minimumVersion: "14.0" },
+  target: {
+    platform: "macos",
+    architecture: "arm64",
+    minimumVersion: mlx ? "26.0" : "14.0"
+  },
   contracts: { layout: 1, postgres: 1, embedding: 1 }
 };
 const sources = Object.fromEntries(
-  ["postgres", "pgvector", "llamaCpp", "openssl"].map((key) => [
-    key,
-    pinned[key]
-  ])
+  ["postgres", "pgvector", mlx ? "swiftMlx" : "llamaCpp", "openssl"].map(
+    (key) => [key, pinned[key]]
+  )
 );
 const recipe = {
   schemaVersion: 1,

@@ -64,8 +64,14 @@
 .sidebar-history {
   flex: none;
   margin-top: auto;
-  padding: 7px 9px 10px;
-  border-top: 1px solid var(--v1-hairline);
+  &[data-compact="false"] {
+    display: flex;
+    align-items: center;
+    min-height: var(--v1-footer-height);
+    padding-block-end: var(--v1-footer-padding-bottom);
+    padding-inline: 9px;
+    border-top: 1px solid var(--v1-hairline);
+  }
   .history-trigger {
     gap: 11px;
     padding: 9px;
@@ -99,8 +105,6 @@
   }
   &[data-compact="true"] {
     margin: 0;
-    padding: 0;
-    border: 0;
   }
   &[data-compact="true"] .history-trigger {
     width: 42px;

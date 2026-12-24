@@ -77,9 +77,6 @@ const packagedRuntime = (root: string): KoedAppRuntime => ({
   missing: []
 });
 
-const response = (ok: boolean, status: number, body: unknown): Response =>
-  ({ ok, status, text: async () => JSON.stringify(body) }) as Response;
-
 afterEach(() => {
   for (const path of temps.splice(0)) {
     rmSync(path, { recursive: true, force: true });
@@ -348,7 +345,7 @@ describe("local Embedding Service runtime", () => {
       {},
       {
         existsSync: () => true,
-        fetch: async () => response(true, 200, { status: "ok" })
+        fetch: async () => Response.json({ status: "ok" })
       }
     );
 

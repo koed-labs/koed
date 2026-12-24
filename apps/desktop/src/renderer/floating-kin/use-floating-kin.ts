@@ -279,7 +279,17 @@ export function useCapturedPreview(
       .then((value) => {
         if (current) setSample({ key, value });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!current) return;
+        // A failed first read is no longer loading. Keep an existing excerpt
+        // only when refreshing the same open Conversation.
+        setSample((previous) =>
+          previous?.key.bridge === bridge &&
+          previous.key.sessionId === sessionId
+            ? previous
+            : { key, value: null }
+        );
+      });
     return () => {
       current = false;
     };

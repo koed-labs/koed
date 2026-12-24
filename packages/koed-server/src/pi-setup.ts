@@ -12,12 +12,14 @@ import {
   rmSync,
   statSync
 } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, delimiter, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   nodeCliInvocation,
-  nodeCliProcessEnvironment
+  nodeCliProcessEnvironment,
+  piExecutableSearchDirectories,
+  piExecutableSearchPath
 } from "@koed-labs/shared";
+import { reconcilePiPackages } from "./pi-profile.js";
 import { installPiPackageTransaction } from "./pi-package-transaction.mjs";
 import { resolveKoedServerPaths } from "./paths.js";
 import {
@@ -28,7 +30,6 @@ import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 import {
   assertAiClientRegistryWritable,
   captureAiClientRegistry,
-  platformExecutableSearchDirectories,
   registerExplicitAiClient,
   removeExplicitAiClient,
   restoreAiClientRegistry
@@ -54,7 +55,6 @@ const PI_SETUP_ENVIRONMENT_KEYS = [
   "HOME",
   "USER",
   "LOGNAME",
-  "PATH",
   "SHELL",
   "TMPDIR",
   "TEMP",
@@ -85,14 +85,20 @@ const PI_SETUP_ENVIRONMENT_KEYS = [
 export const piSetupEnvironment = (
   environment: NodeJS.ProcessEnv,
   koedHome: string
-): NodeJS.ProcessEnv => ({
-  ...Object.fromEntries(
-    PI_SETUP_ENVIRONMENT_KEYS.flatMap((name) =>
-      environment[name] ? [[name, environment[name]]] : []
-    )
-  ),
-  KOED_HOME: koedHome
-});
+): NodeJS.ProcessEnv => {
+  const path = piExecutableSearchPath(environment, process.platform, {
+    allowRelative: true
+  });
+  return {
+    ...Object.fromEntries(
+      PI_SETUP_ENVIRONMENT_KEYS.flatMap((name) =>
+        environment[name] ? [[name, environment[name]]] : []
+      )
+    ),
+    ...(path ? { PATH: path } : {}),
+    KOED_HOME: koedHome
+  };
+};
 
 export const parsePiModelListOutput = (
   stdout: string
@@ -171,16 +177,10 @@ export const resolvePiSetupLauncher = (
   }
   let candidate = configured;
   if (!candidate) {
-    const pathDelimiter = platform === "win32" ? ";" : delimiter;
-    const directories = [
-      ...(environment.PATH ?? "").split(pathDelimiter),
-      ...platformExecutableSearchDirectories(environment, platform),
-      ...(platform === "darwin"
-        ? [join(environment.HOME ?? homedir(), ".pi", "agent", "bin")]
-        : [])
-    ];
-    for (const directory of directories) {
-      if (!isAbsolute(directory)) continue;
+    for (const directory of piExecutableSearchDirectories(
+      environment,
+      platform
+    )) {
       candidate = executableNames(platform)
         .map((name) => join(directory, name))
         .find((path) => {
@@ -459,11 +459,17 @@ export const setupPi = async (
       });
     };
     const version = runPi(["--version"], 10_000);
-    if (
-      version.error ||
-      version.status !== 0 ||
-      !isSupportedPiVersion(version.stdout?.trim() ?? "")
-    ) {
+    if (version.error || version.status !== 0) {
+      const reason =
+        version.error?.message ??
+        (version.signal
+          ? `signal ${version.signal}`
+          : `exit code ${version.status ?? 1}`);
+      throw new Error(
+        `Pi version check failed (${reason}). Check that the Pi launcher and its dependencies, such as Node.js, are available to Koed.`
+      );
+    }
+    if (!isSupportedPiVersion(version.stdout?.trim() ?? "")) {
       throw new Error(
         `Pi ${version.stdout?.trim() || "version"} is unsupported. Koed requires Pi ${MINIMUM_PI_VERSION} or newer.`
       );
@@ -543,6 +549,8 @@ export const setupPi = async (
           configHome: environment.PI_CODING_AGENT_DIR
         });
         if (!registered) registrationError = "Pi registration failed.";
+        else if (environment.KOED_ONBOARDING_DEFER_HISTORY === "1")
+          reconcilePiPackages(environment, target);
       } catch (error) {
         registrationError =
           error instanceof Error ? error.message : String(error);
@@ -608,7 +616,7 @@ export const setupPi = async (
       authenticationState: "unknown",
       executionCapabilities: "unavailable",
       error: error instanceof Error ? error.message : String(error),
-      action: "Install supported Pi, then rerun koed setup pi --json."
+      action: "Check the Pi installation, then rerun koed setup pi --json."
     };
   }
 };

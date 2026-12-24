@@ -1,5 +1,5 @@
 import { noPrivacyLabelsPolicy, privacyLabels } from "@koed-labs/shared";
-import { sql } from "drizzle-orm";
+import { sql } from "./drizzle-runtime.js";
 import {
   bigint,
   bigserial,
@@ -21,7 +21,7 @@ import {
   uuid,
   vector,
   type AnyPgColumn
-} from "drizzle-orm/pg-core";
+} from "./drizzle-runtime.js";
 import type {
   CollaborationApprovalReview,
   SnapshotConversionScope,
@@ -71,7 +71,9 @@ export const sourceRuntime = pgEnum("source_runtime", [
   "claude-code",
   "pi",
   "antigravity-cli",
-  "antigravity-app"
+  "antigravity-app",
+  "grok-build-cli",
+  "grok-build-desktop"
 ]);
 export const captureMethod = pgEnum("capture_method", [
   "transcript",
@@ -2570,6 +2572,14 @@ export const memoryEmbeddings = pgTable(
     visibility: visibilityScope("visibility").notNull(),
     embeddingModel: text("embedding_model").notNull(),
     modelArtifactHash: text("model_artifact_hash"),
+    localProcessingContract: text("local_processing_contract"),
+    pdsEmbeddingReceipt: jsonb("pds_embedding_receipt").$type<{
+      artifactId: string;
+      processingContract: string;
+      admissionRule?: string;
+      rule: string;
+      vectorDigest: string;
+    }>(),
     embeddingDimensions: integer("embedding_dimensions").notNull(),
     embeddingVersion: text("embedding_version").notNull(),
     tokenizer: text("tokenizer"),
@@ -2652,6 +2662,11 @@ export const memoryEmbeddings = pgTable(
       )
       .where(
         sql`${table.invalidatedAt} is null and ${table.curatedMemoryAssertionId} is not null`
+      ),
+    index("memory_embeddings_active_peer_owner_idx")
+      .on(table.ownerUserId)
+      .where(
+        sql`${table.pdsEmbeddingReceipt} is not null and ${table.invalidatedAt} is null and ${table.personalDeletedAt} is null`
       ),
     index("memory_embeddings_personal_visible_idx")
       .on(table.ownerUserId, table.embeddingDimensions, table.createdAt.desc())
@@ -6033,6 +6048,9 @@ export const conversationItems = pgTable(
     index("conversation_items_approval_message_key_idx")
       .on(table.ownerUserId, sql.raw(approvalMessageKeyHashSql()))
       .where(sql.raw(approvalConversationItemSql())),
+    index("conversation_items_approval_id_idx")
+      .on(table.id)
+      .where(sql.raw(approvalConversationItemSql())),
     index("conversation_items_session_turn_observed_idx").on(
       table.sessionId,
       table.turnId,
@@ -6063,6 +6081,41 @@ export const conversationItems = pgTable(
       table.observedAt,
       table.id
     ),
+    index("conversation_items_historical_pending_idx")
+      .on(
+        table.ownerUserId,
+        table.sessionId,
+        table.visibility,
+        table.observedAt
+      )
+      .where(
+        sql`${table.projectionWorkClass} = 'historical_import_backfill' and ${table.projectionStatus} in ('pending', 'error') and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
+    index("conversation_items_sessionless_history_idx")
+      .on(table.ownerUserId)
+      .where(
+        sql`${table.sessionId} is null and ${table.projectionWorkClass} = 'historical_import_backfill' and ${table.projectionStatus} in ('pending', 'error') and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
+    index("conversation_items_tool_call_name_idx")
+      .on(
+        table.sessionId,
+        table.ownerUserId,
+        sql`md5(${table.metadata} #>> '{toolCall,id}')`,
+        table.observedAt,
+        table.sourceSequence,
+        table.id
+      )
+      .where(sql`${table.metadata} ->> 'toolName' is not null`),
+    index("conversation_items_first_import_idx")
+      .on(
+        table.ownerUserId,
+        table.sessionId,
+        table.visibility,
+        table.importObservedAt
+      )
+      .where(
+        sql`${table.importObservedAt} is not null and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
     index("conversation_items_memory_excluded_idx")
       .on(table.ownerUserId, table.memoryExcludedAt)
       .where(sql`${table.memoryExcludedAt} is not null`),
@@ -6117,6 +6170,24 @@ export const conversationItems = pgTable(
       "conversation_items_projection_status_check",
       sql`${table.projectionStatus} in ('pending', 'held', 'projected', 'error', 'raw_only')`
     )
+  ]
+);
+
+// Derived only from conversation_items. Its triggers also handle cascades,
+// so the aggregate must not cascade independently when a session is removed.
+export const historicalProjectionBacklog = pgTable(
+  "historical_projection_backlog",
+  {
+    ownerUserId: uuid("owner_user_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    visibility: visibilityScope("visibility").notNull(),
+    pendingRows: bigint("pending_rows", { mode: "number" }).notNull(),
+    pendingBytes: bigint("pending_bytes", { mode: "number" }).notNull()
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.ownerUserId, table.sessionId, table.visibility]
+    })
   ]
 );
 
@@ -14472,6 +14543,8 @@ export const pdsSemanticWorkClaims = pgTable(
     workClass: text("work_class").notNull(),
     compatibilityContractHash: text("compatibility_contract_hash").notNull(),
     claimantDeviceId: text("claimant_device_id").notNull(),
+    completedArtifactId: text("completed_artifact_id"),
+    embeddingWorkToken: text("embedding_work_token"),
     localSourceType: text("local_source_type"),
     localSourceId: uuid("local_source_id"),
     sourceContentHash: text("source_content_hash"),
@@ -14487,6 +14560,9 @@ export const pdsSemanticWorkClaims = pgTable(
       table.groupId,
       table.workIdentity
     ),
+    index("pds_embedding_work_token_idx")
+      .on(table.groupId, table.embeddingWorkToken)
+      .where(sql`${table.embeddingWorkToken} is not null`),
     index("pds_semantic_work_claim_expiry_idx").on(
       table.groupId,
       table.state,

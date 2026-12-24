@@ -5,6 +5,7 @@ import type { KoedServerPaths } from "./paths.js";
 export interface SupervisorIdentity {
   pid: number;
   startedAt: string;
+  restart?: true;
 }
 
 export const supervisorExitRequestPath = (paths: KoedServerPaths): string =>
@@ -30,7 +31,11 @@ const readExitRequest = (path: string): SupervisorIdentity | null => {
     return Number.isInteger(value.pid) &&
       Number(value.pid) > 0 &&
       typeof value.startedAt === "string"
-      ? { pid: Number(value.pid), startedAt: value.startedAt }
+      ? {
+          pid: Number(value.pid),
+          startedAt: value.startedAt,
+          ...(value.restart === true ? { restart: true as const } : {})
+        }
       : null;
   } catch {
     return null;
@@ -42,7 +47,7 @@ export const monitorSupervisorExitRequest = (
   identity: SupervisorIdentity,
   options: {
     intervalMs?: number;
-    onExit?: () => void;
+    onExit?: (restart: boolean) => void;
     setInterval?: typeof setInterval;
     clearInterval?: typeof clearInterval;
   } = {}
@@ -60,7 +65,7 @@ export const monitorSupervisorExitRequest = (
     }
     handled = true;
     rmSync(path, { force: true });
-    (options.onExit ?? (() => process.exit(0)))();
+    (options.onExit ?? (() => process.exit(0)))(request.restart === true);
   };
   const timer = (options.setInterval ?? setInterval)(
     check,

@@ -3,7 +3,12 @@ import type {
   EmbeddingBackend
 } from "./acceleration-contract.js";
 import type { RuntimeLifecycleObservation } from "./runtime-lifecycle.js";
-import { fetchBoundedJsonObject } from "@koed-labs/shared";
+import {
+  fetchBoundedJsonObject,
+  mlxCheckpointHash,
+  mlxModelKey,
+  type EmbeddingRuntimeKind
+} from "@koed-labs/shared";
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -22,6 +27,79 @@ const backend = (value: unknown): EmbeddingBackend | null => {
       : null;
   return match ? (match[1] as EmbeddingBackend) : null;
 };
+
+// Read only from the managed loopback endpoint. Never return the raw
+// response, device names, credentials or an error string supplied by it.
+export async function bundledEmbeddingDiagnostics(
+  environment: NodeJS.ProcessEnv,
+  token: string,
+  expected: EmbeddingRuntimeKind,
+  fetcher: typeof fetch
+) {
+  const host = environment.KOED_EMBEDDING_HOST?.trim() || "127.0.0.1";
+  const port =
+    environment.KOED_EMBEDDING_PORT?.trim() ||
+    environment.EMBEDDING_SERVICE_HOST_PORT?.trim() ||
+    "3800";
+  if (
+    !token ||
+    !["127.0.0.1", "localhost"].includes(host) ||
+    !/^[1-9][0-9]{0,4}$/.test(port) ||
+    Number(port) > 65535
+  )
+    return null;
+  try {
+    const { response, payload } = await fetchBoundedJsonObject(
+      fetcher,
+      `http://127.0.0.1:${port}/health`,
+      { headers: { "x-koed-embedding-token": token }, redirect: "error" },
+      { timeoutMs: 2000, maxBytes: 64 * 1024, readErrorBody: true }
+    );
+    if (payload.authRequired !== true || payload.authValid !== true)
+      return null;
+    if (
+      (payload.runtimeKind ?? "llama-server") !== expected ||
+      (expected === "swift-mlx" &&
+        (payload.modelKey !== mlxModelKey ||
+          payload.artifactHash !== mlxCheckpointHash ||
+          payload.dimensions !== 1024))
+    )
+      return { issue: "mismatch" as const, runtimeKind: expected };
+    const policy = payload.requestedPolicy;
+    const seconds = payload.gpuIdleUnloadSeconds;
+    const details = {
+      runtimeKind: expected,
+      ...(typeof policy === "string" &&
+      ["auto", "cpu", "metal", "cuda"].includes(policy)
+        ? { requestedPolicy: policy }
+        : {}),
+      ...(typeof seconds === "number" &&
+      Number.isSafeInteger(seconds) &&
+      seconds >= 0
+        ? { gpuIdleUnloadSeconds: seconds }
+        : {})
+    };
+    if (!response.ok || payload.status !== "ok")
+      return { issue: "unavailable" as const, ...details };
+    const observed = observedBackend(payload);
+    if (!observed) return { issue: "mismatch" as const, ...details };
+    return { issue: null, ...details, backend: observed };
+  } catch {
+    return null;
+  }
+}
+
+const observedBackend = (
+  payload: Record<string, unknown>
+): EmbeddingBackend | null =>
+  payload.runtimeKind === "swift-mlx"
+    ? payload.acceleration === "metal;runtime=swift-mlx"
+      ? "metal"
+      : null
+    : payload.runtimeKind === undefined ||
+        payload.runtimeKind === "llama-server"
+      ? backend(payload.acceleration)
+      : null;
 
 // Read only the authenticated, content-free service status. Never forward raw
 // service responses, credentials, paths, or subprocess output to the renderer.
@@ -126,7 +204,10 @@ export async function inspectAccelerationServices({
     embeddingStatus.authValid === true
   ) {
     // The service encodes its verified backend in accelerationDescription.
-    embedding.backend = backend(embeddingStatus.acceleration);
+    const mlx = embeddingStatus.runtimeKind === "swift-mlx";
+    embedding.backend = observedBackend(embeddingStatus);
+    if (embedding.backend && embeddingStatus.runtimeKind)
+      embedding.runtimeKind = mlx ? "swift-mlx" : "llama-server";
     embedding.state = embedding.backend ? "ready" : "unavailable";
     embedding.fallbackReason = reason(
       record(embeddingStatus.accelerationFallback)?.reason

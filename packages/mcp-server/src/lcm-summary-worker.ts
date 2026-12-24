@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import {
   chunkTextForModel,
@@ -30,6 +31,7 @@ import {
   type AiClientProvider
 } from "./ai-client-runner.js";
 import { resolveAntigravityMemoryConnection } from "./antigravity-memory-runner.js";
+import { resolveGrokBuildMemoryConnection } from "./grok-build-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -42,6 +44,7 @@ import {
 import {
   lcmSummaryPromptIds,
   loadPrompt,
+  renderPromptTemplate,
   type PromptId
 } from "./prompt-loader.js";
 
@@ -65,6 +68,11 @@ const nativeLcmAnchorRepairOutputSchema = {
   required: ["lexical_anchors"],
   additionalProperties: false
 };
+
+const leafAttributionGuidance =
+  "Preserve `user:` and `agent:` attribution, discussion order, decisions, revisions and open questions. Do not turn `agent:` suggestions or examples into `user:` requests, decisions or actions. Do not infer a final decision from an incomplete discussion. Keep plans, decisions and reported outcomes distinct.";
+const rollupAttributionGuidance =
+  "Carry forward `user:` and `agent:` attribution, discussion order, decisions, revisions and open questions from child summaries. Do not infer missing speakers, treat later statements as automatic overrides, or assume the discussion is complete. Compress repetition, not meaningful changes or uncertainty. Keep plans, decisions and reported outcomes distinct.";
 export {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   parseStructuredLcmSummary,
@@ -73,6 +81,7 @@ export {
 } from "@koed-labs/core";
 
 export interface LcmSummaryWorkerConfig {
+  signal?: AbortSignal;
   provider: AiClientProvider;
   aiClientInstanceId: string;
   model: string;
@@ -273,19 +282,24 @@ export const resolveLcmSummaryWorkerConfig = (
     provider !== "codex" &&
     provider !== "claude" &&
     provider !== "pi" &&
-    provider !== "antigravity"
+    provider !== "antigravity" &&
+    provider !== "grok-build"
   ) {
     throw new Error(`Unsupported LCM summary provider: ${provider}`);
   }
   if (
-    (provider === "pi" || provider === "antigravity") &&
+    (provider === "pi" ||
+      provider === "grok-build" ||
+      provider === "antigravity") &&
     !overrides.model &&
     !resolveEnvValue(env, "MEMORY_LCM_SUMMARY_MODEL")
   ) {
     throw new Error(
       provider === "pi"
         ? "Pi LCM summary provider requires a full provider/model ID"
-        : "Antigravity LCM summary provider requires an exact native model ID"
+        : provider === "grok-build"
+          ? "Grok Build requires an exact native model ID"
+          : "Antigravity LCM summary provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -312,7 +326,9 @@ export const resolveLcmSummaryWorkerConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       resolveEnvValue(env, "MEMORY_LCM_SUMMARY_REASONING_EFFORT") ??
-      (provider === "antigravity" ? "none" : "low"),
+      (provider === "antigravity" || provider === "grok-build"
+        ? "none"
+        : "low"),
     timeoutMs:
       overrides.timeoutMs ??
       integerEnv(
@@ -345,25 +361,25 @@ export const resolveLcmSummaryWorkerConfig = (
         )
     ),
     executablePath:
-      provider === "antigravity"
-        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+      provider === "grok-build"
+        ? resolveGrokBuildMemoryConnection(instanceEnv, aiClientInstanceId)
             .executablePath
-        : (overrides.executablePath ??
-          instance?.executablePath ??
-          (provider === "claude"
-            ? resolveClaudeCodeExecutable(instanceEnv)
-            : provider === "pi"
-              ? resolvePiExecutable(instanceEnv)
-              : resolveCodexAppServerBinary(instanceEnv, [
-                  "MEMORY_LCM_CODEX_BINARY"
-                ]))),
+        : provider === "antigravity"
+          ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+              .executablePath
+          : (overrides.executablePath ??
+            instance?.executablePath ??
+            (provider === "claude"
+              ? resolveClaudeCodeExecutable(instanceEnv)
+              : provider === "pi"
+                ? resolvePiExecutable(instanceEnv)
+                : resolveCodexAppServerBinary(instanceEnv, [
+                    "MEMORY_LCM_CODEX_BINARY"
+                  ]))),
     cwd: overrides.cwd ?? process.cwd(),
     env: instanceEnv
   };
 };
-
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
 
 const lcmSummaryLockPath = (env: NodeJS.ProcessEnv): string =>
   resolveEnvValue(env, "MEMORY_LCM_SUMMARY_LOCK_PATH") ??
@@ -625,7 +641,13 @@ const buildVersionedLcmSummaryPrompt = (
       ...contextItems.flatMap(itemGroundingPayloads)
     ],
     text: [
-      loadedPrompt.body,
+      mode === "partial"
+        ? renderPromptTemplate(loadedPrompt.body, {
+            attribution_guidance: isRollup
+              ? rollupAttributionGuidance
+              : leafAttributionGuidance
+          })
+        : loadedPrompt.body,
       "",
       `LCM node: ${node.id}`,
       `Kind: ${node.kind}`,
@@ -813,6 +835,7 @@ export const runLcmSummary: LcmSummaryRunner = (
     prompt,
     {
       provider: config.provider,
+      signal: config.signal,
       aiClientInstanceId: config.aiClientInstanceId,
       executablePath: config.executablePath,
       model: config.model,
@@ -823,7 +846,7 @@ export const runLcmSummary: LcmSummaryRunner = (
       systemPrompt: loadPrompt("ai-client-lcm-summary-base", {
         env: config.env
       }).body,
-      ...(config.provider === "antigravity"
+      ...(config.provider === "antigravity" || config.provider === "grok-build"
         ? {
             outputSchema:
               task === "lexical_anchor_repair"
@@ -846,8 +869,10 @@ export const runLcmSummaryPromptWithRetries = async (
 ): Promise<VersionedLcmSummaryPromptResult> => {
   let lastError: unknown;
   for (let attempt = 1; attempt <= config.maxAttempts; attempt += 1) {
+    config.signal?.throwIfAborted();
     try {
       const result = await runner(prompt, config, config.timeoutMs * attempt);
+      config.signal?.throwIfAborted();
       const candidate = parseStructuredLcmSummaryCandidate(result.text);
       const validation = validateLcmLexicalAnchors(
         candidate.lexical_anchors,
@@ -866,12 +891,14 @@ export const runLcmSummaryPromptWithRetries = async (
         );
         onRepairCall?.(repairPrompt);
         try {
+          config.signal?.throwIfAborted();
           const repairResult = await runner(
             repairPrompt,
             config,
             config.timeoutMs,
             "lexical_anchor_repair"
           );
+          config.signal?.throwIfAborted();
           const repairedAnchors = parseLexicalAnchorRepair(repairResult.text);
           const repairedValidation = validateLcmLexicalAnchors(
             repairedAnchors,
@@ -913,6 +940,7 @@ export const runLcmSummaryPromptWithRetries = async (
               errorMessage: repairError.message
             });
           }
+          config.signal?.throwIfAborted();
         }
       }
       const succeeded = {
@@ -941,8 +969,11 @@ export const runLcmSummaryPromptWithRetries = async (
           errorMessage: error.message
         });
       }
+      config.signal?.throwIfAborted();
       if (attempt < config.maxAttempts && config.retryDelayMs > 0) {
-        await sleep(config.retryDelayMs * 2 ** (attempt - 1));
+        await sleep(config.retryDelayMs * 2 ** (attempt - 1), undefined, {
+          signal: config.signal
+        });
       }
     }
   }

@@ -1,3 +1,8 @@
+import {
+  captureGrokBuildTurn,
+  prepareGrokBuildHistory,
+  registerGrokBuildCaller
+} from "./grok-build-journal.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
@@ -12,6 +17,7 @@ import {
   antigravityBackfillLimit,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
+  findGrokBuildSourceAdapter,
   isAntigravityLiveSource,
   readAttestedAntigravityTurn,
   captureResumeRewriteSourceKind,
@@ -218,35 +224,20 @@ const decodeCanonicalBase64 = (encoded: string): Uint8Array => {
       { statusCode: 400 }
     );
   }
-  let padding = 0;
-  if (encoded.endsWith("==")) padding = 2;
-  else if (encoded.endsWith("=")) padding = 1;
-  const contentLength = encoded.length - padding;
-  for (let index = 0; index < encoded.length; index += 1) {
-    const code = encoded.charCodeAt(index);
-    const validContent =
-      (code >= 0x41 && code <= 0x5a) ||
-      (code >= 0x61 && code <= 0x7a) ||
-      (code >= 0x30 && code <= 0x39) ||
-      code === 0x2b ||
-      code === 0x2f;
-    if (
-      (index < contentLength && !validContent) ||
-      (index >= contentLength && code !== 0x3d)
-    ) {
-      throw Object.assign(
-        new Error("Conversation source segment encoding is invalid"),
-        { statusCode: 400 }
-      );
-    }
-  }
+  // Node's decoder is permissive. Exact round-trip equality also checks
+  // alphabet, padding and unused bits; classify errors only on a mismatch.
   const bytes = Buffer.from(encoded, "base64");
   if (
     bytes.byteLength > MAXIMUM_SEGMENT_BYTES ||
-    Buffer.from(bytes).toString("base64") !== encoded
+    bytes.toString("base64") !== encoded
   ) {
+    const validAlphabet = /^[A-Za-z0-9+/]*={0,2}$/.test(encoded);
     throw Object.assign(
-      new Error("Conversation source segment encoding is non-canonical"),
+      new Error(
+        validAlphabet
+          ? "Conversation source segment encoding is non-canonical"
+          : "Conversation source segment encoding is invalid"
+      ),
       { statusCode: 400 }
     );
   }
@@ -422,6 +413,55 @@ export const registerConversationSourceJournalRoutes = (
     (hosted
       ? undefined
       : createFilesystemConversationSourceStorage(context.config.koedHome));
+  if (!hosted && sourceStorage)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build/history",
+      { preHandler: context.rateLimit.sourceJournal },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return prepareGrokBuildHistory(
+          context,
+          sourceStorage,
+          sourceSignerFactory,
+          user.id,
+          request.body
+        );
+      }
+    );
+  if (!hosted && sourceStorage)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build",
+      {
+        preHandler: context.rateLimit.sourceJournal,
+        bodyLimit: 6 * 1024 * 1024
+      },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return captureGrokBuildTurn(
+          context,
+          sourceStorage,
+          sourceSignerFactory,
+          user.id,
+          request.body
+        );
+      }
+    );
+  if (!hosted)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build/caller",
+      { preHandler: context.rateLimit.sourceJournal },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return registerGrokBuildCaller(context, user.id, request.body);
+      }
+    );
+  const requireGenericSource = (source?: { sourceKind: string } | null) => {
+    if (findGrokBuildSourceAdapter(source?.sourceKind))
+      throw Object.assign(
+        new Error("Grok Build requires a verified local turn"),
+        { statusCode: 409 }
+      );
+  };
   const requireJournalCapturePolicy = async (
     userId: string,
     input: { sessionId?: string; projectId?: string; threadId?: string },
@@ -829,6 +869,7 @@ export const registerConversationSourceJournalRoutes = (
           artifact.sourceComponentId === "main" &&
           artifact.sourceComponentRole === "primary"
       );
+      requireGenericSource(main);
       if (
         !main ||
         artifacts.some(
@@ -974,6 +1015,7 @@ export const registerConversationSourceJournalRoutes = (
       const artifact = await context
         .requireRepository()
         .getConversationSourceArtifact({ userId: user.id }, artifactId);
+      requireGenericSource(artifact);
       if (!artifact) {
         throw Object.assign(
           new Error("Conversation source artifact not found"),
@@ -1412,6 +1454,7 @@ export const registerConversationSourceJournalRoutes = (
         { userId: user.id },
         artifactId
       );
+      requireGenericSource(parent);
       if (!parent)
         throw Object.assign(
           new Error("Conversation source artifact not found"),
@@ -1573,6 +1616,7 @@ export const registerConversationSourceJournalRoutes = (
         { userId: user.id },
         artifactId
       );
+      requireGenericSource(artifact);
       if (!artifact) {
         throw Object.assign(
           new Error("Conversation source artifact not found"),
@@ -1701,6 +1745,11 @@ export const registerConversationSourceJournalRoutes = (
         request.params
       );
       const input = conversationSourceCursorSchema.parse(request.body);
+      requireGenericSource(
+        await context
+          .requireRepository()
+          .getConversationSourceArtifact({ userId: user.id }, artifactId)
+      );
       const cursor = await context
         .requireRepository()
         .advanceConversationSourceConsumerCursor(

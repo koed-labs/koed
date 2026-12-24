@@ -5,6 +5,7 @@ import {
 } from "./ai-client-authorization.js";
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
+import { manageGrokBuild } from "./grok-build-product.js";
 import { setupAntigravityProduct } from "./antigravity-integration.js";
 import {
   changeAntigravityPreference,
@@ -35,6 +36,21 @@ export const createDesktopStatusRpcHandler = (options: {
 }): ((message: unknown) => boolean) => {
   const dependencies = { desktopRuntimeCapability: options.capability };
   const setupOptions = { ...dependencies, environment: options.environment };
+  const clientEnvironment = (onboarding: boolean) =>
+    onboarding
+      ? { ...options.environment, KOED_ONBOARDING_DEFER_HISTORY: "1" }
+      : options.environment;
+  const grokBuild = (
+    operation: "setup" | "repair",
+    installation: "cli" | "desktop" | "both",
+    deferHistory: boolean
+  ) =>
+    manageGrokBuild(
+      operation,
+      installation === "both" ? ["cli", "desktop"] : [installation],
+      clientEnvironment(deferHistory),
+      options.capability
+    );
   const antigravityPreference = (action: AntigravityPreferenceAction) =>
     Promise.resolve().then(() =>
       changeAntigravityPreference(
@@ -94,27 +110,57 @@ export const createDesktopStatusRpcHandler = (options: {
       });
     },
     "setup-core": () => setupCore(setupOptions),
+    "setup-grok-build-both": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "both", defer),
+    "repair-grok-build-both": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "both", defer),
+    "setup-grok-build-cli": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "cli", defer),
+    "repair-grok-build-cli": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "cli", defer),
+    "setup-grok-build-desktop": (_startup: boolean, defer: boolean) =>
+      grokBuild("setup", "desktop", defer),
+    "repair-grok-build-desktop": (_startup: boolean, defer: boolean) =>
+      grokBuild("repair", "desktop", defer),
     "setup-codex": (_startup: boolean, deferHistory: boolean) =>
-      connect(deferHistory, "codex", () => setupCodex(setupOptions)),
+      connect(deferHistory, "codex", () =>
+        setupCodex({
+          ...dependencies,
+          environment: clientEnvironment(deferHistory)
+        })
+      ),
     "repair-codex": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "codex", () =>
-        repairCodexIntegration(setupOptions)
+        repairCodexIntegration({
+          ...dependencies,
+          environment: clientEnvironment(deferHistory)
+        })
       ),
     "setup-claude": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "claude", () =>
-        setupClaude(options.environment, undefined, dependencies)
+        setupClaude(options.environment, undefined, {
+          ...dependencies,
+          desktopConsent: {}
+        })
       ),
-    "repair-claude": (_startup: boolean, deferHistory: boolean) =>
+    "repair-claude": (
+      _startup: boolean,
+      deferHistory: boolean,
+      replaceMcpEntryNamed?: string
+    ) =>
       connect(deferHistory, "claude", () =>
-        setupClaude(options.environment, undefined, dependencies)
+        setupClaude(options.environment, undefined, {
+          ...dependencies,
+          desktopConsent: { replaceMcpEntryNamed }
+        })
       ),
     "setup-pi": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "pi", () =>
-        setupPi(options.environment, undefined, dependencies)
+        setupPi(clientEnvironment(deferHistory), undefined, dependencies)
       ),
     "repair-pi": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "pi", () =>
-        setupPi(options.environment, undefined, dependencies)
+        setupPi(clientEnvironment(deferHistory), undefined, dependencies)
       ),
     "setup-antigravity": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "antigravity", () =>
@@ -149,10 +195,17 @@ export const createDesktopStatusRpcHandler = (options: {
       typeof item.startup !== "boolean" ||
       (item.deferHistory !== undefined &&
         (item.deferHistory !== true ||
-          !/^(setup|repair)-(codex|claude|pi|antigravity)$/.test(
+          !/^(setup|repair)-(codex|claude|pi|antigravity|grok-build-(cli|desktop|both))$/.test(
             item.action
           ))) ||
-      Object.keys(item).length !== (item.deferHistory === true ? 6 : 5)
+      (item.replaceMcpEntryNamed !== undefined &&
+        (item.action !== "repair-claude" ||
+          typeof item.replaceMcpEntryNamed !== "string" ||
+          !item.replaceMcpEntryNamed.trim())) ||
+      Object.keys(item).length !==
+        5 +
+          Number(item.deferHistory === true) +
+          Number(item.replaceMcpEntryNamed !== undefined)
     )
       return false;
     const response = {
@@ -163,7 +216,8 @@ export const createDesktopStatusRpcHandler = (options: {
     };
     void actions[item.action as keyof typeof actions](
       item.startup,
-      item.deferHistory === true
+      item.deferHistory === true,
+      item.replaceMcpEntryNamed
     ).then(
       (result) => options.send({ ...response, result }),
       (error: unknown) =>

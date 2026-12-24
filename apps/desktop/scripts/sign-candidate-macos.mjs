@@ -1,6 +1,3 @@
-import { Buffer } from "node:buffer";
-import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import {
   lstatSync,
   mkdtempSync,
@@ -9,42 +6,12 @@ import {
   writeFileSync
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import process from "node:process";
-import { promisify } from "node:util";
+import {
+  decodeSecret,
+  runTool,
+  withDeveloperId
+} from "../../../scripts/developer-id.mjs";
 import { signCandidateBundle } from "../../../scripts/candidate-macos-payload.mjs";
-
-const exec = promisify(execFile);
-const runTool = async (command, args) => {
-  try {
-    const { stdout } = await exec(command, args, {
-      env: {
-        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-        HOME: process.env.HOME,
-        TMPDIR: process.env.TMPDIR
-      },
-      maxBuffer: 1024 * 1024
-    });
-    return stdout;
-  } catch {
-    throw new Error(`Trusted ${command} command failed`);
-  }
-};
-
-const decodeSecret = (value) => {
-  if (
-    typeof value !== "string" ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      value
-    ) ||
-    !value.length ||
-    value.length > 1024 * 1024
-  )
-    throw new Error("Invalid signing secret");
-  const decoded = Buffer.from(value, "base64");
-  if (decoded.toString("base64") !== value)
-    throw new Error("Invalid signing secret");
-  return decoded;
-};
 
 const validateInputs = (input) => {
   if (
@@ -70,52 +37,6 @@ const validateInputs = (input) => {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-};
-
-const importIdentity = async ({
-  run,
-  keychain,
-  password,
-  p12,
-  p12Password,
-  team
-}) => {
-  await run("security", ["create-keychain", "-p", password, keychain]);
-  await run("security", ["unlock-keychain", "-p", password, keychain]);
-  await run("security", [
-    "import",
-    p12,
-    "-k",
-    keychain,
-    "-P",
-    p12Password,
-    "-T",
-    "/usr/bin/codesign"
-  ]);
-  await run("security", [
-    "set-key-partition-list",
-    "-S",
-    "apple-tool:,apple:",
-    "-s",
-    "-k",
-    password,
-    keychain
-  ]);
-  const identities = await run("security", [
-    "find-identity",
-    "-v",
-    "-p",
-    "codesigning",
-    keychain
-  ]);
-  const matches = [
-    ...identities.matchAll(
-      /^\s*\d+\)\s+([A-F0-9]{40})\s+"Developer ID Application: [^"\r\n]+ \(([A-Z0-9]{10})\)"\s*$/gm
-    )
-  ].filter((match) => match[2] === team);
-  if (matches.length !== 1)
-    throw new Error("Expected exactly one Developer ID signing identity");
-  return matches[0][1];
 };
 
 const notarize = async (run, path, api) => {
@@ -187,55 +108,31 @@ export const signAndPackageCandidate = async (
   { run = runTool, sign = signCandidateBundle } = {}
 ) => {
   validateInputs(input);
-  const temp = mkdtempSync(join(input.workspace, "candidate-signing-"));
-  const keychain = join(temp, "signing.keychain-db");
   const stage = mkdtempSync(join(input.workspace, "candidate-output-"));
   let result;
   let failure;
   try {
-    const p12 = join(temp, "identity.p12");
-    const key = join(temp, "AuthKey.p8");
-    writeFileSync(p12, decodeSecret(input.p12Base64), {
-      mode: 0o600,
-      flag: "wx"
-    });
-    writeFileSync(key, decodeSecret(input.apiKeyBase64), {
-      mode: 0o600,
-      flag: "wx"
-    });
-    const password = randomBytes(32).toString("hex");
-    const identity = await importIdentity({
-      run,
-      keychain,
-      password,
-      p12,
-      p12Password: input.p12Password,
-      team: input.expectedTeamId
-    });
-    await sign(input.bundle, { identity, keychain });
-    await packageAndNotarize({
-      run,
-      bundle: input.bundle,
-      outputDir: stage,
-      temp,
-      api: { key, id: input.apiKeyId, issuer: input.issuerId }
-    });
+    await withDeveloperId(
+      input,
+      async ({ identity, keychain, temp }) => {
+        const key = join(temp, "AuthKey.p8");
+        writeFileSync(key, decodeSecret(input.apiKeyBase64), {
+          mode: 0o600,
+          flag: "wx"
+        });
+        await sign(input.bundle, { identity, keychain });
+        await packageAndNotarize({
+          run,
+          bundle: input.bundle,
+          outputDir: stage,
+          temp,
+          api: { key, id: input.apiKeyId, issuer: input.issuerId }
+        });
+      },
+      run
+    );
   } catch (error) {
-    failure = new Error(
-      `Candidate signing failed: ${error.message?.includes("identity") ? "signing identity invalid" : "trusted signing operation failed"}`
-    );
-  }
-  try {
-    await run("security", ["delete-keychain", keychain]);
-  } catch {
-    failure = new Error("Candidate signing keychain cleanup failed");
-  }
-  try {
-    rmSync(temp, { recursive: true, force: true });
-  } catch {
-    failure = new Error(
-      "Candidate signing temporary credential cleanup failed"
-    );
+    failure = error;
   }
   if (!failure) {
     try {

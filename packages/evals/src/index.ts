@@ -567,7 +567,13 @@ const evalCases = (world: EvalWorld) => {
 
 const writeReport = async (results: EvalResult[]) => {
   const currentDir = dirname(fileURLToPath(import.meta.url));
-  const reportPath = join(currentDir, "..", "reports", "latest.json");
+  const outputIndex = process.argv.indexOf("--out");
+  const reportPath =
+    outputIndex >= 0
+      ? process.argv[outputIndex + 1]
+      : join(currentDir, "..", "reports", "latest.json");
+  if (!reportPath || reportPath.startsWith("--"))
+    throw new Error("--out requires a report path");
   const report = {
     suite: "memory-quality",
     generatedAt: new Date().toISOString(),

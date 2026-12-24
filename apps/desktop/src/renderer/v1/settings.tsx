@@ -31,6 +31,7 @@ import { SettingsTools, SettingsToolPage } from "./settings-tools.js";
 import { GeneralPreferences } from "./settings-general.js";
 import { SettingsModels } from "./settings-ai.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
+import type { ClientConnectionAction } from "./client-health.js";
 import type { ClientId } from "./onboarding/model.js";
 import {
   SettingsServicePage,
@@ -62,7 +63,11 @@ export type V1SettingsProps = {
   initialTab?: V1SettingsTab | "agent";
   initialPage?: V1SettingsPage;
   historyTarget?: { id?: string; opener: HTMLElement } | null;
-  clientTarget?: { id: ClientId; opener: HTMLButtonElement } | null;
+  clientTarget?: {
+    id: ClientId;
+    opener: HTMLButtonElement;
+    action?: ClientConnectionAction | null;
+  } | null;
   returnFocus?: HTMLButtonElement | null;
   cliInstall?: DesktopApi["cliInstall"];
   onRestartOnboarding?: () => Promise<void> | void;
@@ -108,6 +113,7 @@ export function V1Settings({
   const snapshot = useDesktopStatus(statusStore);
   const activeTab = useRef<HTMLButtonElement>(null);
   const aiClientRow = useRef<HTMLDivElement>(null);
+  const initialClientAction = useRef(clientTarget?.action);
   const openMemoryModel = () => navigation.openPage("memory-model");
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
@@ -148,8 +154,11 @@ export function V1Settings({
     snapshot.busyCommand,
     statusStore
   ]);
+  const installingUpdate = update?.state?.transfer?.phase === "installing";
+  const serviceControlsDisabled =
+    !!serviceBusy || !!snapshot.busyCommand || installingUpdate;
   const runService = async (action: ServiceAction) => {
-    if (serviceBusy || snapshot.busyCommand) return;
+    if (serviceControlsDisabled) return;
     setServiceBusy(action);
     setServiceError(null);
     setServiceNotice(null);
@@ -175,6 +184,14 @@ export function V1Settings({
           throw new Error(
             started.message ?? started.error ?? "Koed could not start."
           );
+      } else if (action === "enable_daemon") {
+        const result = await window.koedDesktop?.invoke<{
+          ok?: boolean;
+          mode?: string;
+        }>("enable_daemon");
+        if (!result?.ok || result.mode !== "daemon")
+          throw new Error("Koed could not verify daemon mode.");
+        setServiceNotice("Local services are running in daemon mode.");
       } else if (action === "open_logs") {
         const opened = await statusStore.run<{ ok?: boolean; error?: string }>(
           "open_logs"
@@ -227,10 +244,22 @@ export function V1Settings({
     }
   };
   const status = snapshot.status;
-  const serviceControlsDisabled = !!serviceBusy || !!snapshot.busyCommand;
   return (
     <Dialog
       open
+      onOpenChangeComplete={(open) => {
+        // Use the row's own confirmation once Settings has taken focus.
+        // A status refresh may have removed or disabled the requested action.
+        const action = initialClientAction.current;
+        if (!open || !action) return;
+        initialClientAction.current = null;
+        const button = aiClientRow.current?.querySelector<HTMLButtonElement>(
+          `button[data-connection-action="${action}"]`
+        );
+        if (!button || button.disabled) return;
+        button.focus();
+        button.click();
+      }}
       onOpenChange={(open, event) => {
         if (open) return;
         if (page && event.reason === "escape-key") {
@@ -386,6 +415,7 @@ export function V1Settings({
           )}
           {tab === "services" && page === "performance" && (
             <PerformanceSettings
+              installingUpdate={installingUpdate}
               onBack={navigation.back}
               onApplied={() => void statusStore.refresh()}
             />
@@ -400,6 +430,7 @@ export function V1Settings({
                 />
               ) : (
                 <SettingsServicesOverview
+                  installingUpdate={installingUpdate}
                   status={snapshot.error ? null : status}
                   embeddingSupported={status?.embeddingState !== undefined}
                   teamCollaborationEnabled={teamCollaborationEnabled}
@@ -412,6 +443,7 @@ export function V1Settings({
                   {serviceError && <p role="alert">{serviceError}</p>}
                   <ServiceActions
                     running={status?.api?.state === "healthy"}
+                    desktopDaemon={status?.lifecycle?.desktopDaemon}
                     busy={serviceBusy}
                     disabled={serviceControlsDisabled}
                     run={(action) => void runService(action)}

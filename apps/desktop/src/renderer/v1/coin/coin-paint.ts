@@ -4,11 +4,12 @@ import {
   type ConversationCoverageMask,
   type ConversationDescription
 } from "@koed-labs/kin-engine";
-import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { ClientMarkId } from "../../views/personal/AiClientLogo.js";
 import {
   AI_CLIENT_LOGO_PATHS,
   aiClientLogoViewBoxSize
 } from "../../views/personal/AiClientLogo.js";
+import { CHEST_SIZE, ROLL_SIZE } from "./coin-groups.js";
 import { sharedKinRenderer } from "../pixelkin/stage.js";
 import { currentKinResolution } from "../../state/kin-resolution.js";
 
@@ -36,12 +37,15 @@ const FLOOR_CAMERA_SLOPE = 7 / 9;
  * upright coin shows its edge above the face instead, shaded upside down. */
 const FACING_CAMERA_HEIGHT = 0;
 
-/** The Project map packs groups of five into rolls and hundreds into ingots. */
-const groupedCoins = coins.configure({ compressionCounts: [5, 100] });
+const groupedCoins = coins.configure({
+  // Only full rolls and chests reach the renderer.
+  compressionCounts: [ROLL_SIZE, ROLL_SIZE + 1],
+  chestCount: CHEST_SIZE
+});
 
 const cache = new Map<string, HTMLCanvasElement>();
 const hitShapes = new WeakMap<HTMLCanvasElement, string>();
-const marks = new Map<SupportedMemoryModelDriverId, ConversationCoverageMask>();
+const marks = new Map<ClientMarkId, ConversationCoverageMask>();
 /** Each mark's client, so cache keys name the mark instead of its samples. */
 const markIds = new WeakMap<object, string>();
 
@@ -58,7 +62,7 @@ const MARK_SIZE = 32;
 
 /** An AI Client's logo as a filtered coverage mask for the coin face. The
  * same mask object is reused, so kin-engine uploads it once. */
-export function clientFaceMark(id: SupportedMemoryModelDriverId) {
+export function clientFaceMark(id: ClientMarkId) {
   const known = marks.get(id);
   if (known) return known;
   const canvas = document.createElement("canvas");

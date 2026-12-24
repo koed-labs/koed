@@ -67,6 +67,100 @@ const config = resolveExperienceReplayConfig({
 });
 
 describe("Experience Replay CLI runtime options", () => {
+  it("qualifies a source with selected-provider custody and exact accounting, without product prerequisites", async () => {
+    const sourceConfig = {
+      ...config,
+      profile: "full" as const,
+      coding_agent: { ...config.coding_agent, harness: "codex" as const },
+      embedding: {
+        ...config.embedding,
+        tokenizer_binary_sha256: "d".repeat(64)
+      }
+    };
+    const environment = {
+      OPENAI_API_KEY: "synthetic-selected-provider",
+      KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_BINARY: "/tools/codex",
+      KOED_EXPERIENCE_REPLAY_TOKENIZER_BINARY: "/tools/llama-tokenize",
+      KOED_EXPERIENCE_REPLAY_TOKENIZER_MODEL_PATH: "/models/embedding.gguf"
+    };
+    const dependencies = createCliExperienceReplayDependencies(
+      sourceConfig,
+      environment,
+      "source-only",
+      {},
+      "api_key",
+      false,
+      "oracle_corpus_qualification"
+    );
+    expect(dependencies.tokenAccounting).toMatchObject({
+      implementation: "llama-tokenize",
+      binarySha256: "d".repeat(64)
+    });
+    await expect(
+      dependencies.createReplay(
+        {} as Parameters<typeof dependencies.createReplay>[0]
+      )
+    ).rejects.toThrow("Source qualification cannot use product");
+    expect(() =>
+      dependencies.judgeTrajectory(
+        {} as Parameters<typeof dependencies.judgeTrajectory>[0]
+      )
+    ).toThrow("Source qualification cannot use product");
+    await dependencies.teardown();
+    expect(() =>
+      createCliExperienceReplayDependencies(
+        sourceConfig,
+        { ...environment, OPENAI_API_KEY: undefined },
+        "missing-source-auth",
+        {},
+        "api_key",
+        false,
+        "oracle_corpus_qualification"
+      )
+    ).toThrow("OPENAI_API_KEY");
+  });
+  it.each(["claude", "codex"] as const)(
+    "constructs a recorded %s cold run with only its selected provider",
+    async (harness) => {
+      const coldConfig = {
+        ...config,
+        profile: "full" as const,
+        coding_agent: { ...config.coding_agent, harness }
+      };
+      const environment =
+        harness === "claude"
+          ? {
+              CLAUDE_CODE_OAUTH_TOKEN: "explicit-test-token",
+              KOED_EXPERIENCE_REPLAY_CONTAINER_CLAUDE_BINARY: "/tools/claude"
+            }
+          : {
+              OPENAI_API_KEY: "explicit-test-key",
+              KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_BINARY: "/tools/codex"
+            };
+      const dependencies = createCliExperienceReplayDependencies(
+        coldConfig,
+        environment,
+        "cold-only",
+        {},
+        "api_key",
+        false,
+        "cold_baseline"
+      );
+      await dependencies.teardown();
+      expect(() =>
+        createCliExperienceReplayDependencies(
+          coldConfig,
+          {},
+          "missing-auth",
+          {},
+          "api_key",
+          false,
+          "cold_baseline"
+        )
+      ).toThrow(harness === "claude" ? "explicit" : "OPENAI_API_KEY");
+    }
+  );
+
   it("forces recall only in explicit proof and calibration plans", () => {
     expect(requiresForcedMemoryAnswerProof("product_path_proof")).toBe(true);
     expect(requiresForcedMemoryAnswerProof("oracle_seeded_product_proof")).toBe(

@@ -18,7 +18,9 @@ The sidebar shows the current User's Project inventory, including Conversations
 captured from supported AI Clients, including previously managed Conversations.
 The bottom of the sidebar shows history import progress on Home, in Conversations,
 and in Recall activity. Select the progress ring to see a read-only summary.
-The **Idle** row groups finished and idle AI Clients. Imports with gaps or
+The **Idle** row groups finished and idle AI Clients. With **New conversations
+only**, connected AI Clients appear under **Idle** until they capture a new
+Conversation. Imports with gaps or
 errors remain visible individually. Select **Show more** to open
 **Settings → History** for per-client details. When the sidebar is closed,
 the same progress control appears above Recall activity in the navigation rail.
@@ -43,8 +45,9 @@ Stopping local services
 leaves saved progress available for inspection.
 
 The sidebar provides search, expandable Projects, and navigation history. On
-narrow windows, it opens as a drawer. While services or inventory are loading,
-the sidebar shows that state rather than an empty Conversation list.
+narrow windows, it opens as a drawer. During startup and refreshes, the sidebar
+keeps available rows visible and waits for the inventory before showing empty
+lists. Service status and loading messages stay out of the lists.
 **Projects** lists named Projects. Below it, **Anchors** lists every Git Anchor
 and Folder with captured Conversations, including Conversations a named Project
 also includes. **No anchor** lists Conversations that have no Git Anchor or
@@ -89,9 +92,22 @@ one Project or Anchor is open at a time. An open group shows five Conversations
 and a **Load More** button; the Projects and Anchors lists themselves load more
 groups as their end comes into view, including when the first page fits without
 scrolling. Select **Projects** to return to the Home view with the Project Kins.
-The chevron beside **Projects** expands or collapses the list. Select the
-**Anchors** heading to toggle its list, which starts collapsed. Each scrolls on its own with its heading kept in
-view. Opening a Conversation from another group keeps the same Conversation
+
+**Projects** and **Anchors** start open and share the available height equally.
+Drag the divider up or down, or focus it and use the up and down arrow keys.
+Koed remembers the proportion when you resize the window or restart Desktop.
+Double-click the divider or press Enter while it has focus to restore a 50/50 split.
+Each list scrolls independently with its heading in view.
+
+Use the chevron beside **Projects** or select the **Anchors** heading to collapse
+a list. The other list fills the space. Collapsed headings stay at their
+respective edges unless both lists are collapsed, when both headings sit at
+the top. Reopening both lists restores the split. When one list is collapsed,
+drag the divider down to reopen **Projects** or up to reopen **Anchors** at a
+new height. You can also focus the divider and press the corresponding arrow key.
+When both lists are collapsed, the divider stays inactive until you reopen a list.
+
+Opening a Conversation from another group keeps the same Conversation
 open. The clicked group sets the primary sidebar highlight, and other visible
 copies are marked more quietly. On macOS, the sidebar toggle sits beside the
 native window controls. The back and forward buttons align with the right
@@ -200,28 +216,35 @@ appear above Home.
   offers its existing setup command, keeping that command's consent step, or
   its status message as manual guidance.
 - **Quiet stage** shows when Projects have loaded and none exist. It offers to
-  connect up to two detected AI Clients, the same step their keycaps offer.
-- **Projects** shows a Kin for each named Project with a Conversation, up to seven
-  on the stage with the most recent in the spotlight; the caption says how many
-  more are in the sidebar, which is the full list. The stage is laid out in
-  design units and scaled to fit the window, so Kin grow and shrink with it
-  while their labels keep a fixed size; the spotlight follows the lead Kin, and
-  the back row stays out of its beam and shows names only. Clicking a Kin opens
-  its Project page, as does the Project's name in the sidebar. The sidebar's
-  disclosure expands the Project to show its Conversations. Dragging a Kin sideways spins it,
-  as with the onboarding Kin, and it springs back to face front; a drag does
-  not open anything.
+  connect up to two detected AI Clients through Settings.
+- **Projects** shows up to seven named Projects with Conversations. Recent
+  activity puts a Kin in the spotlight. Soft colour beneath each Kin groups
+  its Conversations. Up to seven recent coins lie in front of a foreground
+  Kin and up to three in front of a smaller Kin. The faded piles behind them
+  give a sense of scale. They stay still and cannot be selected. Within each
+  group the newest 24 Conversations stay unpacked. Older Conversations
+  inactive for 30 days can form rolls of 20. At 14 rolls, ten pack into a
+  chest of 200. Large piles show a sample.
+  Select a Kin to preview its Project in the bottom bar. Double-click it or
+  choose **Open Project** to see the full Anchor map, where rolls and chests
+  can be opened. Drag a Kin sideways to spin it.
+  The named Project preview can appear while Home is still loading loose
+  Conversations and today's totals.
+  Select a coin to preview the Conversation. If it belongs to several named
+  Projects, their Kins and visible copies of the coin light up together.
+  Today counts the Conversation once. Double-click a coin to open it.
+  Throw a foreground Project coin and it settles in its own area, returning
+  there after a wide throw. Its Project memberships stay the same.
   Counts are the stored captured events of the conversations the sidebar lists
   for the Project; subagent conversations are not listed on their own, so they
   are not counted either, and a Project with no listed conversation is left off
   Home (the sidebar still lists it). Conversations in no Project lie on the
-  stage floor as golden coins, newest first and at most 16, in the gaps
-  between the front Kin; hovering or focusing one shows its title with its AI
-  Client's logo, and clicking opens it. A coin can be picked up and thrown: it flies with the flick's speed,
+  stage floor below the Kins. Hover or focus a coin for the Conversation's
+  title and AI Client. A loose coin can be picked up and thrown. It flies with the flick's speed,
   tumbling, bounces off the floor with less height each time and off the
   stage's sides and top, slides to a stop and rests flat where it lands until
   Home is reloaded. With reduced motion a dropped coin lands at once. A held coin
-  dragged over a Project's Kin ringed it at once; after half a second there the
+  dragged over a Project's Kin rings it at once. After half a second there the
   Kin glows and says "Add to <Project>", and letting go adds the Conversation
   to that Project through the same organization path as the sidebar's
   drag-and-drop. The coin shrinks into the Kin, which hops, and a toast with
@@ -240,28 +263,26 @@ appear above Home.
   is independent. Reduced motion keeps re-ranking without movement or tile
   drops.
 
-- **AI Client keycaps** list clients that are detected or configured. Their
-  health comes from the same reading as Settings: the client's integration
-  check (`status.codex`, `status.claudeCode`, `status.pi`) and its
-  `automatic_capture` readiness. A client needing attention also appears as a
-  warning offering its existing repair command. A configured client stays
-  listed when its snapshot is stale, shown as unsure; the version is shown for
-  a detected client that is not connected. A detected client's keycap offers
-  Connect (`setup_<client>`) and one needing attention offers Repair
-  (`repair_<client>`), each after the same consent step and wording as
-  Settings. Keycaps offer no actions while Attention is shown, since Koed must be
-  running again first.
+- **AI Client keycaps** list detected or configured AI Clients and use the same
+  health checks as Settings. Select a keycap to see the client's status in the
+  Home footer. The footer offers Connect for a detected client or Repair when
+  Koed can repair the integration. Both actions open Settings → AI models and
+  show the matching row's confirmation if the action is still available.
+  Koed waits for confirmation before changing the integration. The settings
+  icon for a healthy client and a double-click on a keycap open the same
+  page without a confirmation. A configured client stays listed
+  when its snapshot is stale. Keycaps are hidden while Attention is shown.
 
 - While connected AI Clients read recent Conversations, Home keeps the spinner
   until a Project appears. Progress shows finished and skipped Conversations.
   If work stalls, Home shows a warning and a "Run diagnostics" button.
   Once a Project appears, Home shows Projects and progress remains in the sidebar.
   If processing ends without a Project, Home shows the quiet stage.
-- **Coins**: while history is processed, a rise in a client's finished
-  Conversations, records read or items indexed drops golden pixel coins from
-  that client's keycap onto the Kin in the spotlight, which hops. One update
-  drops at most three coins, the first reading drops none, and reduced motion
-  drops none.
+- **Arrivals** start after the initial inventory loads. A newly seen
+  Conversation with recent activity can fly from its AI Client to a visible
+  Project Kin and settle among its coins. The inventory supplies last activity
+  times, so Home skips Project flights for activity more than two minutes old.
+  Reduced motion skips the flight.
 
 To replay the sidebar tour from a source checkout, quit Desktop and launch it
 with `KOED_DESKTOP_TOUR=1 pnpm desktop:start`. Choose **Start tour** once Home

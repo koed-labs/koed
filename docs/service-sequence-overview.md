@@ -6,6 +6,15 @@ the backend stores, projects, embeds, and retrieves memory, while the connected
 AI Client performs Answer Synthesis and creates LCM Summaries through the Local
 AI Runtime.
 
+LCM leaf summaries preserve speaker attribution and the order of decisions.
+Rollups carry those distinctions forward, including revisions and unresolved
+questions. Later statements do not automatically supersede earlier ones.
+
+The [benchmark CLI](benchmarks.md) can supply a controlled execution backend
+for Codex. It holds a worker slot until the session closes. An unsupported
+provider must not fall back to a host process in this mode. Normal local
+execution does not require the benchmark runtime.
+
 Sections describing Managed Conversation execution reflect existing implementation,
 not current product direction. [ADR 0065](adr/0065-capture-and-recall-without-managed-conversation-execution.md)
 removes Koed-managed Conversation execution from scope; retirement and a detailed
@@ -137,7 +146,10 @@ other clients. No backend synthesis or parallel queue is added.
    background work from ever starting with an example or stale token. API/Worker
    job queues use `WORK_QUEUE_BACKEND=bullmq` for Redis/BullMQ or
    `WORK_QUEUE_BACKEND=local` for the Postgres-backed `local_work_queue`
-   table. API and Worker consume the same strict
+   table. Worker loads BullMQ only for the Redis backend. The database
+   package loads Drizzle's CommonJS entry points together so schema and
+   queries share one runtime without repeated package resolution at startup.
+   API and Worker consume the same strict
    `KOED_TEAM_COLLABORATION_ENABLED` setting. When false, the API retains
    Personal notes, channels, realtime, and the local Personal broker, and the
    Worker retains Personal Projection, embedding, LCM, and deletion
@@ -909,6 +921,37 @@ records an explicit `over_limit` state and may move the Team into `grace` with
 `seat_limit_exceeded`; reducing seats back within the configured limit restores
 only that seat-caused grace state. External billing provider synchronization
 remains a later integration on top of this durable seat lifecycle state.
+
+## Grok Build Capture
+
+The Local AI Runtime follows the separate CLI and Desktop grants. Each
+Transcript Watcher checks its pending turns on startup, after a hook
+signal and every 30 seconds. The headless runtime skips both watchers.
+
+1. The watcher binds a completed request to the local API Token's User.
+   The local API checks the installation, device, Conversation and Folder.
+   It checks Capture Pause and the effective Capture Policy before the
+   watcher reads a transcript range.
+2. The watcher verifies any previous signed range and reads one completed
+   turn. The API checks the range digest and native message evidence.
+   It signs the source segment with the device key. A gap starts a new
+   generation. Byte offsets remain absolute. Line numbers count retained
+   records with one marker per gap.
+3. The API reads back the segment, projects the two messages and schedules
+   further processing. It advances the live cursor only after these steps.
+   After an interruption it can finish from the journal. Repeating a
+   native turn reuses its existing items. Another turn with the same text
+   has its own identity.
+
+Only the local API exposes this operation. Grok Build has no general raw
+message or transfer registration. New installations use the saved range for
+[Historical Import](raw-ingestion-projection.md#grok-build-historical-import).
+Onboarding waits for the User to confirm that range. If the User chooses
+**New conversations only**, Koed waits until the runtime starts with a
+history range. An explicit **Stop import** cancels that request.
+The Local AI Runtime starts a separate coordinator for each permission.
+It shares the batch scheduler with other AI Clients. Stopping the import
+leaves the live watcher running. See [native observations](raw-ingestion-projection.md#grok-build-observations).
 
 ## Ingestion
 
@@ -1738,6 +1781,8 @@ grant-based visibility model.
    concurrent scan and routed search path. The first pass gathers initial
    semantic evidence without an additional LLM planning call. Interactive
    query and Note embeddings take priority over background capture embedding.
+   A single interactive input that fits in one chunk keeps its scheduler slot
+   through tokenization and model inference.
    Background embedding uses bounded requests so it releases the model between
    segments. Team recall first receives a server-issued, signed run boundary
    containing the exact admitted Share Grant set and authority-row versions.

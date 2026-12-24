@@ -1,3 +1,4 @@
+import { settleAll } from "./settle-all.js";
 export interface WorkerBackgroundService {
   start(): void;
   stop(): void | Promise<void>;
@@ -23,7 +24,7 @@ export const startWorkerBackgroundServices = (input: {
 
   return {
     stop: async () => {
-      await Promise.all(
+      await settleAll(
         active.map(async (service) => {
           await service.stop();
         })

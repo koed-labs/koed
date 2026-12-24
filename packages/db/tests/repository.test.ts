@@ -1,3 +1,6 @@
+import * as shared from "@koed-labs/shared";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { unresolvedTeamRepositorySnapshot } from "@koed-labs/shared";
 import {
   createHash,
@@ -28,9 +31,11 @@ import {
 } from "@koed-labs/core";
 import {
   createLocalWorkQueueRepository,
+  dispatchLocalProjectionJobs,
   createEncryptedPayloadRepository,
   createCapturedSessionRepository,
   createDbPool,
+  correctApprovalActivity,
   createMemorySourceRepository,
   createPrivacyClassificationRepository,
   createPersonalDeviceSyncRepository,
@@ -63,6 +68,7 @@ import {
   conversationSourceRewriteGenerationId,
   canonicalizePdsJson,
   createPdsArtifactRecord,
+  verifyPdsArtifactRecord,
   createLocalTestKeyEnvelopeEncryptionProvider,
   createManagedKmsEnvelopeEncryptionProvider,
   crossIdentitySyncDigest,
@@ -77,6 +83,7 @@ import {
   pdsPortableLcmNodeContentHash,
   pdsPortableLcmNodeId,
   pdsPortableMemoryEmbeddingId,
+  pdsPortableMemoryEmbeddingWorkIdentity,
   pdsPortableMemoryEventContentHash,
   pdsPortableMemoryEventId,
   rawConversationTransportChunkGroupId,
@@ -411,6 +418,9 @@ describeDb("memory repository visibility", () => {
       return new Response(
         JSON.stringify({
           model: process.env.EMBEDDING_MODEL ?? "qwen3-0.6b",
+          artifactHash: resolveSupportedEmbeddingModelConfig(
+            process.env.EMBEDDING_MODEL
+          ).defaultArtifactSha256,
           dimensions,
           vectors: [vector]
         }),
@@ -1160,11 +1170,15 @@ describeDb("memory repository visibility", () => {
 
   const installRejectingTrigger = async (input: {
     table:
+      | "conversation_items"
       | "team_workspace_access_grants"
+      | "workflow_token_usage"
+      | "messages"
       | "team_invites"
       | "collaboration_outbox";
     operation: "insert" | "update";
     predicate: string;
+    sqlState?: "57014" | "40P01" | "55P03";
   }) => {
     const suffix = randomUUID().replaceAll("-", "");
     const functionName = `repository_test_reject_${suffix}`;
@@ -1175,7 +1189,7 @@ describeDb("memory repository visibility", () => {
       as $$
       begin
         if ${input.predicate} then
-          raise exception 'repository test failure injection';
+          raise exception 'repository test failure injection' using errcode = '${input.sqlState ?? "P0001"}';
         end if;
         return new;
       end
@@ -4979,6 +4993,7 @@ describeDb("memory repository visibility", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await pool.query(
       `
         truncate table
@@ -19650,6 +19665,48 @@ describeDb("memory repository visibility", () => {
     ).toBe(false);
   });
 
+  it("finds standalone Memory Events in Global raw recall without eligible sessions", async () => {
+    const owner = await repo.createUser({
+      email: `standalone-raw-owner-${randomUUID()}@example.com`
+    });
+    const other = await repo.createUser({
+      email: `standalone-raw-other-${randomUUID()}@example.com`
+    });
+    const createEvent = (userId: string, content: string) =>
+      repo.createMemoryEvent(
+        { userId },
+        {
+          projectId: "standalone-raw-fixture",
+          actor: "user",
+          eventType: "captured",
+          rawEventType: "user_prompt",
+          visibility: "personal",
+          content
+        }
+      );
+    const event = await createEvent(owner.id, "The launch requires an audit.");
+    await createEvent(other.id, "Another User's launch evidence.");
+    await embedPendingSources();
+    mockEmbeddingQuery();
+
+    const result = await repo.searchMemoryNodes(
+      { userId: owner.id },
+      {
+        query: "launch audit",
+        scope: "personal",
+        searchDomain: "global",
+        maxSearchPasses: 1,
+        retrievalStage: "raw_fallback_search",
+        limit: 10
+      }
+    );
+
+    expect(result.metadata.semanticRetrievalComplete).toBe(true);
+    expect(result.results.map(({ citation }) => citation.sourceId)).toEqual([
+      event.id
+    ]);
+  });
+
   it("excludes personal-deleted memory events from Personal Memory recall", async () => {
     const alice = await repo.createUser({
       email: `alice-personal-deleted-recall-${randomUUID()}@example.com`
@@ -19678,6 +19735,70 @@ describeDb("memory repository visibility", () => {
 
     expect(recall.results).toEqual([]);
   });
+
+  it.each(["qwen3-0.6b", "qwen3-0.6b-mlx-8bit"])(
+    "isolates Personal ranking from higher-scoring same-width vectors for %s",
+    async (key) => {
+      vi.stubEnv("EMBEDDING_MODEL", key);
+      vi.stubEnv("EMBEDDING_SERVICE_URL", "http://embedding.test");
+      const owner = await repo.createUser({
+        email: `ranking-${randomUUID()}@example.com`
+      });
+      const engine = createMemoryEngine(repo);
+      const projectId = `mixed-${randomUUID()}`;
+      const valid = await captureProjectEvent(engine, owner.id, {
+        projectId,
+        content: "Indexed orchard note."
+      });
+      const other = await captureProjectEvent(engine, owner.id, {
+        projectId,
+        content: "Unrelated hills note."
+      });
+      const sources = await repo.listSourcesNeedingEmbeddings(500);
+      const peer = key === "qwen3-0.6b" ? "qwen3-0.6b-mlx-8bit" : "qwen3-0.6b";
+      for (const [event, modelKey, similarity] of [
+        [valid, key, 0.8],
+        [other, peer, 1]
+      ] as const) {
+        const model = resolveSupportedEmbeddingModelConfig(modelKey);
+        const source = sources.find((s) => s.sourceId === event.id);
+        expect(source).toBeDefined();
+        await repo.upsertSourceEmbedding({
+          source: source!,
+          model: model.key,
+          version: model.key,
+          modelArtifactHash: model.defaultArtifactSha256,
+          tokenizer: model.tokenizer,
+          dimensions: 1024,
+          inputTransform: model.inputTransform,
+          pooling: model.pooling,
+          normalization: model.normalization,
+          vector: [
+            similarity,
+            Math.sqrt(1 - similarity ** 2),
+            ...Array.from({ length: 1022 }, () => 0)
+          ]
+        });
+      }
+      const mock = mockEmbeddingQuery();
+      try {
+        const result = await engine.searchMemory({
+          requesterContext: { userId: owner.id },
+          query: "synthetic search",
+          scope: "personal",
+          searchDomain: "project",
+          projectId: projectScope(projectId),
+          retrievalStage: "fresh_pending_search",
+          strictLimit: true,
+          limit: 1
+        });
+        expect(mock).toHaveBeenCalled();
+        expect(result.results.map((item) => item.sourceId)).toEqual([valid.id]);
+      } finally {
+        mock.mockRestore();
+      }
+    }
+  );
 
   it("can inspect fresh embedded memory events before LCM nodes exist", async () => {
     const alice = await repo.createUser({
@@ -22799,6 +22920,22 @@ describeDb("memory repository visibility", () => {
       [helper.id]
     );
     expect(semanticRows.rows[0]?.count).toBe("0");
+    const pendingIds = async () =>
+      (
+        await repo.listPendingLcmDispatchScopes({ ownerUserId: alice.id })
+      ).flatMap((scope) => scope.pendingMemoryEventIds);
+    const pending = await pendingIds();
+    expect(pending).toHaveLength(1);
+    // Source metadata can identify approval activity before the event is refreshed.
+    const updated = await pool.query(
+      `update conversation_items ci
+       set metadata = ci.metadata || '{"toolEventKind":"approval_response"}'::jsonb
+       from memory_event_sources source
+       where source.memory_event_id = $1 and source.conversation_item_id = ci.id`,
+      [pending[0]]
+    );
+    expect(updated.rowCount).toBe(1);
+    expect(await pendingIds()).toEqual([]);
   });
 
   it("does not assign canonical content identity to transcript lifecycle rows", async () => {
@@ -24372,7 +24509,10 @@ describeDb("memory repository visibility", () => {
     }
   });
 
-  it("bundles complete agent turns across projection limits in source order", async () => {
+  const checkCompletedTurn = async (
+    sourceAdapterVersion: string,
+    terminal: string
+  ) => {
     const alice = await repo.createUser({
       email: `alice-complete-turn-${randomUUID()}@example.com`
     });
@@ -24457,17 +24597,17 @@ describeDb("memory repository visibility", () => {
           {
             sessionId: session.id,
             sourceKind: "codex",
-            sourceAdapterVersion: "codex-transcript-v1",
+            sourceAdapterVersion,
             sourceTransport: "transcript",
             externalSessionId: session.externalSessionId ?? undefined,
             externalThreadId: session.externalSessionId ?? undefined,
             externalTurnId: "turn-limit-1",
             sourceRecordType: "event_msg",
-            sourceEventType: "task_complete",
+            sourceEventType: terminal,
             sourceSequence: 4,
             rawJson: {
               type: "event_msg",
-              payload: { type: "task_complete", turn_id: "turn-limit-1" }
+              payload: { type: terminal, turn_id: "turn-limit-1" }
             },
             sourceHash: `complete-stop-${randomUUID()}`,
             idempotencyKey: `complete-stop-${randomUUID()}`,
@@ -24527,7 +24667,16 @@ describeDb("memory repository visibility", () => {
     expect(statuses.rows).toEqual([
       { projection_status: "projected", count: "4" }
     ]);
-  });
+  };
+
+  it.each([
+    ["codex-transcript-v1", "task_complete"],
+    ["codex-transcript-v2", "task_complete"],
+    ["codex-transcript-v2", "turn_aborted"]
+  ])(
+    "bundles complete agent turns across projection limits in source order (%s, %s)",
+    checkCompletedTurn
+  );
 
   it("does not seal agent turns on boundary changes or batch end", async () => {
     const alice = await repo.createUser({
@@ -30522,7 +30671,116 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
-  it("keeps delayed tool output names linked to the original call id", async () => {
+  it("accepts historical tool call IDs larger than a PostgreSQL index entry", async () => {
+    const user = await repo.createUser({
+      email: `long-call-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    // Use incompressible IDs so TOAST cannot hide an oversized index key.
+    const id = randomBytes(3200).toString("hex");
+    const [item] = await repo.createConversationItems(actor, {
+      items: [
+        {
+          sessionId: session.id,
+          sourceKind: "codex",
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import",
+          externalTurnId: randomUUID(),
+          sourceRecordType: "response_item",
+          sourceEventType: "function_call",
+          rawJson: { type: "response_item" },
+          sourceHash: randomUUID(),
+          idempotencyKey: randomUUID(),
+          metadata: { toolName: "example", toolCall: { kind: "call", id } }
+        }
+      ]
+    });
+    const result = await pool.query<{ call_id: string }>(
+      "select metadata #>> '{toolCall,id}' as call_id from conversation_items where id = $1",
+      [item!.id]
+    );
+    expect(result.rows).toEqual([{ call_id: id }]);
+  });
+
+  it("resolves reused historical tool call IDs within each session", async () => {
+    const owner = await repo.createUser({
+      email: `tool-names-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const names = ["first_tool", "second_tool"];
+    const sessions = [];
+    for (const name of names) {
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId: randomUUID(),
+        sourceRuntime: "codex",
+        idempotencyKey: randomUUID()
+      });
+      sessions.push(session.id);
+      const common = {
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        sourceRecordType: "response_item"
+      } as const;
+      await repo.createConversationItems(actor, {
+        items: [
+          {
+            ...common,
+            sourceSequence: 1,
+            sourceEventType: "function_call",
+            rawJson: {},
+            rawText: name,
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID(),
+            metadata: {
+              transcriptType: "function_call",
+              toolName: name,
+              toolCall: { kind: "call", id: "shared", input: {} }
+            }
+          },
+          {
+            ...common,
+            sourceSequence: 2,
+            sourceEventType: "function_call_output",
+            rawJson: { name: "fallback" },
+            rawText: "output",
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID(),
+            metadata: {
+              transcriptType: "function_call_output",
+              toolCall: { kind: "output", id: "shared", output: "result" }
+            }
+          }
+        ]
+      });
+    }
+    await pool.query(
+      `update conversation_items set projection_work_class = 'historical_import_backfill',
+       projection_status = case when source_sequence = 1 then 'projected' else 'pending' end
+       where session_id = any($1::uuid[])`,
+      [sessions]
+    );
+    await repo.projectPendingConversationItems(actor, {
+      limit: 10,
+      workClass: "historical_import_backfill"
+    });
+    const result = await pool.query<{ tool_name: string }>(
+      "select tool_name from tool_events where session_id = any($1::uuid[]) order by array_position($1::uuid[], session_id)",
+      [sessions]
+    );
+    expect(result.rows.map((row) => row.tool_name)).toEqual(names);
+  });
+
+  const checkToolOutput = async (
+    historical: boolean,
+    together = false,
+    canonical = false
+  ) => {
     const alice = await repo.createUser({
       email: `alice-projection-delayed-tool-${randomUUID()}@example.com`
     });
@@ -30535,97 +30793,186 @@ describeDb("memory repository visibility", () => {
       }
     );
     const callId = `call-delayed-${randomUUID()}`;
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "app_server",
-            sourceRecordType: "response_item",
-            sourceEventType: "function_call",
-            sourceSequence: 1,
-            rawJson: {
-              type: "response_item",
-              payload: {
-                type: "function_call",
-                call_id: callId,
-                name: "exec_command",
-                arguments: { cmd: "date -u +%s" }
-              }
-            },
-            rawText: "Tool call: exec_command",
-            sourceHash: `projection-delayed-tool-call-${randomUUID()}`,
-            idempotencyKey: `projection-delayed-tool-call-${randomUUID()}`,
-            metadata: {
-              transcriptType: "function_call",
-              toolName: "exec_command",
-              toolCall: {
-                kind: "call",
-                id: callId,
-                name: "exec_command",
-                input: { cmd: "date -u +%s" }
+    const project = async () => {
+      if (historical) {
+        await pool.query(
+          "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1 and projection_status = 'pending'",
+          [session.id]
+        );
+      }
+      const result = await repo.projectPendingConversationItems(
+        { userId: alice.id },
+        {
+          limit: together ? 10 : 1,
+          workClass: historical
+            ? "historical_import_backfill"
+            : "live_capture_projection"
+        }
+      );
+      expect(result.rawItemsScanned).toBeGreaterThan(0);
+      return result;
+    };
+    const addPair = async (callId: string, sequence: number) => {
+      const origin = (component: "tool_call" | "tool_result") => {
+        if (!canonical) return {};
+        const identity = {
+          externalThreadId: session.externalSessionId!,
+          externalTurnId: "turn",
+          stableItemId: callId,
+          component
+        };
+        return {
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import" as const,
+          externalThreadId: identity.externalThreadId,
+          externalTurnId: identity.externalTurnId,
+          canonicalStableItemId: callId,
+          canonicalItemKey: codexCanonicalConversationItemKey(identity),
+          observationComponent: component,
+          observationKind: "reconciliation" as const
+        };
+      };
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              sourceRecordType: "response_item",
+              sourceEventType: "function_call",
+              sourceSequence: sequence,
+              ...origin("tool_call"),
+              eventTime: "2026-04-01T12:00:00.000Z",
+              rawJson: {
+                type: "response_item",
+                payload: {
+                  type: "function_call",
+                  call_id: callId,
+                  name: "exec_command",
+                  arguments: { cmd: "date -u +%s" }
+                }
+              },
+              rawText: "Tool call: exec_command",
+              sourceHash: `projection-delayed-tool-call-${randomUUID()}`,
+              idempotencyKey: `projection-delayed-tool-call-${randomUUID()}`,
+              metadata: {
+                transcriptType: "function_call",
+                toolName: "exec_command",
+                toolCall: {
+                  kind: "call",
+                  id: callId,
+                  name: "exec_command",
+                  input: { cmd: "date -u +%s" }
+                }
               }
             }
-          }
-        ]
-      }
-    );
-    await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { limit: 1 }
-    );
+          ]
+        }
+      );
+      if (!together) {
+        await project();
 
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "app_server",
-            sourceRecordType: "response_item",
-            sourceEventType: "function_call_output",
-            sourceSequence: 2,
-            rawJson: {
-              type: "response_item",
-              payload: {
-                type: "function_call_output",
-                call_id: callId,
-                output: "1780026861"
-              }
-            },
-            rawText: "Tool output: 1780026861",
-            sourceHash: `projection-delayed-tool-output-${randomUUID()}`,
-            idempotencyKey: `projection-delayed-tool-output-${randomUUID()}`,
-            metadata: {
-              transcriptType: "function_call_output",
-              toolCall: {
-                kind: "output",
-                id: callId,
-                output: "1780026861"
+        expect(
+          (
+            await pool.query(
+              "select tool_name, tool_response from tool_events where session_id = $1",
+              [session.id]
+            )
+          ).rows
+        ).toEqual([{ tool_name: "exec_command", tool_response: null }]);
+      }
+
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              sourceRecordType: "response_item",
+              sourceEventType: "function_call_output",
+              sourceSequence: sequence + 1,
+              ...origin("tool_result"),
+              eventTime: "2026-04-01T12:00:02.000Z",
+              rawJson: {
+                type: "response_item",
+                payload: {
+                  type: "function_call_output",
+                  call_id: callId,
+                  output: "1780026861"
+                }
+              },
+              rawText: "Tool output: 1780026861",
+              sourceHash: `projection-delayed-tool-output-${randomUUID()}`,
+              idempotencyKey: `projection-delayed-tool-output-${randomUUID()}`,
+              metadata: {
+                transcriptType: "function_call_output",
+                toolCall: {
+                  kind: "output",
+                  id: callId,
+                  output: "1780026861"
+                }
               }
             }
-          }
-        ]
+          ]
+        }
+      );
+    };
+    await addPair(callId, 1);
+    const queries = vi.spyOn(pg.Client.prototype, "query");
+    try {
+      const projected = await project();
+      if (together) {
+        expect(projected.toolEventsCreated).toBe(1);
+        expect(projected.rawItemsScanned).toBe(2);
+        await pool.query(
+          "update conversation_items set projection_status = 'pending' where session_id = $1",
+          [session.id]
+        );
+        const statements = () =>
+          queries.mock.calls.map(([query]) => String(query).trim());
+        expect(
+          statements().some((sql) =>
+            /update tool_events t\s+set tool_response/i.test(sql)
+          )
+        ).toBe(true);
+        expect(statements()).not.toContain("rollback");
+        if (canonical) {
+          // A partial insert must not roll back unrelated evidence.
+          await addPair("fresh-" + callId, 3);
+          await historicalMessages({ userId: alice.id });
+        }
+        queries.mockClear();
+        const replay = await project();
+        expect(replay.toolEventsCreated).toBe(canonical ? 1 : 0);
+        if (canonical) {
+          expect(replay.rawItemsProjected).toBe(6);
+          expect(replay.memoryEventIds.length).toBeGreaterThanOrEqual(2);
+        }
+        expect(statements()).toContain(
+          "rollback to savepoint historical_tool_pairs"
+        );
+        expect(statements()).not.toContain("rollback");
       }
-    );
-    await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { limit: 1 }
-    );
+    } finally {
+      queries.mockRestore();
+    }
 
     const toolEvents = await pool.query<{
+      started_at: Date;
+      completed_at: Date;
       tool_name: string;
       tool_input: unknown;
       tool_response: unknown;
       transcript_item_id: string | null;
     }>(
       `
-        select tool_name, tool_input, tool_response, transcript_item_id
+        select started_at, completed_at, tool_name, tool_input, tool_response, transcript_item_id
         from tool_events
         where session_id = $1
         order by transcript_item_id asc nulls last, id asc
@@ -30633,13 +30980,283 @@ describeDb("memory repository visibility", () => {
       [session.id]
     );
 
-    expect(toolEvents.rows).toHaveLength(1);
+    expect(toolEvents.rows).toHaveLength(canonical ? 2 : 1);
     expect(toolEvents.rows[0]).toMatchObject({
+      started_at: new Date("2026-04-01T12:00:00.000Z"),
+      completed_at: new Date("2026-04-01T12:00:02.000Z"),
       tool_name: "exec_command",
       tool_input: { cmd: "date -u +%s" },
       tool_response: "1780026861"
     });
-    expect(toolEvents.rows[0]?.transcript_item_id).toBe("1");
+    expect(toolEvents.rows[0]?.transcript_item_id).toBe(
+      canonical ? `${callId}:tool_call` : "1"
+    );
+  };
+
+  it("keeps delayed tool output names linked to the original call id", () =>
+    checkToolOutput(false));
+  it("links delayed historical tool outputs across Projection transactions", () =>
+    checkToolOutput(true));
+  it("preserves historical call timing and output on same-pass Projection and replay", () =>
+    checkToolOutput(true, true));
+
+  it("batches canonical historical tool pairs and preserves their transcript identity", () =>
+    checkToolOutput(true, true, true));
+
+  it("preserves Memory Event fields through ordinary insert and Projection refresh", async () => {
+    const owner = await repo.createUser({
+      email: `event-fields-${randomUUID()}@example.test`
+    });
+    const actor = { userId: owner.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID()
+    });
+    const input = {
+      sessionId: session.id,
+      projectId: "field-mapping",
+      actor: "user" as const,
+      eventType: "captured" as const,
+      rawEventType: "user_message",
+      visibility: "personal" as const,
+      sourceRuntime: "codex" as const,
+      captureMethod: "transcript" as const,
+      idempotencyKey: `projection:field-mapping:${randomUUID()}`,
+      sourceHash: "initial-source-hash",
+      content: "Archive approval is required.",
+      sealReason: "turn_complete",
+      capturedAt: "2026-04-02T03:04:05.000Z",
+      sourceEventTime: "2026-04-01T01:02:03.000Z",
+      sourceSequence: 47,
+      metadata: {
+        includeInEmbedding: false,
+        includeInLcm: true,
+        projectionPolicyKey: "policy-initial",
+        projectionPolicyRevision: 12,
+        projectionVersion: "algorithm-initial"
+      }
+    };
+    const event = await repo.createMemoryEvent(actor, input);
+    const fields = async () =>
+      (
+        await pool.query<Record<string, unknown>>(
+          "select * from memory_events where id=$1",
+          [event.id]
+        )
+      ).rows[0];
+    expect(await fields()).toMatchObject({
+      actor_user_id: owner.id,
+      owner_user_id: owner.id,
+      visibility: "personal",
+      event_type: "captured",
+      source_runtime: "codex",
+      capture_method: "transcript",
+      session_id: session.id,
+      turn_id: null,
+      idempotency_key: input.idempotencyKey,
+      source_hash: input.sourceHash,
+      payload: {
+        actor: "user",
+        content: input.content,
+        metadata: input.metadata
+      },
+      token_count: expect.any(Number) as unknown,
+      seal_reason: input.sealReason,
+      captured_at: new Date(input.capturedAt),
+      source_event_time: new Date(input.sourceEventTime),
+      source_sequence: "47",
+      include_in_embedding: false,
+      include_in_lcm: true,
+      projection_policy_key: "policy-initial",
+      projection_policy_revision: "12",
+      projection_algorithm_version: "algorithm-initial",
+      token_counter: expect.any(String) as unknown
+    });
+    const refreshed = await repo.createMemoryEvent(actor, {
+      ...input,
+      sourceHash: "refreshed-source-hash",
+      sourceSequence: 53,
+      metadata: {
+        includeInEmbedding: true,
+        includeInLcm: false,
+        projectionPolicyKey: "policy-refreshed",
+        projectionPolicyRevision: 19,
+        projectionVersion: "algorithm-refreshed"
+      }
+    });
+    expect(refreshed.id).toBe(event.id);
+    expect(await fields()).toMatchObject({
+      source_hash: "refreshed-source-hash",
+      source_sequence: "53",
+      include_in_embedding: true,
+      include_in_lcm: false,
+      projection_policy_key: "policy-refreshed",
+      projection_policy_revision: "19",
+      projection_algorithm_version: "algorithm-refreshed"
+    });
+  });
+
+  const checkHistoricalReplay = async (
+    repository: MemorySourceRepository,
+    texts: string[]
+  ) => {
+    const owner = await repository.createUser({
+      email: `historical-replay-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = await repository.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex",
+      idempotencyKey: randomUUID()
+    });
+    await repository.createConversationItems(actor, {
+      items: texts.map((text, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        externalTurnId: `turn-${index}`,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "item/completed",
+        sourceSequence: index,
+        rawJson: {
+          method: "item/completed",
+          params: { item: { type: "userMessage", text } }
+        },
+        rawText: text,
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID(),
+        metadata: { transcriptType: "user_message" }
+      }))
+    });
+    const project = async () => {
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill', projection_status = 'pending' where session_id = $1",
+        [session.id]
+      );
+      const result = await repository.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      expect(result.rawItemsProjected).toBe(texts.length);
+      return (
+        await pool.query<{
+          id: string;
+          source_hash: string;
+          source_sequence: string | null;
+          source_order: number | null;
+          work_class: string | null;
+          dispatched_at: Date | null;
+          event_fields: Record<string, unknown>;
+        }>(
+          `select e.id, e.source_hash, ci.source_sequence, link.source_order,
+                job.work_class, job.dispatched_at,
+                to_jsonb(e) - 'updated_at' - 'payload' as event_fields
+         from memory_events e
+         left join memory_event_sources link on link.memory_event_id = e.id
+         left join conversation_items ci on ci.id = link.conversation_item_id
+         left join conversation_projection_processing_outbox job on job.event_id = e.id
+         where e.session_id = $1 order by ci.source_sequence`,
+          [session.id]
+        )
+      ).rows;
+    };
+    const initial = await project();
+    expect(initial).toHaveLength(texts.length);
+    for (const [index, row] of initial.entries()) {
+      expect(Number(row.source_sequence)).toBe(index);
+      expect(row).toMatchObject({
+        source_order: 0,
+        work_class: "historical_import_backfill",
+        dispatched_at: null
+      });
+      expect(row.event_fields).toMatchObject({
+        actor_user_id: owner.id,
+        owner_user_id: owner.id,
+        visibility: "personal",
+        event_type: "captured",
+        source_runtime: "codex",
+        capture_method: "api",
+        session_id: session.id,
+        token_count: expect.any(Number) as unknown,
+        include_in_embedding: true,
+        include_in_lcm: true,
+        token_counter: expect.any(String) as unknown
+      });
+    }
+    const replay = async () => {
+      await pool.query(
+        "update memory_events set source_hash = $2 where id = $1",
+        [initial[0]!.id, randomUUID()]
+      );
+      expect(await project()).toEqual(initial);
+    };
+    return { actor, initial, replay, project, session };
+  };
+
+  it("refreshes historical events without duplicating evidence or dispatch on replay", async () => {
+    const { replay } = await checkHistoricalReplay(repo, ["first", "second"]);
+    await replay();
+  });
+
+  it("commits fresh historical events with the page when a sibling is replayed", async () => {
+    const { initial, project, session } = await checkHistoricalReplay(repo, [
+      "existing",
+      "fresh"
+    ]);
+    await pool.query("delete from memory_events where id=$1", [initial[1]!.id]);
+    const mixed = await project();
+    expect(mixed).toHaveLength(2);
+    expect(mixed[0]).toEqual(initial[0]);
+    expect(mixed[1]!.id).not.toBe(initial[1]!.id);
+    const committed = await pool.query(
+      `select 1 from memory_events e
+       join conversation_items ci on ci.session_id=e.session_id and ci.xmin=e.xmin
+       join conversation_projection_processing_outbox o on o.event_id=e.id and o.xmin=e.xmin
+       where e.session_id=$1 and e.id=$2 and ci.projection_status='projected'`,
+      [session.id, mixed[1]!.id]
+    );
+    expect(committed.rowCount).toBe(2);
+  });
+
+  it("keeps historical event ciphertext attached to the right evidence across pages and replay", async () => {
+    await withPaidManagedCloudProfile(async () => {
+      const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+        Buffer.alloc(32, 11).toString("base64")
+      );
+      const repository = createMemorySourceRepository(pool, {
+        envelopeEncryptionProvider: provider
+      });
+      const texts = Array.from(
+        { length: 35 },
+        (_, i) => "private import " + i + " " + randomUUID()
+      );
+      const { actor, initial, replay } = await checkHistoricalReplay(
+        repository,
+        texts
+      );
+      const verifyCiphertext = async () => {
+        const stored = await pool.query<{ payload: Record<string, unknown> }>(
+          "select payload from memory_events where id=any($1::uuid[])",
+          [initial.map((r) => r.id)]
+        );
+        expect(stored.rows).toHaveLength(texts.length);
+        for (const { payload } of stored.rows) {
+          expect(payload.contentEncrypted).toBe(true);
+          expect(JSON.stringify(payload)).not.toContain("private import");
+        }
+        for (const [index, event] of initial.entries()) {
+          await expect(
+            repository.decryptAuthorizedEncryptedField(actor, provider, {
+              sourceTable: "memory_events",
+              sourceId: event.id,
+              sourceColumn: "payload"
+            })
+          ).resolves.toMatchObject({ plaintext: { content: texts[index] } });
+        }
+      };
+      await verifyCiphertext();
+      await replay();
+      await verifyCiphertext();
+    });
   });
 
   it("merges tool outputs that arrive before the matching call", async () => {
@@ -31278,6 +31895,198 @@ describeDb("memory repository visibility", () => {
     }
   );
 
+  it("notifies Personal Selection of both sessions when a source moves", async () => {
+    const user = await repo.createUser({
+      email: `move-${randomUUID()}@example.com`
+    });
+    const session = () =>
+      repo.createCapturedSession(
+        { userId: user.id },
+        {
+          externalSessionId: randomUUID(),
+          sourceRuntime: "codex"
+        }
+      );
+    const before = await session();
+    const after = await session();
+    const start = await pool.query<{ cursor: string }>(
+      "select coalesce(max(change_id),0)::text as cursor from personal_selection_changes where owner_user_id = $1",
+      [user.id]
+    );
+    const id = randomUUID();
+    await pool.query(
+      `insert into messages(id, session_id, owner_user_id, role, content, source_runtime, capture_method)
+       values ($1, $2, $3, 'user', 'example', 'codex', 'mcp')`,
+      [id, before.id, user.id]
+    );
+    await pool.query("update messages set session_id = $2 where id = $1", [
+      id,
+      after.id
+    ]);
+    await pool.query("update messages set content = content where id = $1", [
+      id
+    ]);
+    await pool.query("delete from messages where id = $1", [id]);
+    const changes = await pool.query<{ local_session_id: string }>(
+      `select local_session_id from personal_selection_changes
+       where owner_user_id = $1 and kind = 'source' and change_id > $2 order by change_id`,
+      [user.id, start.rows[0]!.cursor]
+    );
+    expect(changes.rows.map((row) => row.local_session_id)).toEqual([
+      before.id,
+      before.id,
+      after.id,
+      after.id
+    ]);
+  });
+
+  it("maintains historical session totals through concurrent edits and rollback", async () => {
+    const user = await repo.createUser({
+      email: `totals-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    const items = await repo.createConversationItems(actor, {
+      items: [0, 1].map((index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-transcript-v1",
+        sourceTransport: "historical_import" as const,
+        externalTurnId: randomUUID(),
+        sourceRecordType: "event_msg",
+        sourceEventType: "user_message",
+        rawJson: { index },
+        rawText: "example",
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const totals = async () =>
+      (
+        await pool.query<{ rows: number; bytes: number }>(
+          "select pending_rows::int as rows, pending_bytes::int as bytes from historical_projection_backlog where session_id = $1",
+          [session.id]
+        )
+      ).rows;
+    const [initial] = await totals();
+    if (!initial) throw new Error("Expected historical backlog");
+    expect(initial.rows).toBe(2);
+    await Promise.all(
+      items.map((item) =>
+        pool.query(
+          "update conversation_items set raw_text = raw_text || 'abc' where id = $1",
+          [item.id]
+        )
+      )
+    );
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query(
+        "update conversation_items set projection_status = 'projected' where session_id = $1",
+        [session.id]
+      );
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+    expect(await totals()).toEqual([{ rows: 2, bytes: initial.bytes + 6 }]);
+    await pool.query(
+      "update conversation_items set projection_status = 'projected' where session_id = $1",
+      [session.id]
+    );
+    expect(await totals()).toEqual([]);
+  });
+
+  it.each([
+    "admission tie",
+    "invalidated session",
+    "parked turn",
+    "sessionless"
+  ])(
+    "keeps historical session prefix selection in order: %s",
+    async (scenario) => {
+      const user = await repo.createUser({
+        email: `historical-prefix-${randomUUID()}@example.com`
+      });
+      const actor = { userId: user.id };
+      const add = async (day: number, minute: number, parked = false) => {
+        const externalSessionId = randomUUID();
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId,
+          sourceRuntime: "codex"
+        });
+        const type = parked ? "agent_message" : "user_message";
+        const message = `Message ${day}`;
+        const [item] = await repo.createConversationItems(actor, {
+          items: [
+            {
+              sessionId: session.id,
+              externalSessionId,
+              externalTurnId: randomUUID(),
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-transcript-v1",
+              sourceTransport: "historical_import",
+              sourceRecordType: "event_msg",
+              sourceEventType: type,
+              eventTime: parked
+                ? new Date().toISOString()
+                : `2026-08-${day}T00:00:00Z`,
+              importObservedAt: `2026-09-01T00:0${minute}:00Z`,
+              rawJson: { type: "event_msg", payload: { type, message } },
+              rawText: message,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              metadata: { transcriptType: type }
+            }
+          ]
+        });
+        if (!item) throw new Error("Expected a historical item");
+        return { sessionId: session.id, itemId: item.id };
+      };
+      const first = await add(22, 0, scenario === "parked turn");
+      const next = await add(21, scenario === "admission tie" ? 0 : 1);
+      const last = await add(20, 2);
+      const limit = scenario === "invalidated session" ? 2 : 1;
+      const project = () =>
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          maxBytes: scenario === "parked turn" ? 1 : undefined,
+          limit
+        });
+      if (scenario === "sessionless") {
+        // The earlier sessionless item must take precedence over the prefix.
+        await pool.query(
+          "update conversation_items set session_id = null where id = $1",
+          [first.itemId]
+        );
+      } else if (scenario === "invalidated session") {
+        await pool.query(
+          "update sessions set invalidated_at = now() where id = $1",
+          [first.sessionId]
+        );
+      } else if (scenario === "parked turn") {
+        expect(await project()).toMatchObject({
+          rawItemsProjected: 0,
+          rawItemsNewlyWaitingForAgentSeal: 1
+        });
+      }
+      expect(await project()).toMatchObject({ rawItemsProjected: limit });
+      const projected = await pool.query<{ id: string }>(
+        "select id from conversation_items where owner_user_id = $1 and projection_status = 'projected' order by import_observed_at",
+        [user.id]
+      );
+      expect(projected.rows.map((row) => row.id)).toEqual(
+        scenario === "sessionless"
+          ? [first.itemId]
+          : [next.itemId, last.itemId].slice(0, limit)
+      );
+    }
+  );
+
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({
       email: `alice-oversized-first-${randomUUID()}@example.com`
@@ -31423,6 +32232,91 @@ describeDb("memory repository visibility", () => {
       "projected",
       "pending"
     ]);
+  });
+
+  it("keeps historical backlog bytes exact across edits, invalidation, retry and removal", async () => {
+    const user = await repo.createUser({
+      email: `backlog-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    const items = await repo.createConversationItems(actor, {
+      items: [0, 1].map((index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-transcript-v1",
+        sourceTransport: "historical_import" as const,
+        externalTurnId: randomUUID(),
+        sourceRecordType: "event_msg",
+        sourceEventType: "user_message",
+        rawJson: { index },
+        rawText: "example",
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const [first, second] = items;
+    if (!first || !second) throw new Error("Expected two historical items");
+    const check = async (rows: number) => {
+      const result = await pool.query<{ bytes: string }>(
+        `
+        select coalesce(sum(octet_length(ci.raw_json::text) + octet_length(coalesce(ci.raw_text, ''))
+          + octet_length(coalesce(ci.transport_chunk_text, ''))),0)::text as bytes
+        from conversation_items ci left join sessions s on ci.session_id = s.id
+        where ci.owner_user_id = $1 and ci.projection_work_class = 'historical_import_backfill'
+          and ci.projection_status in ('pending','error') and ci.memory_excluded_at is null
+          and ci.personal_deleted_at is null and s.invalidated_at is null and s.personal_deleted_at is null
+      `,
+        [user.id]
+      );
+      expect(await repo.getConversationProjectionBacklog()).toMatchObject({
+        historicalImportRows: rows,
+        historicalImportBytes: Number(result.rows[0]?.bytes)
+      });
+      expect(
+        await repo.listConversationProjectionActors({
+          workClass: "historical_import_backfill"
+        })
+      ).toEqual(rows > 0 ? [actor] : []);
+    };
+    await check(2);
+    await pool.query(
+      "update conversation_items set raw_text = $2, projection_status = 'error' where id = $1",
+      [first.id, "retry \u00e9"]
+    );
+    await check(2);
+    await pool.query(
+      "update sessions set invalidated_at = now() where id = $1",
+      [session.id]
+    );
+    await check(0);
+    await pool.query(
+      "update sessions set invalidated_at = null where id = $1",
+      [session.id]
+    );
+    await pool.query(
+      "update conversation_items set memory_excluded_at = now() where id = $1",
+      [second.id]
+    );
+    await check(1);
+    await pool.query(
+      "update conversation_items set session_id = null where id = $1",
+      [first.id]
+    );
+    await check(1);
+    await pool.query(
+      "update conversation_items set memory_excluded_at = null where id = $1",
+      [second.id]
+    );
+    await check(2);
+    await pool.query(
+      "delete from conversation_items where owner_user_id = $1",
+      [user.id]
+    );
+    await check(0);
   });
 
   it("leaves live rows waiting for an agent seal out of live projection pressure", async () => {
@@ -32080,68 +32974,848 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
-  it("persists Projection processing until queue dispatch is acknowledged", async () => {
-    const alice = await repo.createUser({
-      email: `alice-projection-outbox-${randomUUID()}@example.com`
+  it.each(["local", "remote"])(
+    "persists Projection processing until %s queue dispatch is acknowledged",
+    async (backend) => {
+      const alice = await repo.createUser({
+        email: `alice-projection-outbox-${randomUUID()}@example.com`
+      });
+      const session = await repo.createCapturedSession(
+        { userId: alice.id },
+        {
+          externalSessionId: `projection-outbox-${randomUUID()}`,
+          sourceRuntime: "codex",
+          idempotencyKey: `projection-outbox-${randomUUID()}`
+        }
+      );
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "historical_import",
+              externalTurnId: "outbox-turn",
+              sourceRecordType: "app_server_notification",
+              sourceEventType: "item/completed",
+              rawJson: {
+                method: "item/completed",
+                params: {
+                  item: { type: "userMessage", text: "Durable outbox" }
+                }
+              },
+              rawText: "Durable outbox",
+              sourceHash: `outbox-${randomUUID()}`,
+              idempotencyKey: `outbox-${randomUUID()}`,
+              metadata: { transcriptType: "user_message" }
+            }
+          ]
+        }
+      );
+
+      if (backend === "local") {
+        const cleanup = await installRejectingTrigger({
+          sqlState: "57014",
+          table: "conversation_items",
+          operation: "update",
+          predicate: `new.session_id = '${session.id}' and new.projection_status = 'projected'`
+        });
+        try {
+          await expect(
+            repo.projectPendingConversationItems(
+              { userId: alice.id },
+              { workClass: "historical_import_backfill", limit: 10 }
+            )
+          ).rejects.toThrow("repository test failure injection");
+          const state = await pool.query(
+            `select projection_status,
+              (select count(*)::int from memory_events where session_id=$1) as events,
+              (select count(*)::int from conversation_projection_processing_outbox where owner_user_id=$2) as jobs
+              from conversation_items where session_id=$1`,
+            [session.id, alice.id]
+          );
+          expect(state.rows).toEqual([
+            { projection_status: "pending", events: 0, jobs: 0 }
+          ]);
+        } finally {
+          await cleanup();
+        }
+      }
+      const projection = await repo.projectPendingConversationItems(
+        { userId: alice.id },
+        { workClass: "historical_import_backfill", limit: 10 }
+      );
+      const pending =
+        await repo.listPendingConversationProjectionProcessing(10);
+
+      expect(pending).toEqual([
+        {
+          eventId: projection.memoryEventIds[0],
+          userId: alice.id,
+          visibility: "personal",
+          workClass: "historical_import_backfill",
+          includeInEmbedding: true,
+          includeInLcm: true,
+          sourceEventTime: null
+        }
+      ]);
+      if (backend === "local") {
+        const job = {
+          queueName: "memory-embed",
+          jobName: "embed-source",
+          jobKey: `projection-embed-${projection.memoryEventIds[0]}`,
+          data: { sourceId: projection.memoryEventIds[0] },
+          priority: 20,
+          maxAttempts: 5,
+          backoffMs: 10_000
+        };
+        const queued = async () =>
+          (
+            await pool.query<{ status: string }>(
+              "select status from local_work_queue where job_key = $1",
+              [job.jobKey]
+            )
+          ).rows;
+        await expect(
+          dispatchLocalProjectionJobs(pool, projection.memoryEventIds, [
+            job,
+            { ...job, jobKey: randomUUID(), priority: -1 }
+          ])
+        ).rejects.toMatchObject({ code: "23514" });
+        expect(await queued()).toEqual([]);
+        expect(
+          await repo.listPendingConversationProjectionProcessing(10)
+        ).toEqual(pending);
+        await dispatchLocalProjectionJobs(pool, projection.memoryEventIds, [
+          job,
+          job
+        ]);
+        await dispatchLocalProjectionJobs(pool, projection.memoryEventIds, [
+          job
+        ]);
+        expect(await queued()).toEqual([{ status: "pending" }]);
+        const needsRecovery = async (localProjectionQueue?: string) =>
+          (
+            await repo.listSourcesNeedingEmbeddings(100, {
+              localProjectionQueue
+            })
+          ).some((source) => source.sourceId === projection.memoryEventIds[0]);
+        expect(await needsRecovery(job.queueName)).toBe(false);
+        expect(await needsRecovery()).toBe(true);
+        await pool.query(
+          "update local_work_queue set status = 'failed', failed_at = now() where job_key = $1",
+          [job.jobKey]
+        );
+        expect(await needsRecovery(job.queueName)).toBe(true);
+      } else {
+        await expect(
+          repo.markConversationProjectionProcessingDispatched(
+            projection.memoryEventIds
+          )
+        ).resolves.toBe(1);
+      }
+      await expect(
+        repo.listPendingConversationProjectionProcessing(10)
+      ).resolves.toEqual([]);
+    }
+  );
+
+  const historicalMessages = async (existing?: { userId: string }) => {
+    const actor = existing ?? {
+      userId: (
+        await repo.createUser({ email: `batch-${randomUUID()}@example.com` })
+      ).id
+    };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex",
+      idempotencyKey: randomUUID()
     });
-    const session = await repo.createCapturedSession(
-      { userId: alice.id },
-      {
-        externalSessionId: `projection-outbox-${randomUUID()}`,
-        sourceRuntime: "codex",
-        idempotencyKey: `projection-outbox-${randomUUID()}`
-      }
+    await repo.createConversationItems(actor, {
+      items: ["accepted", "rejected"].map((text, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        externalTurnId: `turn-${index}`,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "item/completed",
+        sourceSequence: index,
+        rawJson: {
+          method: "item/completed",
+          params: { item: { type: "userMessage", text } }
+        },
+        rawText: text,
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID(),
+        metadata: { transcriptType: "user_message" }
+      }))
+    });
+    await pool.query(
+      "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1",
+      [session.id]
     );
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "historical_import",
-            externalTurnId: "outbox-turn",
-            sourceRecordType: "app_server_notification",
-            sourceEventType: "item/completed",
-            rawJson: {
-              method: "item/completed",
-              params: { item: { type: "userMessage", text: "Durable outbox" } }
-            },
-            rawText: "Durable outbox",
-            sourceHash: `outbox-${randomUUID()}`,
-            idempotencyKey: `outbox-${randomUUID()}`,
-            metadata: { transcriptType: "user_message" }
-          }
-        ]
-      }
-    );
+    return { actor, session };
+  };
 
-    const projection = await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { workClass: "historical_import_backfill", limit: 10 }
+  it("preserves existing message identity when historical Projection mixes replay and new input", async () => {
+    const { actor, session } = await historicalMessages();
+    const workClass = "historical_import_backfill" as const;
+    const first = await repo.projectPendingConversationItems(actor, {
+      workClass,
+      limit: 1
+    });
+    expect(first.messagesCreated).toBe(1);
+    const read = async () =>
+      (
+        await pool.query<{ id: string; content: string }>(
+          "select id,content from messages where session_id=$1 order by content",
+          [session.id]
+        )
+      ).rows;
+    const [original] = await read();
+    await pool.query(
+      "update conversation_items set projection_status='pending' where session_id=$1",
+      [session.id]
     );
-    const pending = await repo.listPendingConversationProjectionProcessing(10);
-
-    expect(pending).toEqual([
-      {
-        eventId: projection.memoryEventIds[0],
-        userId: alice.id,
-        visibility: "personal",
-        workClass: "historical_import_backfill",
-        includeInEmbedding: true,
-        includeInLcm: true,
-        sourceEventTime: null
-      }
+    const replay = await repo.projectPendingConversationItems(actor, {
+      workClass
+    });
+    expect(replay.messagesCreated).toBe(1);
+    expect(await read()).toEqual([
+      original,
+      expect.objectContaining({ content: "rejected" })
     ]);
-    await expect(
-      repo.markConversationProjectionProcessingDispatched(
-        projection.memoryEventIds
+  });
+
+  it.each(["57014", "40P01", "55P03"] as const)(
+    "keeps a historical page pending after a transient write failure (%s)",
+    async (sqlState) => {
+      const { actor, session } = await historicalMessages();
+      const cleanup = await installRejectingTrigger({
+        table: "messages",
+        operation: "insert",
+        sqlState,
+        predicate: `new.session_id = '${session.id}' and new.content = 'rejected'`
+      });
+      try {
+        await expect(
+          repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill"
+          })
+        ).rejects.toMatchObject({ code: sqlState });
+        const states = await pool.query(
+          "select projection_status from conversation_items where session_id = $1",
+          [session.id]
+        );
+        expect(states.rows).toEqual([
+          { projection_status: "pending" },
+          { projection_status: "pending" }
+        ]);
+        expect(
+          (
+            await pool.query(
+              "select id from memory_events where session_id=$1",
+              [session.id]
+            )
+          ).rows
+        ).toEqual([]);
+      } finally {
+        await cleanup();
+      }
+      expect(
+        (
+          await repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill"
+          })
+        ).rawItemsProjected
+      ).toBe(2);
+    }
+  );
+
+  const waitForWaiter = async (pid: number) =>
+    vi.waitFor(
+      async () => {
+        const waiting = await pool.query<{ pid: number }>(
+          "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+          [pid]
+        );
+        expect(waiting.rowCount).toBeGreaterThan(0);
+        return waiting.rows[0]!.pid;
+      },
+      { timeout: 3000 }
+    );
+
+  it("accounts for historical event encryption before admitting another turn", async () => {
+    const { actor, session } = await historicalMessages();
+    const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+      Buffer.alloc(32, 11).toString("base64")
+    );
+    let now = Date.now();
+    const repository = createMemorySourceRepository(pool, {
+      envelopeEncryptionProvider: {
+        ...provider,
+        encrypt(input) {
+          if (input.provenance.sourceTable === "memory_events") now += 101;
+          return provider.encrypt(input);
+        }
+      }
+    });
+    const pass = () =>
+      repository.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        maxRuntimeMs: 100
+      });
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const first = await pass();
+      expect(first.rawItemsProjected).toBe(1);
+      expect(first.memoryEventIds).toHaveLength(1);
+      const statuses = await pool.query(
+        "select projection_status from conversation_items where session_id=$1 order by source_sequence",
+        [session.id]
+      );
+      expect(statuses.rows).toEqual([
+        { projection_status: "projected" },
+        { projection_status: "pending" }
+      ]);
+      const second = await pass();
+      expect(second.rawItemsProjected).toBe(1);
+      expect(second.memoryEventIds).toHaveLength(1);
+      expect(second.memoryEventIds).not.toEqual(first.memoryEventIds);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("honors the historical deadline when the first actionable turn is locked", async () => {
+    const actor = {
+      userId: (
+        await repo.createUser({
+          email: `parked-${randomUUID()}@example.com`
+        })
+      ).id
+    };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex-cli"
+    });
+    await repo.createConversationItems(actor, {
+      items: ["agent_message", "agent_message", "user_message"].map(
+        (type, index) => ({
+          sessionId: session.id,
+          sourceKind: "codex",
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import" as const,
+          externalTurnId: `turn-${index}`,
+          sourceRecordType: "event_msg",
+          sourceEventType: type,
+          sourceSequence: index,
+          eventTime: new Date(Date.now() - 60000 + index).toISOString(),
+          rawJson: {
+            type: "event_msg",
+            payload: { type, message: `turn ${index}` }
+          },
+          rawText: `turn ${index}`,
+          sourceHash: randomUUID(),
+          idempotencyKey: randomUUID(),
+          metadata: { transcriptType: type }
+        })
       )
-    ).resolves.toBe(1);
-    await expect(
-      repo.listPendingConversationProjectionProcessing(10)
-    ).resolves.toEqual([]);
+    });
+    await pool.query(
+      "update conversation_items set agent_seal_waiting_at=now() where session_id=$1 and source_sequence < 2",
+      [session.id]
+    );
+    const blocker = await pool.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query(
+        "select id from conversation_items where session_id=$1 and source_sequence=2 for update",
+        [session.id]
+      );
+      const start = Date.now();
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValueOnce(start)
+        .mockReturnValue(start + 101);
+      try {
+        const pass = await repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          maxRuntimeMs: 100
+        });
+        expect(pass.rawItemsWaitingForAgentSeal).toBe(1);
+      } finally {
+        clock.mockRestore();
+      }
+      const parked = await pool.query(
+        "select id from conversation_items where session_id=$1 and agent_seal_waiting_at is not null",
+        [session.id]
+      );
+      expect(parked.rowCount).toBe(2);
+    } finally {
+      await blocker.query("rollback");
+      blocker.release();
+    }
+  });
+
+  it.each(["session", "source"] as const)(
+    "commits earlier historical work without waiting for a later %s lock",
+    async (resource) => {
+      const { actor, session } = await historicalMessages();
+      const second = await historicalMessages(actor);
+      await pool.query(
+        `update conversation_items
+         set import_observed_at = case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end
+         where owner_user_id=$2`,
+        [session.id, actor.userId]
+      );
+      // Seal reconciliation must also leave the deferred unit untouched.
+      await pool.query(
+        "update conversation_items set agent_seal_waiting_at=now() where session_id=$1",
+        [second.session.id]
+      );
+      const blocker = await pool.connect();
+      let pass: Promise<unknown> | undefined;
+      try {
+        await blocker.query("begin");
+        await blocker.query(
+          resource === "session"
+            ? "select id from sessions where id=$1 for update"
+            : "select id from conversation_items where session_id=$1 for update",
+          [second.session.id]
+        );
+        pass = repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          maxRuntimeMs: 500
+        });
+        const finished = vi.fn();
+        void pass.then(finished, finished);
+        await vi.waitFor(() => expect(finished).toHaveBeenCalled(), {
+          timeout: 3000
+        });
+        await expect(pass).resolves.toMatchObject({ rawItemsProjected: 2 });
+        const pending = await pool.query(
+          "select session_id, agent_seal_waiting_at is not null as parked from conversation_items where owner_user_id=$1 and projection_status='pending'",
+          [actor.userId]
+        );
+        expect(pending.rows).toEqual([
+          { session_id: second.session.id, parked: true },
+          { session_id: second.session.id, parked: true }
+        ]);
+      } finally {
+        await blocker.query("rollback");
+        blocker.release();
+        await pass;
+      }
+      expect(
+        (
+          await repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill",
+            maxRuntimeMs: 500
+          })
+        ).rawItemsProjected
+      ).toBe(2);
+    }
+  );
+
+  it.each(["publication", "exclusion"] as const)(
+    "allows concurrent %s to finish before historical Projection locks its dependencies",
+    async (operation) => {
+      const { actor, session } = await historicalMessages();
+      const second = await historicalMessages(actor);
+      const client = await pool.connect();
+      let pass: Promise<unknown> | undefined;
+      try {
+        await client.query("begin");
+        // Reproduce the lock taken by PDS close or a source exclusion.
+        const locked = await client.query<{ pid: number }>(
+          operation === "publication"
+            ? "select pg_backend_pid() as pid from sessions where id=$1 for update"
+            : "select pg_backend_pid() as pid from conversation_items where session_id=$1 for update",
+          [second.session.id]
+        );
+        pass = repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill"
+        });
+        await waitForWaiter(locked.rows[0]!.pid);
+        if (operation === "publication") {
+          const raw = await client.query(
+            "select id from conversation_items where session_id=$1 order by source_sequence for update nowait",
+            [second.session.id]
+          );
+          expect(raw.rowCount).toBe(2);
+        } else {
+          await client.query("set local lock_timeout = '500ms'");
+          await client.query(
+            "update conversation_items set memory_excluded_at=now() where session_id=$1",
+            [second.session.id]
+          );
+        }
+        await client.query("commit");
+      } finally {
+        await client.query("rollback");
+        client.release();
+        await pass;
+      }
+      const counts = await pool.query(
+        "select session_id, count(*)::int as n from messages where session_id=any($1::uuid[]) group by session_id",
+        [[session.id, second.session.id]]
+      );
+      expect(counts.rows).toContainEqual({ session_id: session.id, n: 2 });
+      expect(counts.rows).toHaveLength(operation === "publication" ? 2 : 1);
+    }
+  );
+
+  it("lets Approval Activity correction finish alongside a multi-session historical pass", async () => {
+    const { actor, session } = await historicalMessages();
+    const second = await historicalMessages(actor);
+    await pool.query(
+      `update conversation_items
+         set import_observed_at = case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end,
+             metadata = case when session_id=$2 then metadata || '{"providerApprovalKind":"approval_request"}'::jsonb else metadata end
+       where owner_user_id=$3`,
+      [session.id, second.session.id, actor.userId]
+    );
+    const blocker = await pool.connect();
+    const tasks: Promise<unknown>[] = [];
+    try {
+      await blocker.query("begin");
+      // Pause Projection while it holds the shared correction lock.
+      const locked = await blocker.query<{ pid: number }>(
+        "select pg_backend_pid() as pid from conversation_items where session_id=$1 for update",
+        [session.id]
+      );
+      tasks.push(
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill"
+        })
+      );
+      const projecting = await waitForWaiter(locked.rows[0]!.pid);
+      tasks.push(
+        correctApprovalActivity(pool, { sessionId: second.session.id })
+      );
+      await waitForWaiter(projecting);
+    } finally {
+      await blocker.query("rollback");
+      blocker.release();
+      await Promise.allSettled(tasks);
+    }
+    await Promise.all(tasks);
+    const excluded = await pool.query(
+      "select id from conversation_items where session_id=$1 and memory_excluded_at is not null",
+      [second.session.id]
+    );
+    expect(excluded.rowCount).toBe(2);
+    expect(
+      (
+        await pool.query(
+          "select 1 from historical_projection_backlog where owner_user_id=$1",
+          [actor.userId]
+        )
+      ).rowCount
+    ).toBe(0);
+  });
+
+  const observeMessageInserts = (
+    client: pg.Client | pg.Pool,
+    onInsert: (values: readonly unknown[]) => void
+  ) => {
+    // Keep both the promise and callback overloads of pg.query intact.
+    const target = client as { query: (...args: unknown[]) => unknown };
+    const original = target.query;
+    return vi.spyOn(target, "query").mockImplementation(function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      const [query, params] = args as [string | pg.QueryConfig, unknown?];
+      const { text, values } =
+        typeof query === "string" ? { text: query, values: params } : query;
+      if (/insert into messages/i.test(text)) {
+        onInsert(Array.isArray(values) ? values : []);
+      }
+      return original.apply(this, args);
+    });
+  };
+
+  it("leaves healthy items pending when the driver disconnects during historical fallback", async () => {
+    const { actor, session } = await historicalMessages();
+    await pool.query(
+      "update conversation_items set projection_status='error' where session_id=$1 and source_sequence=1",
+      [session.id]
+    );
+    const query = observeMessageInserts(pool, () => {
+      throw new Error("Connection terminated unexpectedly");
+    });
+    try {
+      await expect(
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill"
+        })
+      ).rejects.toThrow("Connection terminated unexpectedly");
+    } finally {
+      query.mockRestore();
+    }
+    const { rows } = await pool.query(
+      "select projection_status from conversation_items where session_id=$1 and source_sequence=0",
+      [session.id]
+    );
+    expect(rows).toEqual([{ projection_status: "pending" }]);
+  });
+
+  it("isolates out-of-range historical usage before writing later messages", async () => {
+    const { actor, session } = await historicalMessages();
+    await pool.query(
+      `update conversation_items
+       set raw_json = '{"type":"token_count","total_tokens":2147483648}'::jsonb,
+           source_event_type='token_count', source_record_type='token_count',
+           metadata='{"transcriptType":"token_count"}'::jsonb
+       where session_id=$1 and source_sequence=0`,
+      [session.id]
+    );
+    const written = vi.fn();
+    const query = observeMessageInserts(pg.Client.prototype, (values) => {
+      if (values.includes("rejected")) written();
+    });
+    try {
+      await repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      const statuses = await pool.query(
+        "select projection_status from conversation_items where session_id=$1 order by source_sequence",
+        [session.id]
+      );
+      expect(statuses.rows).toEqual([
+        { projection_status: "error" },
+        { projection_status: "projected" }
+      ]);
+      expect(written).toHaveBeenCalledOnce();
+    } finally {
+      query.mockRestore();
+    }
+  });
+
+  it("advances past a slow historical failure on the next pass", async () => {
+    const { actor, session } = await historicalMessages();
+    const cleanup = await installRejectingTrigger({
+      table: "messages",
+      operation: "insert",
+      predicate: `new.session_id = '${session.id}' and new.content = 'accepted'`
+    });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    // Charge each attempt on the first message 60% of the pass budget.
+    const query = observeMessageInserts(pg.Client.prototype, (values) => {
+      if (values.includes("accepted")) now += 60;
+    });
+    const pass = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        maxRuntimeMs: 100
+      });
+    try {
+      expect((await pass()).rawItemsProjected).toBe(0);
+      const retry = await pass();
+      expect(retry.rawItemsProjected).toBe(1);
+      expect(retry.memoryEventIds).toHaveLength(1);
+      expect(
+        (
+          await pool.query(
+            "select projection_status from conversation_items where session_id=$1 order by source_sequence",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([
+        { projection_status: "error" },
+        { projection_status: "projected" }
+      ]);
+    } finally {
+      query.mockRestore();
+      clock.mockRestore();
+      await cleanup();
+    }
+  });
+
+  it("locks historical counters in session order even when newer sessions sort first by ID", async () => {
+    const { actor, session } = await historicalMessages();
+    const second = await historicalMessages(actor);
+    const [low, high] = [session.id, second.session.id].sort();
+    await pool.query(
+      "update conversation_items set import_observed_at=case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end where owner_user_id=$2",
+      [high, actor.userId]
+    );
+    const correction = await pool.connect();
+    let pass: Promise<unknown> | undefined;
+    try {
+      await correction.query("begin");
+      const locked = await correction.query<{ pid: number }>(
+        "select pg_backend_pid() as pid from historical_projection_backlog where session_id=$1 for update",
+        [low]
+      );
+      pass = repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      await vi.waitFor(
+        async () => {
+          const waiting = await pool.query(
+            "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+            [locked.rows[0]!.pid]
+          );
+          expect(waiting.rowCount).toBeGreaterThan(0);
+        },
+        { timeout: 3000 }
+      );
+      // A correction holding the lower key must be able to finish without a cycle.
+      const upper = await correction.query(
+        "select 1 from historical_projection_backlog where session_id=$1 for update nowait",
+        [high]
+      );
+      expect(upper.rowCount).toBe(1);
+    } finally {
+      await correction.query("rollback");
+      correction.release();
+      await pass;
+    }
+    expect(
+      (
+        await pool.query(
+          "select 1 from historical_projection_backlog where owner_user_id=$1",
+          [actor.userId]
+        )
+      ).rows
+    ).toEqual([]);
+  });
+
+  it("isolates a failed historical message without duplicating the successful evidence", async () => {
+    const { actor, session } = await historicalMessages();
+    const cleanup = await installRejectingTrigger({
+      table: "messages",
+      operation: "insert",
+      predicate: `new.session_id = '${session.id}' and new.content = 'rejected'`
+    });
+    try {
+      const result = await repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      expect(result.rawItemsProjected).toBe(1);
+      expect(result.memoryEventIds).toHaveLength(1);
+      expect(
+        (
+          await pool.query(
+            "select projection_status from conversation_items where session_id = $1 order by source_sequence",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([
+        { projection_status: "projected" },
+        { projection_status: "error" }
+      ]);
+      expect(
+        (
+          await pool.query(
+            "select content from messages where session_id = $1",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([{ content: "accepted" }]);
+      expect(
+        (
+          await pool.query(
+            "select id from memory_events where session_id = $1",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([{ id: result.memoryEventIds[0] }]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("isolates a persistent rejection of a deferred historical status write", async () => {
+    const { actor, session } = await historicalMessages();
+    const cleanup = await installRejectingTrigger({
+      table: "conversation_items",
+      operation: "update",
+      predicate: `new.session_id = '${session.id}' and new.source_sequence = 0 and new.projection_status = 'projected'`
+    });
+    const project = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+    try {
+      expect((await project()).rawItemsProjected).toBe(1);
+      expect((await project()).rawItemsProjected).toBe(0);
+      const { rows } = await pool.query(
+        `select projection_status from conversation_items where session_id=$1 order by source_sequence`,
+        [session.id]
+      );
+      expect(rows).toEqual([
+        { projection_status: "error" },
+        { projection_status: "projected" }
+      ]);
+      const healthy = await pool.query(
+        `select me.id
+         from conversation_items ci
+         join memory_event_sources mes on mes.conversation_item_id=ci.id
+         join memory_events me on me.id=mes.memory_event_id
+         join conversation_projection_processing_outbox o on o.event_id=me.id
+         where ci.session_id=$1 and ci.source_sequence=1`,
+        [session.id]
+      );
+      expect(healthy.rowCount).toBe(1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("orders conflicting dispatch locks without changing first admission order", async () => {
+    const prefix = randomUUID();
+    const job = (key: string) => ({
+      queueName: "memory-embed",
+      jobName: "embed-source",
+      jobKey: prefix + key,
+      data: {},
+      priority: 20,
+      maxAttempts: 5,
+      backoffMs: 10_000
+    });
+    const jobs = [job("z"), job("a")];
+    await dispatchLocalProjectionJobs(pool, [], jobs);
+    const keys = jobs.map((j) => j.jobKey);
+    const recovery = await pool.connect();
+    let fresh: Promise<void> | undefined;
+    try {
+      await recovery.query("begin");
+      const lock = await recovery.query<{ pid: number }>(
+        "select pg_backend_pid() as pid from local_work_queue where job_key=$1 for update",
+        [keys[1]]
+      );
+      fresh = dispatchLocalProjectionJobs(pool, [], jobs);
+      await vi.waitFor(
+        async () => {
+          const waiters = await pool.query(
+            "select 1 from pg_stat_activity where $1=any(pg_blocking_pids(pid))",
+            [lock.rows[0]!.pid]
+          );
+          expect(waiters.rowCount).toBeGreaterThan(0);
+        },
+        { timeout: 3000 }
+      );
+      await recovery.query("set local lock_timeout = '250ms'");
+      await dispatchLocalProjectionJobs(recovery, [], [...jobs].reverse());
+      await recovery.query("commit");
+    } finally {
+      await recovery.query("rollback");
+      recovery.release();
+      await fresh;
+    }
+    const rows = await pool.query<{ job_key: string }>(
+      "select job_key from local_work_queue where job_key=any($1::text[]) order by id",
+      [keys]
+    );
+    expect(rows.rows.map((row) => row.job_key)).toEqual(keys);
   });
 
   it("serializes historical Projection batches with a database lease", async () => {
@@ -33253,6 +34927,29 @@ describeDb("memory repository visibility", () => {
       .sort();
 
     expect(actors.map((actor) => actor.userId)).toEqual(expected);
+
+    // The historical path combines session minima with sessionless items.
+    await pool.query(
+      `update conversation_items
+       set projection_work_class = 'historical_import_backfill',
+           session_id = case when owner_user_id = $1 then null else session_id end
+       where owner_user_id = any($2::uuid[])`,
+      [expected[1], users.map((user) => user.id)]
+    );
+    const historicalActors = (limit: number) =>
+      repo.listConversationProjectionActors({
+        workClass: "historical_import_backfill",
+        limit
+      });
+    expect(await historicalActors(10)).toEqual(
+      expected.map((userId) => ({ userId }))
+    );
+    expect(await historicalActors(1)).toEqual([{ userId: expected[0] }]);
+    await pool.query(
+      "update conversation_items set observed_at = '2025-12-31T00:00:00Z' where owner_user_id = $1",
+      [expected[1]]
+    );
+    expect(await historicalActors(1)).toEqual([{ userId: expected[1] }]);
   });
 
   it("uses capture-hook subagent actors for generated title eligibility", async () => {
@@ -36133,7 +37830,64 @@ describeDb("memory repository visibility", () => {
     }
   });
 
-  it("keeps identical token counts from distinct provider occurrences", async () => {
+  it("rolls back the first historical usage page and source statuses if the second is cancelled", async () => {
+    const owner = await repo.createUser({
+      email: `usage-page-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    await repo.createConversationItems(actor, {
+      items: Array.from({ length: 129 }, (_, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-conversation-v1",
+        sourceTransport: "historical_import" as const,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "thread/tokenUsage/updated",
+        externalTurnId: "usage-page-turn",
+        sourceSequence: index,
+        rawJson: {
+          method: "thread/tokenUsage/updated",
+          params: { tokenUsage: { last: { totalTokens: index + 1 } } }
+        },
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const project = () =>
+      repo.projectPendingConversationItems(actor, {
+        limit: 200,
+        workClass: "historical_import_backfill"
+      });
+    const counts = async () =>
+      (
+        await pool.query<{ usage: number; pending: number }>(
+          `select
+        (select count(*)::int from workflow_token_usage where session_id=$1) as usage,
+        (select count(*)::int from conversation_items where session_id=$1 and projection_status='pending') as pending`,
+          [session.id]
+        )
+      ).rows[0];
+    const cleanup = await installRejectingTrigger({
+      table: "workflow_token_usage",
+      operation: "insert",
+      sqlState: "57014",
+      predicate: `new.session_id='${session.id}' and new.total_tokens=129`
+    });
+    try {
+      await expect(project()).rejects.toMatchObject({ code: "57014" });
+      expect(await counts()).toEqual({ usage: 0, pending: 129 });
+    } finally {
+      await cleanup();
+    }
+    await project();
+    expect(await counts()).toEqual({ usage: 129, pending: 0 });
+  });
+
+  const checkProviderOccurrences = async (historical: boolean) => {
     const owner = await repo.createUser({
       email: `token-occurrences-${randomUUID()}@example.com`
     });
@@ -36218,10 +37972,33 @@ describeDb("memory repository visibility", () => {
       }
     );
 
-    await repo.projectPendingConversationItems(
-      { userId: owner.id },
-      { limit: 10 }
-    );
+    if (historical) {
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1",
+        [session.id]
+      );
+    }
+    const project = () =>
+      repo.projectPendingConversationItems(
+        { userId: owner.id },
+        {
+          limit: 10,
+          workClass: historical ? "historical_import_backfill" : undefined
+        }
+      );
+    await project();
+    if (historical) {
+      const removed = await pool.query(
+        "delete from workflow_token_usage where id = (select id from workflow_token_usage where owner_user_id = $1 limit 1)",
+        [owner.id]
+      );
+      expect(removed.rowCount).toBe(1);
+      await pool.query(
+        "update conversation_items set projection_status = 'pending' where session_id = $1",
+        [session.id]
+      );
+      await project();
+    }
     const usage = await pool.query<{
       idempotency_key: string;
       total_tokens: number | null;
@@ -36250,7 +38027,12 @@ describeDb("memory repository visibility", () => {
         )
       ).rows[0]
     ).toEqual({ parents: 2, observations: 4 });
-  });
+  };
+
+  it("keeps identical token counts from distinct provider occurrences", () =>
+    checkProviderOccurrences(false));
+  it("restores missing historical usage without duplicating a replayed occurrence", () =>
+    checkProviderOccurrences(true));
 
   it("lists stable personal LCM dispatch reconciliation scopes", async () => {
     const owner = await repo.createUser({
@@ -36354,6 +38136,15 @@ describeDb("memory repository visibility", () => {
         process.env.MEMORY_LCM_COMPACTION_MAX_EVENTS = previousMaxEvents;
       }
     }
+
+    await pool.query(
+      "update memory_events set payload = payload || jsonb_build_object('metadata', jsonb_build_object('approvalReview',true)) where id = $1",
+      [expectedIds[0]]
+    );
+    const eligible = await repo.listPendingLcmDispatchScopes({
+      ownerUserId: owner.id
+    });
+    expect(eligible[0]?.pendingMemoryEventIds).toEqual([expectedIds[1]]);
   });
 
   it("stores, searches, expands, and reconciles source-linked Curated Memory", async () => {
@@ -38385,7 +40176,33 @@ describeDb("memory repository visibility", () => {
     expect(events.rows).toEqual([{ content: "PDS projection marker" }]);
   });
 
-  it("imports compatible PDS Memory Event, embedding, and LCM artifacts transactionally", async () => {
+  it("imports compatible PDS Memory Event, embedding, and LCM artifacts transactionally", () =>
+    exerciseArtifactImport(false));
+  it.each(["qwen3-0.6b", "qwen3-0.6b-mlx-8bit"])(
+    "uses a verified PDS embedding offline on %s and respects revocation",
+    async (key) => {
+      const mlx = key === shared.mlxModelConfig.key;
+      vi.stubEnv("EMBEDDING_MODEL", key);
+      vi.stubEnv("KOED_DEPENDENCY_MODE", "bundled-local");
+      vi.stubEnv(
+        "KOED_LOCAL_MLX_EPOCH",
+        mlx ? shared.localMlxEpoch : undefined
+      );
+      vi.stubEnv(
+        "KOED_LOCAL_GGUF_EPOCH",
+        mlx ? undefined : shared.localGgufEpoch
+      );
+      vi.stubEnv("KOED_EMBEDDING_MODEL_SHA256", undefined);
+      try {
+        await exerciseArtifactImport(true);
+      } finally {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  async function exerciseArtifactImport(cross: boolean) {
     const owner = await repo.createUser({
       email: `pds-artifact-import-${randomUUID()}@example.com`
     });
@@ -38515,6 +40332,48 @@ describeDb("memory repository visibility", () => {
       contentHash: eventContentHash
     });
     const producerKeys = generateKeyPairSync("ed25519");
+    if (cross)
+      await pool.query(
+        "update personal_device_group_members set signing_key_id=$3,signing_public_key=$4 where group_id=$1 and device_id=$2",
+        [
+          group.groupDbId,
+          group.deviceIds[0],
+          "fixture-signing-key",
+          producerKeys.publicKey.export({ format: "jwk" }).x
+        ]
+      );
+    // An opt-in release check uses the actual GGUF peer's codec and
+    // importer. Normal CI exercises both contracts with the current code.
+    const legacyRoot = cross ? undefined : process.env.KOED_TEST_PDS_PEER_ROOT;
+    const loadRelease = createRequire(import.meta.url);
+    const legacyCodec = legacyRoot
+      ? (loadRelease(
+          resolve(
+            legacyRoot,
+            "node_modules/@koed-labs/shared/dist/personal-device-artifact.js"
+          )
+        ) as {
+          createPdsArtifactRecord: typeof createPdsArtifactRecord;
+          verifyPdsArtifactRecord: typeof verifyPdsArtifactRecord;
+        })
+      : undefined;
+    const legacyReceiver =
+      legacyRoot && process.env.EMBEDDING_MODEL === "qwen3-0.6b";
+    const receiver = legacyReceiver
+      ? (
+          loadRelease(
+            resolve(
+              legacyRoot!,
+              "node_modules/@koed-labs/db/dist/personal-device-artifact-repository.js"
+            )
+          ) as typeof import("../src/personal-device-artifact-repository.js")
+        ).createPersonalDeviceArtifactRepository(pool, {
+          getEmbeddableSource: (type, id) => repo.getEmbeddableSource(type, id)
+        })
+      : repo;
+    const verify = legacyReceiver
+      ? legacyCodec!.verifyPdsArtifactRecord
+      : verifyPdsArtifactRecord;
     const createRecord = (
       contract:
         | typeof eventContract
@@ -38540,8 +40399,16 @@ describeDb("memory repository visibility", () => {
           },
       workIdentity: string,
       payload: Parameters<typeof createPdsArtifactRecord>[0]["payload"]
-    ) =>
-      createPdsArtifactRecord({
+    ) => {
+      const legacyProducer =
+        legacyCodec &&
+        (contract.artifactClass === "memory_embedding/v1"
+          ? contract.modelKey === "qwen3-0.6b"
+          : !legacyReceiver);
+      const encode = legacyProducer
+        ? legacyCodec.createPdsArtifactRecord
+        : createPdsArtifactRecord;
+      return encode({
         groupId: group.groupId,
         workIdentity,
         sourcePackageId,
@@ -38556,10 +40423,15 @@ describeDb("memory repository visibility", () => {
         createdAt: sourceTime,
         producerSigningPrivateKey: producerKeys.privateKey
       });
+    };
     const importRecord = async (
-      record: ReturnType<typeof createPdsArtifactRecord>
+      record: ReturnType<typeof createPdsArtifactRecord>,
+      verifiedCompletionId?: string
     ) => {
       const workerId = `artifact-import-${randomUUID()}`;
+      const transportManifestHash = createHash("sha256")
+        .update(shared.canonicalizePdsJson(record))
+        .digest("base64url");
       const inbox = await pool.query<{ id: string }>(
         `insert into pds_inbox_entries
          (group_id,owner_user_id,package_id,source_manifest_hash,state,
@@ -38573,19 +40445,18 @@ describeDb("memory repository visibility", () => {
           group.groupDbId,
           owner.id,
           record.manifest.artifactId,
-          record.manifest.payloadHash,
+          transportManifestHash,
           workerId
         ]
       );
-      return repo.importPdsPortableArtifact({
+      return receiver.importPdsPortableArtifact({
+        verifiedCompletionId,
         userId: owner.id,
         groupId: group.groupId,
         inboxId: inbox.rows[0]!.id,
         workerId,
-        transportManifestHash: createHash("sha256")
-          .update(record.manifest.artifactId)
-          .digest("base64url"),
-        record,
+        transportManifestHash,
+        record: verify(record, producerKeys.publicKey),
         encryptedEnvelope: { ciphertext: record.manifest.artifactId }
       });
     };
@@ -38665,6 +40536,191 @@ describeDb("memory repository visibility", () => {
     });
     const embeddingItem = embeddingRecord.payload
       .items[0] as PdsPortableMemoryEmbeddingV1;
+    // A peer on the other Qwen artifact can send the same Memory Event,
+    // but its 1024-wide derivative cannot satisfy the local claim.
+    const peer = resolveSupportedEmbeddingModelConfig(
+      model.key === "qwen3-0.6b" ? "qwen3-0.6b-mlx-8bit" : "qwen3-0.6b"
+    );
+    const peerContract = {
+      ...embeddingContract,
+      modelKey: peer.key,
+      modelArtifactHash: peer.defaultArtifactSha256,
+      tokenizer: peer.tokenizer,
+      embeddingVersion: peer.key
+    };
+    const peerId = pdsPortableMemoryEmbeddingId({
+      logicalSourceType: "memory_event",
+      logicalSourceId: logicalEventId,
+      sourceContentHash: eventContentHash,
+      sourceChunkIndex: "0",
+      sourceChunkCount: "1",
+      canonicalSourceTextHash,
+      compatibilityContractHash: pdsArtifactCompatibilityHash(peerContract),
+      vectorHash
+    });
+    const incompatible = createRecord(peerContract, peerId, {
+      artifactClass: "memory_embedding/v1",
+      items: [{ ...embeddingItem, logicalEmbeddingId: peerId }]
+    });
+    await expect(importRecord(incompatible)).resolves.toEqual({
+      state: "incompatible",
+      localSourceId: null
+    });
+    const localVectors = async () =>
+      (
+        await pool.query<{
+          embedding_model: string;
+          model_artifact_hash: string | null;
+        }>(
+          "select embedding_model,model_artifact_hash from memory_embeddings where memory_event_id=$1",
+          [importedEvent.localSourceId]
+        )
+      ).rows;
+    expect(await localVectors()).toEqual([]);
+    if (cross) {
+      const policy = shared.compileEmbeddingPolicy(
+        (["gguf-cpu", "gguf-metal"] as const).flatMap((key) => {
+          const gguf = shared.embeddingContractId(key);
+          const mlx = shared.localMlxEpoch;
+          return (["recall", "work", "import"] as const).flatMap((use) => [
+            { consumer: mlx, document: gguf, use },
+            { consumer: gguf, document: mlx, use }
+          ]);
+        })
+      );
+      const resolvePair = shared.pdsEmbeddingPair;
+      const pairSpy = vi
+        .spyOn(shared, "pdsEmbeddingPair")
+        .mockImplementation((use, dir) => resolvePair(use, dir, policy));
+      const pair = shared.pdsEmbeddingPair("import", "receive")!;
+      expect(pair.document.key).toEqual(peer.key);
+      const workIdentity = pdsPortableMemoryEmbeddingWorkIdentity({
+        logicalSourceType: "memory_event",
+        logicalSourceId: logicalEventId,
+        sourceContentHash: eventContentHash,
+        compatibilityContractHash: pair.contractHash
+      });
+      const attested = createRecord(peerContract, workIdentity, {
+        artifactClass: "memory_embedding/v1",
+        items: [
+          {
+            ...embeddingItem,
+            logicalEmbeddingId: peerId,
+            processing: {
+              contract: pair.epoch,
+              rule: pair.rule,
+              inputTokenCount: "8"
+            }
+          }
+        ]
+      });
+      const artifactId = attested.manifest.artifactId;
+      await expect(importRecord(attested)).rejects.toThrow(
+        "completion is unverified"
+      );
+      await expect(importRecord(attested, peerId)).rejects.toThrow(
+        "completion is unverified"
+      );
+      const accepted = await importRecord(attested, artifactId);
+      expect(accepted.state).toBe("ready");
+      await expect(importRecord(attested, artifactId)).resolves.toEqual(
+        accepted
+      );
+      expect(await localVectors()).toEqual([
+        {
+          embedding_model: peer.key,
+          model_artifact_hash: peer.defaultArtifactSha256
+        }
+      ]);
+      const id = importedEvent.localSourceId!;
+      const source = (await repo.getEmbeddableSource("memory_event", id))!;
+      const current = () =>
+        repo.getCurrentSourceEmbeddingChunkCount({
+          source,
+          model: model.key,
+          version: model.key,
+          dimensions: 1024
+        });
+      const claimCandidates = async () =>
+        (
+          await repo.listPdsMemoryEmbeddingClaimCandidates({
+            userId: owner.id,
+            groupId: group.groupId,
+            contract: embeddingContract
+          })
+        ).map((c) => c.localSourceId);
+      expect(await current()).toBe(1);
+      expect(await claimCandidates()).not.toContain(id);
+      expect(
+        (
+          await pool.query(
+            "select local_processing_contract,pds_embedding_receipt->>'artifactId' as artifact from memory_embeddings where id=$1",
+            [accepted.localSourceId]
+          )
+        ).rows
+      ).toEqual([{ local_processing_contract: null, artifact: artifactId }]);
+      mockEmbeddingQuery();
+      const recall = async () =>
+        repo.searchMemoryNodes(
+          { userId: owner.id },
+          {
+            scope: "personal",
+            query: content,
+            searchDomain: "global",
+            retrievalStage: "fresh_pending_search",
+            limit: 5
+          }
+        );
+      const recalled = await recall();
+      expect(recalled.results.map((r) => r.sourceId)).toEqual([id]);
+      // A valid but different unit vector must not inherit the original receipt.
+      const setVector = async (values: string[]) =>
+        pool.query(
+          "update memory_embeddings_1024 set embedding=$2::vector where memory_embedding_id=$1",
+          [accepted.localSourceId, JSON.stringify(values.map(Number))]
+        );
+      await setVector([...vector].reverse());
+      expect(await current()).toBeNull();
+      expect((await recall()).results).toEqual([]);
+      await expect(importRecord(attested, artifactId)).rejects.toThrow(
+        "replay no longer matches"
+      );
+      await setVector(vector);
+      expect(await current()).toBe(1);
+      // A replaced enrollment key also invalidates offline use and replay.
+      const setKey = async (key: string) =>
+        pool.query(
+          "update personal_device_group_members set signing_public_key=$3 where group_id=$1 and device_id=$2",
+          [group.groupDbId, group.deviceIds[0], key]
+        );
+      await setKey(
+        generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!
+      );
+      expect(await current()).toBeNull();
+      expect((await recall()).results).toEqual([]);
+      await expect(importRecord(attested, artifactId)).rejects.toThrow(
+        "signature is invalid"
+      );
+      await setKey(producerKeys.publicKey.export({ format: "jwk" }).x!);
+      expect(await current()).toBe(1);
+      pairSpy.mockImplementation((use, dir) =>
+        use === "work" ? undefined : resolvePair(use, dir, policy)
+      );
+      expect(await current()).toBeNull();
+      expect((await recall()).results.map((r) => r.sourceId)).toEqual([id]);
+      pairSpy.mockImplementation((use, dir) => resolvePair(use, dir, policy));
+      await pool.query(
+        "update personal_device_group_members set status='revoked' where group_id=$1 and device_id=$2",
+        [group.groupDbId, group.deviceIds[0]]
+      );
+      expect((await recall()).results).toEqual([]);
+      expect((await recall()).metadata.semanticRetrievalComplete).toBe(false);
+      expect(await current()).toBeNull();
+      await expect(importRecord(attested, artifactId)).rejects.toThrow(
+        "producer authority is unavailable"
+      );
+      return;
+    }
     const wrongCanonicalSourceTextHash = createHash("sha256")
       .update("Different canonical source")
       .digest("base64url");
@@ -38705,6 +40761,15 @@ describeDb("memory repository visibility", () => {
     const importedEmbedding = await importRecord(embeddingRecord);
     expect(importedEmbedding.state).toBe("ready");
     expect(typeof importedEmbedding.localSourceId).toBe("string");
+    await expect(importRecord(embeddingRecord)).resolves.toEqual(
+      importedEmbedding
+    );
+    expect(await localVectors()).toEqual([
+      {
+        embedding_model: model.key,
+        model_artifact_hash: embeddingContract.modelArtifactHash
+      }
+    ]);
     const embeddingFetch = mockEmbeddingQuery();
     try {
       const recall = await repo.searchMemoryNodes(
@@ -38934,7 +40999,23 @@ describeDb("memory repository visibility", () => {
       [group.groupDbId, logicalEventId, embeddingId, logicalNodeId]
     );
     expect(mappings.rows[0]?.count).toBe("3");
-  });
+    if (!legacyReceiver) {
+      await pool.query(
+        "update memory_embeddings_1024 set embedding=embedding * embedding - embedding where memory_embedding_id=$1",
+        [importedEmbedding.localSourceId]
+      );
+      await expect(importRecord(embeddingRecord)).rejects.toThrow(
+        "replay no longer matches"
+      );
+      await pool.query(
+        "update memory_events set personal_deleted_at=now() where id=$1",
+        [importedEvent.localSourceId]
+      );
+      await expect(importRecord(embeddingRecord)).rejects.toThrow(
+        "source is unavailable"
+      );
+    }
+  }
 
   it("requires an exact active semantic claim before embedding a mapped PDS source", async () => {
     const owner = await repo.createUser({
@@ -38964,6 +41045,7 @@ describeDb("memory repository visibility", () => {
         sourceSequence: 0
       }
     );
+    const logicalSourceId = `logical-event-${randomUUID()}`;
     const contentHash = createHash("sha256")
       .update(`portable-content-${event.id}`)
       .digest("base64url");
@@ -38975,7 +41057,7 @@ describeDb("memory repository visibility", () => {
       [
         group.groupDbId,
         event.id,
-        `logical-event-${randomUUID()}`,
+        logicalSourceId,
         createHash("sha256").update("source").digest("base64url"),
         createHash("sha256").update("closure").digest("base64url"),
         contentHash
@@ -38990,7 +41072,7 @@ describeDb("memory repository visibility", () => {
     const model = resolveSupportedEmbeddingModelConfig(
       process.env.EMBEDDING_MODEL
     );
-    const compatibilityContractHash = pdsArtifactCompatibilityHash({
+    const contract = {
       artifactClass: "memory_embedding/v1",
       modelKey: model.key,
       modelArtifactHash:
@@ -39002,14 +41084,24 @@ describeDb("memory repository visibility", () => {
       pooling: model.pooling,
       normalization: model.normalization,
       embeddingVersion: model.key
+    } as const;
+    const compatibilityContractHash = pdsArtifactCompatibilityHash(contract);
+    const workIdentity = pdsPortableMemoryEmbeddingWorkIdentity({
+      logicalSourceId,
+      logicalSourceType: "memory_event",
+      sourceContentHash: contentHash,
+      compatibilityContractHash
     });
+    const source = (await repo.getEmbeddableSource("memory_event", event.id))!;
+    const prepare = () => repo.getEmbeddingWorkFence(source, contract, null);
+    await expect(prepare()).rejects.toThrow("authority");
     const now = Date.now();
     await expect(
       repo.recordPdsSemanticWorkClaim({
         userId: owner.id,
         groupId: group.groupId,
         claim: {
-          workIdentity: `embedding-work-${event.id}`,
+          workIdentity,
           workClass: "memory_embedding",
           compatibilityContractHash,
           claimantDeviceId: group.deviceIds[0]!,
@@ -39030,6 +41122,63 @@ describeDb("memory repository visibility", () => {
       true
     );
 
+    const initial = await prepare();
+    const finish = (workFence: string) =>
+      repo.replaceSourceEmbeddings({
+        source,
+        workFence,
+        model: model.key,
+        version: model.key,
+        dimensions: model.dimensions,
+        modelArtifactHash: contract.modelArtifactHash,
+        tokenizer: contract.tokenizer,
+        inputTransform: contract.inputTransform,
+        pooling: contract.pooling,
+        normalization: contract.normalization,
+        chunks: [
+          {
+            chunkCount: 1,
+            chunkIndex: 0,
+            sourceText: source.text,
+            inputTokenCount: 4,
+            vector: Array.from({ length: model.dimensions }, (_, i) =>
+              Number(i === 0)
+            )
+          }
+        ]
+      });
+    await pool.query(
+      "update pds_semantic_work_claims set claimed_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute' where group_id=$1",
+      [group.groupDbId]
+    );
+    await expect(finish(initial)).rejects.toThrow("authority");
+    await pool.query(
+      "update pds_semantic_work_claims set claim_generation='2',expires_at=now()+interval '5 minutes' where group_id=$1",
+      [group.groupDbId]
+    );
+    await expect(finish(initial)).rejects.toThrow("authority");
+    const current = await prepare();
+    expect(current).not.toEqual(initial);
+    await pool.query(
+      `insert into personal_source_replication_policies
+       (owner_user_id,enabled,target_upstream_id,mode,effective_from)
+       values ($1,true,'hosted-fixture','hosted_personal',now())`,
+      [owner.id]
+    );
+    await expect(finish(current)).rejects.toThrow("authority");
+    await expect(prepare()).rejects.toThrow("policy");
+    await pool.query(
+      "delete from personal_source_replication_policies where owner_user_id=$1",
+      [owner.id]
+    );
+    expect(
+      (
+        await pool.query(
+          "select id from memory_embeddings where memory_event_id=$1",
+          [event.id]
+        )
+      ).rows
+    ).toHaveLength(0);
     await pool.query(
       `update pds_semantic_work_claims
        set source_content_hash=$1
@@ -39037,13 +41186,21 @@ describeDb("memory repository visibility", () => {
       [
         createHash("sha256").update("stale-content").digest("base64url"),
         group.groupDbId,
-        `embedding-work-${event.id}`
+        workIdentity
       ]
     );
     const afterContentChange = await repo.listSourcesNeedingEmbeddings(100);
     expect(
       afterContentChange.some((source) => source.sourceId === event.id)
     ).toBe(false);
+    await expect(prepare()).rejects.toThrow("authority");
+    await pool.query(
+      "update pds_semantic_work_claims set source_content_hash=$1 where group_id=$2",
+      [contentHash, group.groupDbId]
+    );
+    const renewed = await prepare();
+    expect((await finish(renewed)).inserted).toBe(true);
+    expect((await finish(renewed)).inserted).toBe(false);
   });
 
   it("reports semantic authority and lease health without exposing work identities", async () => {

@@ -31,6 +31,7 @@ import {
   personalDesktopAskSubmitInputSchema,
   pageSummaryBatchRequestSchema,
   projectPageSummaryRequestSchema,
+  resolveTeamCollaborationEnabled,
   watchKoedLocalWork
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -51,7 +52,12 @@ import {
 import { createClaudeHistoricalProviderAdapter } from "./claude-historical-import.js";
 import { startClaudeTranscriptWatcher } from "./claude-transcript-watcher.js";
 import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
-import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
+import {
+  piHistoryLookup,
+  startPiTranscriptWatcher
+} from "./pi-transcript-watcher.js";
+import { createGrokBuildHistoricalProvider } from "./grok-build-historical-import.js";
+import { startGrokBuildWatcher } from "./grok-build-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
 import { createAntigravityHistoricalProviderAdapter } from "./antigravity-historical-import.js";
 import { settleExcludedHistoricalSources } from "./automatic-historical-provider.js";
@@ -73,7 +79,10 @@ import {
   resolveLcmSummaryServiceConfig,
   startLcmSummaryService
 } from "./lcm-summary-service.js";
-import { resolveLcmSummaryWorkerConfig } from "./lcm-summary-worker.js";
+import {
+  resolveLcmSummaryWorkerConfig,
+  type LcmSummaryWorkerConfig
+} from "./lcm-summary-worker.js";
 import {
   LOCAL_AI_RUNTIME_PROTOCOL_VERSION,
   localRuntimeConversationBindingSchema,
@@ -88,6 +97,7 @@ import {
   isAiClientConnected,
   connectionForAiClient,
   readAiClientConnections,
+  setGrokBuildHistory,
   readAntigravityHistoricalImportConsent,
   readAntigravityLiveCaptureConsent,
   type AiClientConnectionId
@@ -364,6 +374,7 @@ export interface StartLocalAiRuntimeOptions {
   host?: "127.0.0.1";
   port?: number;
   serviceFactory?: LocalAiRuntimeServiceFactory;
+  sessionTitleWorkerConfig?: LcmSummaryWorkerConfig;
   allowTeamRuntime?: boolean;
 }
 
@@ -403,6 +414,8 @@ export type LocalAiRuntimeServiceFactory = (options: {
   apiClient: MemoryApiClient;
   environment: NodeJS.ProcessEnv;
   koedHome: string;
+  teamRecallAvailable?: boolean;
+  sessionTitleWorkerConfig?: LcmSummaryWorkerConfig;
 }) => Promise<LocalAiRuntimeServices>;
 
 export interface LocalAiRuntimeServiceDependencies {
@@ -412,6 +425,7 @@ export interface LocalAiRuntimeServiceDependencies {
   startCodexTranscriptWatcher: typeof startCodexTranscriptWatcher;
   startClaudeTranscriptWatcher: typeof startClaudeTranscriptWatcher;
   startPiTranscriptWatcher?: typeof startPiTranscriptWatcher;
+  startGrokBuildWatcher?: typeof startGrokBuildWatcher;
   startAntigravityTranscriptWatcher?: typeof startAntigravityTranscriptWatcher;
   discoverConnectedAntigravityInstallations?: typeof discoverConnectedAntigravityInstallations;
   createClaudeHistoricalProviderAdapter?: typeof createClaudeHistoricalProviderAdapter;
@@ -425,6 +439,7 @@ export interface LocalAiRuntimeServiceDependencies {
     apiClient: MemoryApiClient,
     environment: NodeJS.ProcessEnv,
     services: {
+      teamRecallAvailable?: boolean;
       lcmSummaryService: ReturnType<typeof startLcmSummaryService>;
       curatedMemoryReviewService: ReturnType<
         typeof startCuratedMemoryReviewService
@@ -440,6 +455,7 @@ const defaultServiceDependencies: LocalAiRuntimeServiceDependencies = {
   startCodexTranscriptWatcher,
   startClaudeTranscriptWatcher,
   startPiTranscriptWatcher,
+  startGrokBuildWatcher,
   startAntigravityTranscriptWatcher,
   discoverConnectedAntigravityInstallations,
   createClaudeHistoricalProviderAdapter,
@@ -456,7 +472,9 @@ export const startDefaultLocalAiRuntimeServices = async (
   {
     apiClient,
     environment,
-    koedHome
+    koedHome,
+    teamRecallAvailable,
+    sessionTitleWorkerConfig
   }: Parameters<LocalAiRuntimeServiceFactory>[0],
   dependencies: LocalAiRuntimeServiceDependencies = defaultServiceDependencies
 ): Promise<LocalAiRuntimeServices> => {
@@ -465,13 +483,17 @@ export const startDefaultLocalAiRuntimeServices = async (
   }
   const backgroundClient = new MemoryApiClient({
     ...apiClient.config,
-    requestClass: "background"
+    requestClass: "background",
+    localBackgroundQueue: true
   });
   const lcmSummaryService = dependencies.startLcmSummaryService(
     backgroundClient,
     {
       serviceConfig: resolveLcmSummaryServiceConfig(environment),
-      workerConfig: resolveLcmSummaryWorkerConfig(environment)
+      workerConfig: resolveLcmSummaryWorkerConfig(environment),
+      ...(sessionTitleWorkerConfig
+        ? { titleWorkerConfig: sessionTitleWorkerConfig }
+        : {})
     }
   );
   let lcmWorkWatcher: Awaited<ReturnType<typeof watchKoedLocalWork>> | null =
@@ -488,12 +510,26 @@ export const startDefaultLocalAiRuntimeServices = async (
     AiClientConnectionId,
     CaptureHandle & { historyPending: boolean }
   >();
+  const grokWatchers = new Map<
+    "cli" | "desktop",
+    CaptureHandle & { revision: number }
+  >();
+  const grokHistory = new Map<
+    "cli" | "desktop",
+    CaptureHandle & { id: string }
+  >();
   let connectionTimer: NodeJS.Timeout | undefined;
   let reconciling: Promise<void> = Promise.resolve();
   const stopCaptures = async () => {
     clearInterval(connectionTimer);
     await reconciling;
-    const running = [...captures.values()];
+    const running = [
+      ...captures.values(),
+      ...grokWatchers.values(),
+      ...grokHistory.values()
+    ];
+    grokHistory.clear();
+    grokWatchers.clear();
     captures.clear();
     await Promise.all(running.map((capture) => capture.stop()));
   };
@@ -534,7 +570,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       ? readHistoricalWindowConfig(environment)
       : undefined;
     const startHistory = <Candidate>(
-      aiClient: AiClientConnectionId,
+      aiClient: string,
       adapter: HistoricalProviderAdapter<Candidate>,
       options?: { selectionScope: string; discoveryRetryMs: number }
     ) => {
@@ -732,7 +768,8 @@ export const startDefaultLocalAiRuntimeServices = async (
               )
             : dependencies.startPiTranscriptWatcher!(
                 backgroundClient,
-                liveEnvironment
+                liveEnvironment,
+                history ? piHistoryLookup(history) : undefined
               );
         return {
           stop: async () => {
@@ -752,11 +789,90 @@ export const startDefaultLocalAiRuntimeServices = async (
     // Koed reads an AI Client only while the User has connected it. Koed
     // Server records explicit connections after setup; follow that
     // record so connecting or disconnecting takes effect without a restart.
+    let grokCliRevision: number | undefined;
     let antigravityConnectionRevision: number | undefined;
     let antigravityProfileState: "default" | "isolated" | "invalid" = "default";
     let antigravityDiscoveryAfter = 0;
     const reconcileCaptures = async () => {
       let connections = readAiClientConnections(koedHome);
+      const grokRevision = connections?.clients["grok-build"]?.cli?.revision;
+      if (grokRevision !== grokCliRevision) {
+        grokCliRevision = grokRevision;
+        void capabilityPublisher
+          ?.refresh("grok-build")
+          .catch((error) =>
+            logger.warn({ err: error }, "Grok Build capability refresh failed")
+          );
+      }
+      const startGrok = dependencies.startGrokBuildWatcher;
+      if (startGrok && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1") {
+        const installations = ["cli", "desktop"] as const;
+        const grok = connections?.clients["grok-build"];
+        if (grok && historicalEnabled) {
+          const waiting = installations.filter(
+            (id) => grok[id]?.historyAwaitingRange
+          );
+          if (waiting.length) {
+            // Promote only the confirmed range choice. An explicit Stop import
+            // or Disconnect changes the revision and wins over this read.
+            setGrokBuildHistory(koedHome, waiting, grok.revision, true);
+            connections = readAiClientConnections(koedHome);
+          }
+        }
+        for (const installation of installations) {
+          const grant = connections?.clients["grok-build"]?.[installation];
+          const id = historicalEnabled ? grant?.historyId : undefined;
+          const previous = grokHistory.get(installation);
+          if (previous?.id !== id) {
+            await previous?.stop();
+            grokHistory.delete(installation);
+            if (id) {
+              const controller = new AbortController();
+              const adapter = createGrokBuildHistoricalProvider(
+                backgroundClient,
+                koedHome,
+                installation,
+                id,
+                controller.signal
+              );
+              const history = startHistory(adapter.aiClient, adapter, {
+                selectionScope: id,
+                discoveryRetryMs: 30_000
+              });
+              if (history)
+                grokHistory.set(installation, {
+                  id,
+                  async stop() {
+                    controller.abort();
+                    await history.stop();
+                  }
+                });
+            }
+          }
+          const running = grokWatchers.get(installation);
+          if (running?.revision === grant?.revision) continue;
+          await running?.stop();
+          grokWatchers.delete(installation);
+          if (grant) {
+            const onError = () =>
+              logger.warn({ installation }, "Grok Build Capture unavailable");
+            try {
+              const watcher = await startGrok(
+                backgroundClient,
+                koedHome,
+                installation,
+                onError
+              );
+              grokWatchers.set(installation, {
+                ...watcher,
+                revision: grant.revision
+              });
+            } catch {
+              onError();
+            }
+          }
+        }
+      }
       const antigravity = connections?.clients.antigravity;
       let discovered = false;
       if (
@@ -848,6 +964,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       });
     }
     const executor = dependencies.createExecutor(apiClient, environment, {
+      teamRecallAvailable,
       lcmSummaryService,
       curatedMemoryReviewService
     });
@@ -934,18 +1051,27 @@ export const startLocalAiRuntime = async ({
   host = "127.0.0.1",
   port = 0,
   serviceFactory = startDefaultLocalAiRuntimeServices,
+  sessionTitleWorkerConfig,
   allowTeamRuntime = false
 }: StartLocalAiRuntimeOptions = {}): Promise<LocalAiRuntimeHandle> => {
   const koedHome = resolveKoedHome(environment);
-  const headlessTeamUnavailable =
-    environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" && !allowTeamRuntime;
+  const teamRecallAvailable =
+    environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1"
+      ? allowTeamRuntime
+      : resolveTeamCollaborationEnabled(environment);
   const registrationPath = localRuntimeRegistrationPath(koedHome);
   const apiClient = new LocalRecallMemoryApiClient(
     config,
     koedHome,
     environment
   );
-  const services = await serviceFactory({ apiClient, environment, koedHome });
+  const services = await serviceFactory({
+    apiClient,
+    environment,
+    koedHome,
+    teamRecallAvailable,
+    ...(sessionTitleWorkerConfig ? { sessionTitleWorkerConfig } : {})
+  });
   const executor = services.executor;
   const maxActiveAnswers = positiveInteger(
     environment.KOED_LOCAL_AI_RUNTIME_MAX_ACTIVE_ANSWERS,
@@ -1095,12 +1221,12 @@ export const startLocalAiRuntime = async ({
             protocolVersion: LOCAL_AI_RUNTIME_PROTOCOL_VERSION,
             curatedMemoryIntakeAvailable:
               capabilities.curatedMemoryIntakeAvailable,
-            supportedTools: headlessTeamUnavailable
-              ? localRuntimeToolNames.filter(
+            supportedTools: teamRecallAvailable
+              ? localRuntimeToolNames
+              : localRuntimeToolNames.filter(
                   (name) => name !== "memory_workspaces"
-                )
-              : localRuntimeToolNames,
-            memoryAnswerTeamBackendAvailable: !headlessTeamUnavailable
+                ),
+            memoryAnswerTeamBackendAvailable: teamRecallAvailable
           });
           return;
         }
@@ -1115,7 +1241,7 @@ export const startLocalAiRuntime = async ({
             return;
           }
           const driver = z
-            .enum(["codex", "claude", "pi", "antigravity"])
+            .enum(["codex", "claude", "pi", "antigravity", "grok-build"])
             .optional()
             .parse(requestUrl.searchParams.get("driver") ?? undefined);
           const publications =
@@ -1404,7 +1530,7 @@ export const startLocalAiRuntime = async ({
           json(response, 404, { error: "Unknown Koed memory tool" });
           return;
         }
-        if (toolName === "memory_workspaces" && headlessTeamUnavailable) {
+        if (toolName === "memory_workspaces" && !teamRecallAvailable) {
           json(response, 403, {
             error: "Team Workspace access is not granted"
           });

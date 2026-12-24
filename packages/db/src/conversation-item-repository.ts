@@ -64,6 +64,7 @@ export interface ConversationItemRepository {
 export interface ConversationItemRepositoryOptions {
   envelopeEncryptionProvider?: EnvelopeEncryptionProvider;
   transactionClient?: pg.PoolClient;
+  historicalPage?: boolean;
   resolveCapturePolicy?: (
     actor: ActorContext,
     input: { projectId?: string; threadId?: string; sessionId?: string },
@@ -1636,49 +1637,65 @@ const ensureConversationItemTurn = async (
   return result?.rows[0]?.id ?? null;
 };
 
-const persistConversationItemObservation = async (input: {
-  client: pg.PoolClient;
-  actor: ActorContext;
-  item: ConversationItemInput;
-  conversationItemId: string | null;
-  canonicalItemKey: string | null;
-  sourceIdempotencyKey: string;
-  suppressPlaintextRaw: boolean;
-  envelopeEncryptionProvider?: EnvelopeEncryptionProvider;
-  payloadHash: string;
-}): Promise<void> => {
-  const observationKey = observationKeyFor(
-    input.item,
-    input.sourceIdempotencyKey
-  );
-  const rawJsonForStorage = input.suppressPlaintextRaw
-    ? ENCRYPTED_CONVERSATION_ITEM_OBSERVATION_JSON
-    : input.item.rawJson;
-  const rawTextForStorage =
-    input.suppressPlaintextRaw && hasEncryptableText(input.item.rawText)
-      ? ENCRYPTED_CONVERSATION_ITEM_OBSERVATION_TEXT
-      : (input.item.rawText ?? null);
-  const transportChunkTextForStorage =
-    input.suppressPlaintextRaw &&
-    hasEncryptableText(input.item.transportChunkText)
-      ? ENCRYPTED_CONVERSATION_ITEM_OBSERVATION_TEXT
-      : (input.item.transportChunkText ?? null);
-  const metadata = input.suppressPlaintextRaw
-    ? safeConversationMetadataForEncryptedStorage(
-        input.item.metadata ?? {},
-        "encryptedConversationItemObservationColumns",
-        [
-          "raw_json",
-          ...(hasEncryptableText(input.item.rawText) ? ["raw_text"] : []),
-          ...(hasEncryptableText(input.item.transportChunkText)
-            ? ["transport_chunk_text"]
-            : []),
-          "metadata"
-        ]
-      )
-    : (input.item.metadata ?? {});
-  const result = await input.client.query<ConversationItemObservationRow>(
-    `
+const valueTuples = (rows: unknown[][]) => {
+  let index = 0;
+  return rows
+    .map((row) => "(" + row.map(() => "$" + ++index).join(", ") + ")")
+    .join(", ");
+};
+
+const canonicalInsert = `
+        insert into conversation_items (
+          owner_user_id,
+          visibility,
+          session_id,
+          turn_id,
+          source_kind,
+          source_adapter_version,
+          source_transport,
+          external_session_id,
+          external_thread_id,
+          external_turn_id,
+          external_item_id,
+          canonical_stable_item_id,
+          parent_external_item_id,
+          source_record_type,
+          source_event_type,
+          source_line_number,
+          source_sequence,
+          event_time,
+          observed_at,
+          import_observed_at,
+          source_fingerprint,
+          captured_project,
+          raw_json,
+          raw_text,
+          logical_source_id,
+          transport_chunk_index,
+          transport_chunk_count,
+          transport_chunk_text,
+          transport_chunk_encoding,
+          source_hash,
+          idempotency_key,
+          canonical_item_key,
+          canonical_source_priority,
+          projection_status,
+          projection_work_class,
+          projection_version,
+          projection_error,
+          metadata
+        )`;
+const canonicalReturning = `
+        returning
+          id, owner_user_id, session_id, turn_id, source_kind,
+          source_adapter_version, source_transport, external_session_id,
+          external_thread_id, external_turn_id, external_item_id,
+          canonical_stable_item_id,
+          source_record_type, source_event_type, source_sequence,
+          idempotency_key, canonical_item_key, canonical_source_priority,
+          observed_at, import_observed_at, source_fingerprint,
+          captured_project, created_at`;
+const observationInsert = `
       insert into conversation_item_observations (
         conversation_item_id,
         session_id,
@@ -1713,52 +1730,370 @@ const persistConversationItemObservation = async (input: {
         payload_hash,
         source_idempotency_key,
         metadata
+      )`;
+
+const prepareConversationItem = (inputItem: ConversationItemInput) => {
+  const normalizedImportAttestation =
+    trustedNormalizedImportItems.get(inputItem);
+  const sanitizedItem = withValidatedTransportChunkIdentity(
+    sanitizeConversationItemForStorage(inputItem)
+  );
+  assertManagedCanonicalAdmission(sanitizedItem);
+  assertNormalizedImportAdmission(sanitizedItem, normalizedImportAttestation);
+  assertCaptureHookTurnBoundary(sanitizedItem);
+  const sourceIdempotencyKey = sanitizedItem.idempotencyKey;
+  const item = withCanonicalConversationIdentity({
+    ...sanitizedItem,
+    observationKind:
+      sanitizedItem.observationKind ?? observationKindFor(sanitizedItem)
+  });
+  const canonicalItemKey = canonicalItemKeyFor(item);
+  const payloadHash = observationPayloadHashFor(item);
+  const observationKey = observationKeyFor(item, sourceIdempotencyKey);
+  const canonicalSourcePriority = canonicalSourcePriorityFor(item);
+  const visibility = item.visibility ?? "personal";
+  return {
+    item,
+    normalizedImportAttestation,
+    sourceIdempotencyKey,
+    canonicalItemKey,
+    payloadHash,
+    observationKey,
+    canonicalSourcePriority,
+    visibility
+  };
+};
+
+const canonicalValues = (
+  {
+    item,
+    visibility,
+    canonicalItemKey,
+    canonicalSourcePriority
+  }: ReturnType<typeof prepareConversationItem>,
+  ownerUserId: string,
+  turnId: string | null,
+  managedProjectionHold: boolean,
+  suppressPlaintextRaw: boolean
+) => {
+  const rawJsonForStorage = suppressPlaintextRaw
+    ? ENCRYPTED_CONVERSATION_ITEM_JSON
+    : item.rawJson;
+  const rawTextForStorage =
+    suppressPlaintextRaw && hasEncryptableText(item.rawText)
+      ? ENCRYPTED_CONVERSATION_ITEM_TEXT
+      : (item.rawText ?? null);
+  const transportChunkTextForStorage =
+    suppressPlaintextRaw && hasEncryptableText(item.transportChunkText)
+      ? ENCRYPTED_CONVERSATION_ITEM_TEXT
+      : (item.transportChunkText ?? null);
+  const metadataForStorage = suppressPlaintextRaw
+    ? safeConversationMetadataForEncryptedStorage(
+        item.metadata ?? {},
+        "encryptedConversationItemColumns",
+        [
+          "raw_json",
+          ...(hasEncryptableText(item.rawText) ? ["raw_text"] : []),
+          ...(hasEncryptableText(item.transportChunkText)
+            ? ["transport_chunk_text"]
+            : []),
+          "metadata"
+        ]
       )
-      values (
-        $1, $2, $3, 'personal', $4, $5, $6, $7, $8, $9,
-        $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
-        $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
-        $30, $31, $32
+    : (item.metadata ?? {});
+  return [
+    ownerUserId,
+    visibility,
+    item.sessionId ?? null,
+    turnId,
+    item.sourceKind,
+    item.sourceAdapterVersion,
+    item.sourceTransport,
+    item.externalSessionId ?? null,
+    item.externalThreadId ?? item.externalSessionId ?? null,
+    item.externalTurnId ?? null,
+    item.externalItemId ?? null,
+    item.canonicalStableItemId ?? null,
+    item.parentExternalItemId ?? null,
+    item.sourceRecordType,
+    item.sourceEventType ?? null,
+    item.sourceLineNumber ?? null,
+    item.sourceSequence ?? null,
+    item.eventTime ?? null,
+    item.observedAt ?? new Date().toISOString(),
+    item.importObservedAt ?? null,
+    item.sourceFingerprint ?? null,
+    item.capturedProject ?? {},
+    JSON.stringify(rawJsonForStorage),
+    rawTextForStorage,
+    item.logicalSourceId ?? null,
+    item.transportChunkIndex ?? 0,
+    item.transportChunkCount ?? 1,
+    transportChunkTextForStorage,
+    item.transportChunkEncoding ?? null,
+    item.sourceHash,
+    canonicalItemKey,
+    canonicalItemKey,
+    canonicalSourcePriority,
+    managedProjectionHold
+      ? "held"
+      : item.sourceTransport === "historical_import" &&
+          item.projectionStatus === "raw_only"
+        ? "raw_only"
+        : "pending",
+    projectionWorkClassForSourceTransport(item.sourceTransport),
+    item.projectionVersion ?? null,
+    item.projectionError ?? null,
+    metadataForStorage
+  ];
+};
+
+interface ObservationInput {
+  client: pg.PoolClient;
+  actor: ActorContext;
+  item: ConversationItemInput;
+  conversationItemId: string | null;
+  canonicalItemKey: string | null;
+  sourceIdempotencyKey: string;
+  suppressPlaintextRaw: boolean;
+  envelopeEncryptionProvider?: EnvelopeEncryptionProvider;
+  payloadHash: string;
+}
+
+const observationValues = (input: ObservationInput) => {
+  const observationKey = observationKeyFor(
+    input.item,
+    input.sourceIdempotencyKey
+  );
+  const rawJsonForStorage = input.suppressPlaintextRaw
+    ? ENCRYPTED_CONVERSATION_ITEM_OBSERVATION_JSON
+    : input.item.rawJson;
+  const rawTextForStorage =
+    input.suppressPlaintextRaw && hasEncryptableText(input.item.rawText)
+      ? ENCRYPTED_CONVERSATION_ITEM_OBSERVATION_TEXT
+      : (input.item.rawText ?? null);
+  const transportChunkTextForStorage =
+    input.suppressPlaintextRaw &&
+    hasEncryptableText(input.item.transportChunkText)
+      ? ENCRYPTED_CONVERSATION_ITEM_OBSERVATION_TEXT
+      : (input.item.transportChunkText ?? null);
+  const metadata = input.suppressPlaintextRaw
+    ? safeConversationMetadataForEncryptedStorage(
+        input.item.metadata ?? {},
+        "encryptedConversationItemObservationColumns",
+        [
+          "raw_json",
+          ...(hasEncryptableText(input.item.rawText) ? ["raw_text"] : []),
+          ...(hasEncryptableText(input.item.transportChunkText)
+            ? ["transport_chunk_text"]
+            : []),
+          "metadata"
+        ]
       )
+    : (input.item.metadata ?? {});
+
+  return [
+    input.conversationItemId,
+    input.item.sessionId ?? null,
+    input.actor.userId,
+    "personal",
+    input.canonicalItemKey,
+    input.item.canonicalStableItemId ?? null,
+    observationKey,
+    input.item.observationKind ?? "snapshot",
+    observationIngestionStatusFor(input.item),
+    input.item.observationComponent ?? null,
+    input.item.sourceKind,
+    input.item.sourceAdapterVersion,
+    input.item.sourceTransport,
+    input.item.externalSessionId ?? null,
+    input.item.externalThreadId ?? input.item.externalSessionId ?? null,
+    input.item.externalTurnId ?? null,
+    input.item.externalItemId ?? null,
+    input.item.sourceRecordType,
+    input.item.sourceEventType ?? null,
+    input.item.sourceLineNumber ?? null,
+    input.item.sourceSequence ?? null,
+    input.item.eventTime ?? null,
+    input.item.observedAt ?? new Date().toISOString(),
+    JSON.stringify(rawJsonForStorage),
+    rawTextForStorage,
+    input.item.transportChunkIndex ?? null,
+    input.item.transportChunkCount ?? null,
+    transportChunkTextForStorage,
+    input.item.transportChunkEncoding ?? null,
+    input.item.sourceHash,
+    input.payloadHash,
+    input.sourceIdempotencyKey,
+    metadata
+  ];
+};
+
+// The importer already owns the transaction and has checked the source policy.
+// Try only unencrypted pages of distinct, session-bound observations. A replay
+// must go through the full conflict and provenance checks below.
+const tryFreshHistoricalPage = async (
+  client: pg.PoolClient,
+  actor: ActorContext,
+  items: ConversationItemInput[],
+  prepared?: ReturnType<typeof prepareConversationItem>[]
+): Promise<ConversationItemRecord[] | null> => {
+  const first = items[0];
+  if (
+    !first?.sessionId ||
+    items.length < 2 ||
+    items.length > 500 ||
+    managedCloudPlaintextConversationItemsDisabled() ||
+    !items.every(
+      (item) =>
+        item.sourceTransport === "historical_import" &&
+        item.sessionId === first.sessionId &&
+        item.externalSessionId === first.externalSessionId &&
+        item.externalThreadId === first.externalThreadId &&
+        item.sourceKind === first.sourceKind &&
+        item.sourceAdapterVersion === first.sourceAdapterVersion &&
+        item.sourceAdapterVersion !==
+          NORMALIZED_IMPORT_SOURCE_ADAPTER.sourceAdapterVersion &&
+        !item.turnId &&
+        !item.logicalSourceId &&
+        (item.visibility ?? "personal") === "personal"
+    )
+  )
+    return null;
+
+  const page = prepared ?? items.map(prepareConversationItem);
+  const keys = page.map((row) => row.canonicalItemKey);
+  const observationKeys = page.map((row) => row.observationKey);
+  if (
+    new Set(keys).size !== page.length ||
+    new Set(observationKeys).size !== page.length
+  )
+    return null;
+
+  if (!prepared) {
+    await client.query(
+      "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [`capture-policy:${actor.userId}`]
+    );
+    await client.query(
+      "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [`conversation-projection-session:${actor.userId}:${first.sessionId}`]
+    );
+  }
+  const session = await loadAndValidateConversationItemSession({
+    client,
+    actor,
+    item: first,
+    visibility: "personal"
+  });
+  if (!session || session.metadata?.managedConversation === true) return null;
+
+  if (!prepared)
+    await client.query(
+      `select pg_advisory_xact_lock(hashtextextended(key, 0))
+    from unnest($1::text[]) with ordinality as locks(key, position)
+    order by position`,
+      [keys.map((key) => `conversation-item:${actor.userId}:personal:${key}`)]
+    );
+  // A closed PDS source rejects even speculative inserts before ON CONFLICT
+  // runs. Let the individual path validate known observations without writing.
+  const known = await client.query(
+    `select 1 from conversation_item_observations
+     where owner_user_id = $1 and visibility = 'personal'
+       and observation_key = any($2::text[])
+     limit 1`,
+    [actor.userId, observationKeys]
+  );
+  if (known.rows.length) return null;
+
+  await client.query("savepoint historical_page");
+  const replay = async () => {
+    await client.query("rollback to savepoint historical_page");
+    await client.query("release savepoint historical_page");
+    return null;
+  };
+  const turns = new Map<string, string | null>();
+  const values: unknown[][] = [];
+  for (const row of page) {
+    assertManagedTranscriptTerminal(row.item, session);
+    row.item = withAuthoritativeSessionMetadata(row.item, session);
+    if (row.item.observationOnly) continue;
+    const key = row.item.externalTurnId;
+    if (key && !turns.has(key)) {
+      turns.set(
+        key,
+        await ensureConversationItemTurn(client, {
+          ownerUserId: actor.userId,
+          visibility: "personal",
+          item: row.item
+        })
+      );
+    }
+    values.push(
+      canonicalValues(
+        row,
+        actor.userId,
+        key ? (turns.get(key) ?? null) : null,
+        false,
+        false
+      )
+    );
+  }
+  const byKey = new Map<string, ConversationItemRow>();
+  if (values.length) {
+    const inserted = await client.query<ConversationItemRow>(
+      `${canonicalInsert} values ${valueTuples(values)} on conflict do nothing ${canonicalReturning}`,
+      values.flat()
+    );
+    if (inserted.rows.length !== values.length) return replay();
+    for (const row of inserted.rows) byKey.set(row.canonical_item_key, row);
+  }
+  const records: ConversationItemRecord[] = [];
+  const observations: unknown[][] = [];
+  for (const row of page) {
+    const parent = row.item.observationOnly
+      ? undefined
+      : byKey.get(row.canonicalItemKey);
+    if (!row.item.observationOnly && !parent) return replay();
+    if (parent) records.push(mapConversationItem(parent));
+    observations.push(
+      observationValues({
+        client,
+        actor,
+        item: row.item,
+        conversationItemId: parent?.id ?? null,
+        canonicalItemKey: parent ? row.canonicalItemKey : null,
+        sourceIdempotencyKey: row.sourceIdempotencyKey,
+        suppressPlaintextRaw: false,
+        payloadHash: row.payloadHash
+      })
+    );
+  }
+  const observed = await client.query(
+    `${observationInsert} values ${valueTuples(observations)} on conflict do nothing`,
+    observations.flat()
+  );
+  if (observed.rowCount !== page.length) return replay();
+  await client.query("release savepoint historical_page");
+  return records;
+};
+
+const persistConversationItemObservation = async (
+  input: ObservationInput
+): Promise<void> => {
+  const observationKey = observationKeyFor(
+    input.item,
+    input.sourceIdempotencyKey
+  );
+  const values = observationValues(input);
+  const result = await input.client.query<ConversationItemObservationRow>(
+    `${observationInsert} values ${valueTuples([values])}
       on conflict (owner_user_id, observation_key)
         where visibility = 'personal'
       do nothing
       returning id, true as inserted
     `,
-    [
-      input.conversationItemId,
-      input.item.sessionId ?? null,
-      input.actor.userId,
-      input.canonicalItemKey,
-      input.item.canonicalStableItemId ?? null,
-      observationKey,
-      input.item.observationKind ?? "snapshot",
-      observationIngestionStatusFor(input.item),
-      input.item.observationComponent ?? null,
-      input.item.sourceKind,
-      input.item.sourceAdapterVersion,
-      input.item.sourceTransport,
-      input.item.externalSessionId ?? null,
-      input.item.externalThreadId ?? input.item.externalSessionId ?? null,
-      input.item.externalTurnId ?? null,
-      input.item.externalItemId ?? null,
-      input.item.sourceRecordType,
-      input.item.sourceEventType ?? null,
-      input.item.sourceLineNumber ?? null,
-      input.item.sourceSequence ?? null,
-      input.item.eventTime ?? null,
-      input.item.observedAt ?? new Date().toISOString(),
-      JSON.stringify(rawJsonForStorage),
-      rawTextForStorage,
-      input.item.transportChunkIndex ?? null,
-      input.item.transportChunkCount ?? null,
-      transportChunkTextForStorage,
-      input.item.transportChunkEncoding ?? null,
-      input.item.sourceHash,
-      input.payloadHash,
-      input.sourceIdempotencyKey,
-      metadata
-    ]
+    values
   );
   let observation = result.rows[0];
   if (!observation) {
@@ -1940,30 +2275,57 @@ export const createConversationItemRepository = (
   },
 
   async createConversationItems(actor, input) {
+    const page =
+      options.historicalPage && options.transactionClient
+        ? input.items.map(prepareConversationItem)
+        : undefined;
+    if (page && options.transactionClient) {
+      // Like Projection and live capture, take Session locks before item
+      // identities. Keep this order even if the bulk insert falls back.
+      const sessions = page.flatMap(({ item }) =>
+        item.sessionId
+          ? [
+              `conversation-projection-session:${actor.userId}:${item.sessionId}`
+            ]
+          : []
+      );
+      const keys = page.flatMap((row) => [
+        `conversation-item:${actor.userId}:personal:${row.canonicalItemKey}`,
+        `historical-observation:${actor.userId}:${row.observationKey}`
+      ]);
+      await options.transactionClient.query(
+        `select pg_advisory_xact_lock(hashtextextended(key, 0))
+         from unnest($1::text[]) with ordinality as locks(key, position)
+         order by position`,
+        [[...new Set(sessions)].sort().concat([...new Set(keys)].sort())]
+      );
+    }
+    if (
+      options.transactionClient &&
+      !options.resolveCapturePolicy &&
+      !options.envelopeEncryptionProvider
+    ) {
+      const fresh = await tryFreshHistoricalPage(
+        options.transactionClient,
+        actor,
+        input.items,
+        page
+      );
+      if (fresh) return fresh;
+    }
     const records: ConversationItemRecord[] = [];
-    for (const inputItem of input.items) {
-      const normalizedImportAttestation =
-        trustedNormalizedImportItems.get(inputItem);
-      const sanitizedItem = withValidatedTransportChunkIdentity(
-        sanitizeConversationItemForStorage(inputItem)
-      );
-      assertManagedCanonicalAdmission(sanitizedItem);
-      assertNormalizedImportAdmission(
-        sanitizedItem,
-        normalizedImportAttestation
-      );
-      assertCaptureHookTurnBoundary(sanitizedItem);
-      const sourceIdempotencyKey = sanitizedItem.idempotencyKey;
-      let item = withCanonicalConversationIdentity({
-        ...sanitizedItem,
-        observationKind:
-          sanitizedItem.observationKind ?? observationKindFor(sanitizedItem)
-      });
-      const canonicalItemKey = canonicalItemKeyFor(item);
-      const payloadHash = observationPayloadHashFor(item);
-      const observationKey = observationKeyFor(item, sourceIdempotencyKey);
-      const canonicalSourcePriority = canonicalSourcePriorityFor(item);
-      const visibility = item.visibility ?? "personal";
+    for (const [index, inputItem] of input.items.entries()) {
+      const prepared = page?.[index] ?? prepareConversationItem(inputItem);
+      const {
+        normalizedImportAttestation,
+        sourceIdempotencyKey,
+        canonicalItemKey,
+        payloadHash,
+        observationKey,
+        canonicalSourcePriority,
+        visibility
+      } = prepared;
+      let item = prepared.item;
       const ownerUserId = actor.userId;
       const suppressPlaintextRaw =
         managedCloudPlaintextConversationItemsDisabled();
@@ -1972,17 +2334,6 @@ export const createConversationItemRepository = (
           "Envelope encryption provider is required when plaintext conversation item storage is disabled"
         );
       }
-      const rawJsonForStorage = suppressPlaintextRaw
-        ? ENCRYPTED_CONVERSATION_ITEM_JSON
-        : item.rawJson;
-      const rawTextForStorage =
-        suppressPlaintextRaw && hasEncryptableText(item.rawText)
-          ? ENCRYPTED_CONVERSATION_ITEM_TEXT
-          : (item.rawText ?? null);
-      const transportChunkTextForStorage =
-        suppressPlaintextRaw && hasEncryptableText(item.transportChunkText)
-          ? ENCRYPTED_CONVERSATION_ITEM_TEXT
-          : (item.transportChunkText ?? null);
       const ownsTransaction = !options.transactionClient;
       const client = options.transactionClient ?? (await pool.connect());
       const commit = () =>
@@ -1991,11 +2342,12 @@ export const createConversationItemRepository = (
         if (ownsTransaction) {
           await client.query("begin");
         }
-        await client.query(
-          "select pg_advisory_xact_lock(hashtextextended($1, 0))",
-          [`capture-policy:${ownerUserId}`]
-        );
-        if (item.sessionId) {
+        if (!page)
+          await client.query(
+            "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [`capture-policy:${ownerUserId}`]
+          );
+        if (item.sessionId && !page) {
           await client.query(
             "select pg_advisory_xact_lock(hashtextextended($1, 0))",
             [`conversation-projection-session:${ownerUserId}:${item.sessionId}`]
@@ -2020,20 +2372,6 @@ export const createConversationItemRepository = (
         ) {
           item.metadata.normalizedImportAttestation.ownerUserId = actor.userId;
         }
-        const metadataForStorage = suppressPlaintextRaw
-          ? safeConversationMetadataForEncryptedStorage(
-              item.metadata ?? {},
-              "encryptedConversationItemColumns",
-              [
-                "raw_json",
-                ...(hasEncryptableText(item.rawText) ? ["raw_text"] : []),
-                ...(hasEncryptableText(item.transportChunkText)
-                  ? ["transport_chunk_text"]
-                  : []),
-                "metadata"
-              ]
-            )
-          : (item.metadata ?? {});
         await enforceConversationItemCapturePolicy({
           actor,
           item,
@@ -2192,46 +2530,7 @@ export const createConversationItemRepository = (
           item
         });
         const upsertSql = `
-        insert into conversation_items (
-          owner_user_id,
-          visibility,
-          session_id,
-          turn_id,
-          source_kind,
-          source_adapter_version,
-          source_transport,
-          external_session_id,
-          external_thread_id,
-          external_turn_id,
-          external_item_id,
-          canonical_stable_item_id,
-          parent_external_item_id,
-          source_record_type,
-          source_event_type,
-          source_line_number,
-          source_sequence,
-          event_time,
-          observed_at,
-          import_observed_at,
-          source_fingerprint,
-          captured_project,
-          raw_json,
-          raw_text,
-          logical_source_id,
-          transport_chunk_index,
-          transport_chunk_count,
-          transport_chunk_text,
-          transport_chunk_encoding,
-          source_hash,
-          idempotency_key,
-          canonical_item_key,
-          canonical_source_priority,
-          projection_status,
-          projection_work_class,
-          projection_version,
-          projection_error,
-          metadata
-        )
+        ${canonicalInsert}
         values (
           $1, $2, $3, $4, $5, $6, $7, $8, $9,
           $10, $11, $12, $13, $14, $15, $16, $17, $18,
@@ -2490,61 +2789,15 @@ export const createConversationItemRepository = (
             )
             else '{}'::jsonb
           end
-        returning
-          id, owner_user_id, session_id, turn_id, source_kind,
-          source_adapter_version, source_transport, external_session_id,
-          external_thread_id, external_turn_id, external_item_id,
-          canonical_stable_item_id,
-          source_record_type, source_event_type, source_sequence,
-          idempotency_key, canonical_item_key, canonical_source_priority,
-          observed_at, import_observed_at, source_fingerprint,
-          captured_project, created_at
+        ${canonicalReturning}
       `;
-        const upsertParams = [
+        const upsertParams = canonicalValues(
+          { ...prepared, item },
           ownerUserId,
-          visibility,
-          item.sessionId ?? null,
           turnId,
-          item.sourceKind,
-          item.sourceAdapterVersion,
-          item.sourceTransport,
-          item.externalSessionId ?? null,
-          item.externalThreadId ?? item.externalSessionId ?? null,
-          item.externalTurnId ?? null,
-          item.externalItemId ?? null,
-          item.canonicalStableItemId ?? null,
-          item.parentExternalItemId ?? null,
-          item.sourceRecordType,
-          item.sourceEventType ?? null,
-          item.sourceLineNumber ?? null,
-          item.sourceSequence ?? null,
-          item.eventTime ?? null,
-          item.observedAt ?? new Date().toISOString(),
-          item.importObservedAt ?? null,
-          item.sourceFingerprint ?? null,
-          item.capturedProject ?? {},
-          JSON.stringify(rawJsonForStorage),
-          rawTextForStorage,
-          item.logicalSourceId ?? null,
-          item.transportChunkIndex ?? 0,
-          item.transportChunkCount ?? 1,
-          transportChunkTextForStorage,
-          item.transportChunkEncoding ?? null,
-          item.sourceHash,
-          canonicalItemKey,
-          canonicalItemKey,
-          canonicalSourcePriority,
-          managedProjectionHold
-            ? "held"
-            : item.sourceTransport === "historical_import" &&
-                item.projectionStatus === "raw_only"
-              ? "raw_only"
-              : "pending",
-          projectionWorkClassForSourceTransport(item.sourceTransport),
-          item.projectionVersion ?? null,
-          item.projectionError ?? null,
-          metadataForStorage
-        ];
+          managedProjectionHold,
+          suppressPlaintextRaw
+        );
         const existing = await client.query<{
           id: string;
           canonical_source_priority: number;

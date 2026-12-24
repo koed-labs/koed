@@ -9,7 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { withProcessExecutionBackend } from "../src/process-execution.js";
 import {
   CodexSummaryClientError,
   runCodexSummary
@@ -19,6 +20,54 @@ const outputSchema = {
   type: "object",
   properties: { captured: { type: "string" } }
 };
+
+it("projects controlled summary configuration and holds its execution lease", async () => {
+  const { config } = fixture();
+  const release = vi.fn(async () => {});
+  const acquire = vi.fn(async () => release);
+  const failure = new Error("controlled launch stopped");
+  const spawn = vi.fn(() => {
+    throw failure;
+  });
+  const isolation = {
+    executable: "/controlled/codex",
+    cwd: "/controlled/workspace",
+    environment: {
+      HOME: "/controlled/home",
+      CODEX_HOME: "/controlled/codex-home"
+    }
+  };
+  await expect(
+    withProcessExecutionBackend({ acquire, spawn, isolation }, () =>
+      runCodexSummary("evidence", config, 1000)
+    )
+  ).rejects.toBe(failure);
+  expect(acquire).toHaveBeenCalledOnce();
+  expect(spawn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      executable: isolation.executable,
+      cwd: isolation.cwd,
+      env: isolation.environment
+    })
+  );
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("rejects controlled summaries without isolated homes", async () => {
+  const { config } = fixture();
+  const spawn = vi.fn();
+  await expect(
+    runCodexSummary(
+      "evidence",
+      {
+        ...config,
+        processExecutionBackend: { spawn }
+      },
+      1000
+    )
+  ).rejects.toThrow("requires an explicit isolated home");
+  expect(spawn).not.toHaveBeenCalled();
+});
 const paths: string[] = [];
 afterEach(() => {
   for (const path of paths.splice(0))

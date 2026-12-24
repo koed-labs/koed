@@ -1,4 +1,5 @@
 import { readAntigravityCaptureRegistration } from "@koed-labs/server";
+import { readGrokBuildCaller } from "./grok-build-journal.js";
 import { isLoopbackHostname } from "@koed-labs/shared";
 import { readAntigravityLiveCaptureConsent } from "@koed-labs/shared/ai-client-connections";
 import { z } from "zod";
@@ -27,6 +28,49 @@ export class LocalRecallMemoryApiClient extends MemoryApiClient {
   override async resolvePersonalProjectRecall(
     input: Parameters<MemoryApiClient["resolvePersonalProjectRecall"]>[0]
   ) {
+    if (
+      "externalSessionId" in input &&
+      (input.sourceRuntime === "grok-build-cli" ||
+        input.sourceRuntime === "grok-build-desktop")
+    ) {
+      const installation =
+        input.sourceRuntime === "grok-build-cli" ? "cli" : "desktop";
+      const { externalSessionId } = input;
+      if (
+        !this.config.apiToken ||
+        this.config.authorizationProvider ||
+        !isLoopbackHostname(new URL(this.config.apiUrl).hostname)
+      )
+        throw new Error(
+          "Grok Build Recall requires the local Personal Memory API"
+        );
+      const owner = await this.accessCheck();
+      if (
+        !owner.ok ||
+        owner.auth !== "bearer_api_token" ||
+        !owner.canWritePersonal ||
+        !readGrokBuildCaller(
+          this.koedHome,
+          installation,
+          externalSessionId,
+          owner.user.id,
+          true
+        )
+      )
+        throw new Error("The active Grok Build Conversation is unavailable");
+      try {
+        return await super.resolvePersonalProjectRecall(input);
+      } catch (error) {
+        if (
+          !(error instanceof MemoryApiError) ||
+          error.status !== 404 ||
+          !unavailable.safeParse(error.payload).success
+        )
+          throw error;
+        await this.registerGrokBuildCaller({ installation, externalSessionId });
+        return super.resolvePersonalProjectRecall(input);
+      }
+    }
     try {
       return await super.resolvePersonalProjectRecall(input);
     } catch (error) {

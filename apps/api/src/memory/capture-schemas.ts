@@ -28,6 +28,7 @@ const personalProjectReferenceSchema = z
 export const createMcpSessionSchema = z.object({
   projectId: z.string().trim().min(1).max(512).optional(),
   externalSessionId: z.string().min(1).optional(),
+  createOnly: z.boolean().optional(),
   sourceRuntime: z
     .enum(["codex", "codex-cli", "claude-code", "pi"])
     .default("codex"),

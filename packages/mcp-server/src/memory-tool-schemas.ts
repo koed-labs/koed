@@ -39,7 +39,7 @@ export const memoryAnswerInputSchema = z
     search_domain: searchDomainSchema
       .default("project")
       .describe(
-        "Use search_domain=project for the union of Personal Projects containing the current Conversation, global for all Personal Memory, or session for a known Conversation. Project recall requires a current Conversation binding and never falls back to a repository or Global. Explicit Team selectors use the separate Team scope."
+        "Use search_domain=project for the union of Personal Projects containing the current Conversation, global for all Personal Memory, or session for a known Conversation. Project recall requires a current Conversation binding and never falls back to a repository or Global."
       ),
     project_id: z.string().trim().min(1).max(4096).optional(),
     repository_context: repositoryIdentitySchema.nullable().optional(),
@@ -109,7 +109,7 @@ export const memoryAnswerRequestSchema = z
       ])
       .optional()
       .describe(
-        "Explicit Personal Project or exact Folder target. Cannot be combined with legacy selectors or Team routing."
+        "Explicit Personal Project or exact Folder target. Use it by itself to select the recall scope."
       )
   })
   .strict()
@@ -229,23 +229,72 @@ export const memoryAnswerAdapterInputSchema =
       )
   });
 
+// The preview grant covers the calling Conversation's Personal Projects.
+// Keep new selectors out until their permission and binding rules are tested.
+const fields = memoryAnswerAdapterInputSchema.shape;
+const grokProjectQuery = z.strictObject({
+  query: fields.query,
+  retrieval_hints: fields.retrieval_hints,
+  search_domain: z.literal("project").optional(),
+  response_detail: fields.response_detail,
+  delivery_mode: fields.delivery_mode,
+  recent_days: fields.recent_days,
+  source_after: fields.source_after,
+  source_before: fields.source_before,
+  limit: fields.limit,
+  include_evidence: fields.include_evidence
+});
+const grokWireQuery = grokProjectQuery.extend({ bind_call: z.uuid() });
+
 export const memoryAnswerMcpSchema = (
-  adapterSchema: z.ZodObject = memoryAnswerAdapterInputSchema
+  advertiseTeamRecall: boolean,
+  grok?: {
+    installation: "cli" | "desktop";
+    consume: (input: Record<string, unknown>) => Record<string, unknown> | null;
+  }
 ): StandardSchemaWithJSON => {
-  const publicSchema = z.strictObject(
-    Object.fromEntries(
-      Object.entries(adapterSchema.shape).filter(
-        ([field]) =>
-          field !== "conversation_id" &&
-          field !== "conversation_source" &&
-          field !== "conversation_cwd"
-      )
-    )
-  );
-  // Capture Hooks still add context to the actual request after the model calls.
+  const adapterSchema = memoryAnswerAdapterInputSchema;
+  const publicSchema = grok
+    ? grok.installation === "desktop"
+      ? grokProjectQuery.extend({
+          bind_call: z
+            .literal("current")
+            .describe(
+              "Use current. Grok Build binds this call to the active Conversation."
+            )
+        })
+      : grokProjectQuery
+    : z.strictObject({
+        ...Object.fromEntries(
+          Object.entries(adapterSchema.shape).filter(
+            ([field]) =>
+              field !== "conversation_id" &&
+              field !== "conversation_source" &&
+              field !== "conversation_cwd" &&
+              (advertiseTeamRecall ||
+                (field !== "team_workspace_id" && field !== "team_backend_id"))
+          )
+        )
+      });
+  // Bind the original arguments before parsing defaults or transforming text.
+  const validated = grok
+    ? z.preprocess((value) => {
+        const input = z.record(z.string(), z.unknown()).safeParse(value);
+        if (!input.success || !grokWireQuery.safeParse(input.data).success)
+          return null;
+        return grok.consume(input.data);
+      }, adapterSchema)
+    : adapterSchema.refine(
+        (value) =>
+          value.conversation_source !== "grok-build-cli" &&
+          value.conversation_source !== "grok-build-desktop",
+        "Grok Build requires a verified call"
+      );
+  // Keep validating the wire request, including Capture Hook context and
+  // Team selectors from older clients, against the full adapter schema.
   return {
     "~standard": {
-      ...adapterSchema["~standard"],
+      ...validated["~standard"],
       jsonSchema: publicSchema["~standard"].jsonSchema
     }
   };

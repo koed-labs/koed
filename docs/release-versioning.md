@@ -9,6 +9,36 @@ heading and merges the current product and server release notes into the root
 changelog. Existing history is retained and repeated synchronization does not
 repeat entries.
 
+## Back-to-back releases
+
+After merging **Version Koed**, you can merge a patch with its changeset
+while the first release builds. On each push to `main`, `version.yml` runs
+Changesets under a separate lock. It checks the tip of `main` before setup
+and again before updating the PR. The next **Version Koed** PR can run full
+CI while the first release is in progress.
+
+Review the [source runtime pins](#source-runtime-pin-updates) as usual.
+While the first release is a draft, the next PR can still use an earlier
+published catalog.
+
+If a push skips CI and leaves pending changesets without a PR, run
+`gh workflow run version.yml --ref main`. This starts a fresh run at the
+current tip. Retrying an older run keeps its original commit and the freshness
+checks will skip it. Manual preparation is restricted to `main`.
+
+Merge the next version PR once its checks pass. `release.yml` queues pushes
+to `main` that touch `packages/koed/package.json`. It compares the pushed
+commit with the previous version on that push, skips unchanged versions
+and requires a coordinated stable bump with no pending changesets. The build
+uses the pushed commit even if `main` advances while it waits.
+
+GitHub queues by arrival, which can differ from merge order. Before creating
+or resuming a draft, the workflow checks that the previous manifest version
+is a published stable GitHub release and npm `latest` for `@koed-labs/server`.
+If either check fails, the run stops and frees the queue. Finish the earlier
+release and rerun the later one from its original commit. For an unrecoverable
+version, follow the [partial release procedure](release-promotion.md#operator-fallback-after-a-partial-release).
+
 ## Version categories
 
 - **Product release version:** Identifies a Koed distribution. Desktop About,
@@ -29,7 +59,9 @@ repeat entries.
 ## Source runtime pin updates
 
 A pin fixes a download URL and its checksum. A checksum is a value calculated
-from file contents. The source runtime catalog lists approved CPU/CUDA pins.
+from file contents. The source runtime catalog keeps Linux CPU and CUDA pins
+in `native` and the published Apple silicon catalog in `macos`. Older
+Linux-only catalogs remain valid.
 
 `pnpm release:version` updates the product version and runs
 `pnpm source-runtime:refresh`. Changesets includes changes to
@@ -47,11 +79,14 @@ Koed PR for v0.11.2 can keep compatible v0.11.1 downloads. After the release
 workflow publishes v0.11.2, a later PR can select its downloads.
 
 A manifest lists the files in an archive. For a new release, refresh downloads
-the catalog, both archives, and both manifests from the official repository
+the catalog, the archives and their manifests from the official repository
 through the GitHub API. It makes sure that their sizes and SHA-256 checksums
 match the GitHub records and catalog. It also makes sure that manifest
-identities and compatibility details match the catalog. Only then does it
-replace the committed file.
+identities and compatibility details match the catalog. A release with MLX
+requires the `.sha256` files for both Mac archives. Refresh carries over the
+release's fresh-install policy, exclusions and switch approvals. A checkout
+that previously recorded only Linux can add the Mac entries from the same
+release after verifying the unchanged catalog and all its assets.
 
 Refresh keeps unchanged pins. It rejects older releases or changed catalog
 bytes under an already reviewed release tag. Missing compatible releases,

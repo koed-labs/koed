@@ -1,5 +1,68 @@
 # @koed/koed
 
+## 1.12.0
+
+### Minor Changes
+
+- c253741: Memory Answers keep stable evidence references across follow-up searches. Project and Global Recall reuse search work, and Historical Import processes older conversations in batches while keeping live Capture and Recall responsive. Imported partial Agent responses stay open until their turn is complete.
+
+### Patch Changes
+
+- 1973952: Reduced the padding below History in the Desktop sidebar and kept the Home footer aligned with it. Select an AI Client on Home to see its action in the footer. Connect and Repair open the matching confirmation in Settings → AI models. Healthy clients show a settings icon.
+- 3044ab0: Desktop builds can now offer Christmas and Halloween accessories for Project Kin independently. Set `DESKTOP_KIN_CHRISTMAS_ENABLED=true` or `DESKTOP_KIN_HALLOWEEN_ENABLED=true` in the root environment. Desktop maps these to `KOED_KIN_CHRISTMAS_ENABLED` and `KOED_KIN_HALLOWEEN_ENABLED`. Both are off by default.
+
+## 1.11.0
+
+### Minor Changes
+
+- 19fe124: Koed Desktop now shows a progress bar and a single percentage in the update notice. Once Koed verifies the download, the notice offers **Restart to update**.
+
+### Patch Changes
+
+- c29fd98: Live Conversation badges show the summary above the last captured request and reply. Each excerpt has its own placeholder. Each preview ends with one ellipsis.
+- c29fd98: During onboarding, Koed replaces its previous MCP Server entries and Capture Hooks in Grok Build and Codex. After Pi lists the new Koed package, Koed removes old registrations. Koed keeps unrelated configuration and hooks. Claude Code can report the entry even when the MCP Server responds slowly.
+
+## 1.10.1
+
+### Patch Changes
+
+- 742f471: Fix macOS updates hanging when Floating Kin is enabled. After the new version opens, Koed Desktop shows startup progress while it restores local services instead of asking you to start them again.
+
+## 1.10.0
+
+### Minor Changes
+
+- 0d39432: Connect Grok Build CLI on Linux, WSL and Apple silicon Macs, or the Grok Build Desktop editor on Apple silicon Macs. Koed can save new Conversations, import eligible history and recall evidence from the current Project. The signed-in CLI can also run your Memory Model.
+- 2a9f891: Drag the divider between Projects and Anchors to resize the lists. Koed remembers the split. Settings and other Desktop pages use the same scrollbars as the sidebar.
+
+  Claude Code setup shows one notice before it replaces an existing MCP Server entry. Haiku 4.5 shows “Default” for reasoning.
+
+  With “New conversations only”, History shows idle AI Clients and excludes disconnected clients from Import status.
+
+- f470728: Run memory benchmarks from one CLI with reproducible plans, bounded concurrency, progress reporting and token usage. LCM summaries now ask the AI Client to preserve who said what, the order of decisions and unresolved questions.
+
+### Patch Changes
+
+- 09ee8e5: Keep the setup message and Next button visible when the onboarding Kin loses its WebGL context.
+
+## 1.9.0
+
+### Minor Changes
+
+- d73d898: Memory Answer now includes complete evidence inline when it fits and lets MCP
+  callers read longer sources in bounded batches. Workers can open exact captured
+  material before citing it. Each read uses the existing task authorization.
+- a11ab0d: Home shows today’s activity and recent Conversation coins beneath each Project Kin. Throw a coin within its Project or select it to preview the Conversation and highlight its other Projects. New captures fly from the AI Client to their Kin. Faded piles show older activity. Select a Kin or AI Client to preview it in place. Home and the Project Anchor map pack older Conversations into rolls of 20 and treasure chests of 200.
+- c9c6bb1: Project Kins react to live MCP recall on Desktop Home. Global searches bring the Chief of Staff onto the stage. The Chief stays in the rail when you switch apps. Minimise, hide or close the Koed window to see the floating widget. It spins into the recalled Project Kin or keeps the Chief for global searches. Each recall repeats one gesture and shows success or failure before the original Kin returns. Click an animated Kin to open its entry on the Recall page.
+- d97e76c: Install verified Koed Desktop updates in the app on Apple silicon. Enable daemon mode to keep local services running after you quit Desktop and restore them after an update. The bundled CLI setup now asks before adding Koed to your shell PATH.
+- 89aa58a: Use the same AI Client connection states in Settings and on Home. Show Memory Model availability in its own section. Put technical errors under View details.
+
+### Patch Changes
+
+- 0ab9498: Fix Pi onboarding and background execution when Koed starts from Finder and Pi needs a dependency such as Homebrew Node.js. Report a failed Pi version check separately from an unsupported Pi version.
+- 4802f42: Center the update indicator in Settings → About and show a clear status while Desktop checks this device, before Get Started becomes available. Keep the sidebar from getting stuck on “Loading conversations…” during history imports and restore live activity indicators for Codex Conversations that use the newer transcript format.
+- 01b4787: Hide Team Workspace discovery and Team recall fields from connected AI Clients when Team collaboration is off.
+
 ## 1.7.0
 
 ### Minor Changes

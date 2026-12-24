@@ -11,6 +11,8 @@ import {
   lcmSummaryLockState,
   parseStructuredLcmSummary,
   resolveLcmSummaryWorkerConfig,
+  runLcmSummary,
+  runLcmSummaryPromptWithRetries,
   summarizePendingLcmNodes,
   validateLcmLexicalAnchors,
   type LcmSummaryNode
@@ -49,6 +51,94 @@ const claimFor = (node: LcmSummaryNode) => ({
   compatibilityContractHash: "3".repeat(64),
   leaseExpiresAt: new Date(Date.now() + 300_000).toISOString(),
   node
+});
+
+describe("LCM cancellation", () => {
+  it.each(["codex", "claude", "pi"] as const)(
+    "passes pre-abort through the %s LCM provider boundary",
+    async (provider) => {
+      const controller = new AbortController();
+      const reason = new Error("LCM source unavailable");
+      controller.abort(reason);
+      const config = {
+        ...resolveLcmSummaryWorkerConfig(),
+        provider,
+        signal: controller.signal,
+        executablePath: "/missing/ai-client"
+      };
+      await expect(runLcmSummary("Summarize", config, 3000)).rejects.toBe(
+        reason
+      );
+    }
+  );
+
+  it("does not start a prompt when already aborted", async () => {
+    const controller = new AbortController();
+    const reason = new Error("source unavailable");
+    controller.abort(reason);
+    const runner = vi.fn();
+    const config = {
+      ...resolveLcmSummaryWorkerConfig(),
+      signal: controller.signal
+    };
+    await expect(
+      runLcmSummaryPromptWithRetries("Summarize", "test", [], config, runner)
+    ).rejects.toBe(reason);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it("retains failed usage and stops retries after an active abort", async () => {
+    const controller = new AbortController();
+    const reason = new Error("source unavailable");
+    const runner = vi.fn(async () => {
+      controller.abort(reason);
+      throw new CodexAppServerTurnError("cancelled", {
+        model: "test",
+        tokenUsage: { last: { totalTokens: 3 } }
+      });
+    });
+    const results: Parameters<typeof runLcmSummaryPromptWithRetries>[5] = [];
+    const config = {
+      ...resolveLcmSummaryWorkerConfig(),
+      signal: controller.signal,
+      maxAttempts: 3
+    };
+    await expect(
+      runLcmSummaryPromptWithRetries(
+        "Summarize",
+        "test",
+        [],
+        config,
+        runner,
+        results
+      )
+    ).rejects.toBe(reason);
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(results).toEqual([
+      expect.objectContaining({
+        status: "failed",
+        tokenUsage: { last: { totalTokens: 3 } }
+      })
+    ]);
+  });
+
+  it("cancels a pending retry delay without starting another prompt", async () => {
+    const controller = new AbortController();
+    const runner = vi.fn(async () => {
+      setImmediate(() => controller.abort());
+      throw new Error("retryable provider failure");
+    });
+    const config = {
+      ...resolveLcmSummaryWorkerConfig(),
+      signal: controller.signal,
+      maxAttempts: 3,
+      retryDelayMs: 60_000
+    };
+    await expect(
+      runLcmSummaryPromptWithRetries("Summarize", "test", [], config, runner)
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("leaf boundary context", () => {
@@ -421,10 +511,7 @@ describe("LCM summary worker", () => {
     expect(rollupPrompt).toContain(LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION);
     expect(rollupPrompt).toContain("Do not reproduce API tokens");
     expect(rollupPrompt).toContain(
-      "When ordered source items or child summaries conflict, prefer the later item"
-    );
-    expect(rollupPrompt).toContain(
-      "older conflicting items only as superseded context"
+      "Do not infer missing speakers, treat later statements as automatic overrides, or assume the discussion is complete."
     );
     expect(rollupPrompt).toContain(
       "compress more aggressively than a leaf summary"
@@ -435,8 +522,59 @@ describe("LCM summary worker", () => {
 
     const reducePrompt = buildLcmSummaryPrompt(node, "reduce");
     expect(reducePrompt).toContain(
-      "When ordered source items or child summaries conflict, prefer the later item"
+      "Carry forward `user:` and `agent:` attribution, discussion order, decisions, revisions and open questions from child summaries."
     );
+  });
+
+  it("preserves the approved attribution guidance across source and child-summary layers", () => {
+    const leafGuidance =
+      "Preserve `user:` and `agent:` attribution, discussion order, decisions, revisions and open questions. Do not turn `agent:` suggestions or examples into `user:` requests, decisions or actions. Do not infer a final decision from an incomplete discussion. Keep plans, decisions and reported outcomes distinct.";
+    const rollupGuidance =
+      "Carry forward `user:` and `agent:` attribution, discussion order, decisions, revisions and open questions from child summaries. Do not infer missing speakers, treat later statements as automatic overrides, or assume the discussion is complete. Compress repetition, not meaningful changes or uncertainty. Keep plans, decisions and reported outcomes distinct.";
+    const node: LcmSummaryNode = {
+      id: "attribution-leaf",
+      kind: "leaf",
+      depth: 0,
+      visibility: "personal",
+      summaryText: "placeholder",
+      sourceTokenEstimate: 32,
+      sourceItems: [
+        { kind: "memory_event", actor: "user", text: "Explore an option." },
+        { kind: "memory_event", actor: "agent", text: "I suggest a plan." },
+        { kind: "memory_event", actor: "tool", text: "Pending." },
+        { kind: "memory_event", actor: "system", text: "Context notice." },
+        {
+          kind: "memory_event",
+          actor: "subagent",
+          text: "Still investigating."
+        }
+      ]
+    };
+
+    for (const mode of ["summary", "partial"] as const) {
+      const prompt = buildLcmSummaryPrompt(node, mode);
+      expect(prompt.split(leafGuidance)).toHaveLength(2);
+      for (const item of node.sourceItems) {
+        expect(prompt).toContain(`${item.actor}: ${item.text}`);
+      }
+    }
+
+    const childNode: LcmSummaryNode = {
+      ...node,
+      sourceItems: [
+        { kind: "lcm_child", text: "user: Explore. agent: Suggested a plan." }
+      ]
+    };
+    for (const input of [
+      childNode,
+      { ...childNode, kind: "rollup" as const }
+    ]) {
+      for (const mode of ["summary", "partial", "reduce"] as const) {
+        const prompt = buildLcmSummaryPrompt(input, mode);
+        expect(prompt.split(rollupGuidance)).toHaveLength(2);
+        expect(prompt).toContain("user: Explore. agent: Suggested a plan.");
+      }
+    }
   });
 
   it("validates lexical anchors only against exact supplied payload substrings", () => {

@@ -24,6 +24,9 @@
       "@koed-labs/mcp-server/mcp-server-factory": [
         "./packages/mcp-server/src/mcp-server-factory.ts"
       ],
+      "@koed-labs/mcp-server/codex-historical-batch": [
+        "./packages/mcp-server/src/codex-historical-batch.ts"
+      ],
       "@koed-labs/mcp-server/codex-transcript-parser": [
         "./packages/mcp-server/src/codex-transcript-parser.ts"
       ],

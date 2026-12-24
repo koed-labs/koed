@@ -366,10 +366,12 @@ describe("MCP memory_answer schema wording", () => {
     expect(memoryServerInstructions).toContain("project decisions");
     expect(memoryServerInstructions).toContain("preferences");
     expect(memoryServerInstructions).toContain("user-provided facts");
-    expect(memoryServerInstructions).toContain("Use project scope by default");
+    expect(memoryServerInstructions).toContain(
+      "Use search_domain=project for that project's history"
+    );
     expect(memoryServerInstructions).toContain("session for a known chat");
     expect(memoryServerInstructions).toContain(
-      "global for cross-project history"
+      "global for general implementation help or experience from other projects"
     );
     expect(memoryServerInstructions).toContain(
       "Stop after a clear not-found result"
@@ -383,7 +385,10 @@ describe("MCP memory_answer schema wording", () => {
     expect(memoryServerInstructions).toContain(
       "Before project work or a new topic"
     );
-    expect(memoryServerInstructions).toContain("For Team Memory");
+    expect(memoryServerInstructions).toContain(
+      "Personal Memory is the default"
+    );
+    expect(memoryServerInstructions).not.toContain("memory_workspaces");
     expect(memoryServerInstructions).toContain(
       "Skip only simple tasks that need no history"
     );
@@ -396,6 +401,7 @@ describe("MCP memory_answer schema wording", () => {
   });
 
   it("keeps the memory_answer tool description concise and scope-explicit", () => {
+    expect(memoryAnswerToolDescription).not.toContain("memory_workspaces");
     expect(memoryAnswerToolDescription).toContain(
       "prior decisions, preferences and facts"
     );
@@ -404,7 +410,7 @@ describe("MCP memory_answer schema wording", () => {
     );
     expect(memoryAnswerToolDescription).toContain("search_domain=session");
     expect(memoryAnswerToolDescription).toContain(
-      "search_domain=global for cross-project history"
+      "search_domain=global for general implementation help, cross-project history"
     );
     expect(memoryAnswerToolDescription).toContain(
       "stop after a clear not-found"
@@ -414,9 +420,6 @@ describe("MCP memory_answer schema wording", () => {
     );
     expect(memoryAnswerToolDescription).toContain(
       "Before project work or a new topic"
-    );
-    expect(memoryAnswerToolDescription).toContain(
-      "authorized Workspace/backend IDs"
     );
     expect(memoryAnswerToolDescription).toContain(
       "Set delivery_mode=non_blocking"
@@ -432,19 +435,23 @@ describe("MCP memory_answer schema wording", () => {
     for (const text of [
       memoryServerInstructions,
       memoryAnswerToolDescription,
-      memoryAnswerAdapterInputSchema.shape.delivery_mode.description,
-      fs.readFileSync(
-        new URL(
-          "../../../prompts/codex-global-agent-guidance.md",
-          import.meta.url
-        ),
-        "utf8"
-      )
+      memoryAnswerAdapterInputSchema.shape.delivery_mode.description
     ]) {
       expect(text).toContain(
         "Use non-blocking by default. Set delivery_mode=non_blocking for those memory_answer calls. Blocking is an option only when you absolutely cannot start any work until you have checked for relevant memory."
       );
     }
+    const guidance = fs.readFileSync(
+      new URL(
+        "../../../prompts/codex-global-agent-guidance.md",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(guidance).toContain(
+      "Use `delivery_mode=non_blocking` by default. Use blocking only if no useful work can start before recall."
+    );
+    expect(guidance).toContain("keep the returned task ID unchanged");
   });
 });
 
@@ -921,7 +928,8 @@ describe("MemoryApiClient", () => {
 
     const result = await memoryAccessCheck(
       new MemoryApiClient({ apiUrl, apiToken: "cmt_test" }),
-      false
+      false,
+      { teamRecallAvailable: false }
     );
 
     expect(result.ok).toBe(true);
@@ -929,6 +937,7 @@ describe("MemoryApiClient", () => {
     expect(result.defaultAutomaticCaptureScope).toBe("personal");
     expect(result.defaultAnswerScope).toBe("personal");
     expect(result.exposedTools).toContain("memory_intake_propose");
+    expect(result.exposedTools).not.toContain("memory_workspaces");
     expect(result.localLcmSummaryDiagnostics.pendingCount).toBe(3);
     expect(result.localCuratedMemoryReviewWorker.model).toBe("gpt-5.6-luna");
     expect(result.localCuratedMemoryReviewDiagnostics.running).toBe(false);
@@ -940,10 +949,11 @@ describe("MemoryApiClient", () => {
     const readiness = await memoryAccessCheck(
       new MemoryApiClient({ apiUrl, apiToken: "cmt_test" }),
       false,
-      { includeLcmPendingCount: false }
+      { includeLcmPendingCount: false, teamRecallAvailable: true }
     );
     expect(readiness.ok).toBe(true);
     expect(readiness.localLcmSummaryDiagnostics.pendingCount).toBeNull();
+    expect(readiness.exposedTools).toContain("memory_workspaces");
     expect(graphRequested).toHaveBeenCalledTimes(1);
   });
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_AGENT_LOOK,
   chiefOfStaffAppearance,
@@ -116,6 +116,31 @@ describe("agent Kin", () => {
   });
 });
 
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true]
+])(
+  "filters saved Project Kin items with Christmas %s and Halloween %s",
+  async (christmas, halloween) => {
+    vi.resetModules();
+    vi.stubGlobal("__KOED_KIN_CHRISTMAS_ENABLED__", christmas);
+    vi.stubGlobal("__KOED_KIN_HALLOWEEN_ENABLED__", halloween);
+    try {
+      const kin = await import("./agent-kin.js");
+      const restore = (id: string) =>
+        kin.projectKinEquipped(kin.projectKinLook("project", undefined, [id]));
+      expect(restore("santa_hat")).toEqual(christmas ? ["santa_hat"] : []);
+      expect(restore("ghost")).toEqual(halloween ? ["ghost"] : []);
+      expect(restore("cap")).toEqual([]);
+      expect(restore("beanie")).toEqual(["beanie"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+);
+
 it("loads and saves only available Project Kin accessories", () => {
   const saved = {
     shape: "roundedBox",
@@ -123,11 +148,10 @@ it("loads and saves only available Project Kin accessories", () => {
     personality: "neutral"
   } as const;
   const look = projectKinLook("project", saved, [
-    "cap",
-    "ghost",
     "beanie",
     "circle_eyeglasses",
     "bowler",
+    "cap",
     "unknown"
   ]);
   expect(look.face.items).toEqual(["bowler", "circle_eyeglasses"]);

@@ -27,10 +27,16 @@ full Pi provider/model identity, such as `anthropic/claude-opus-4-6` or
 `openai/gpt-5.4`. The Desktop Memory Model picker shows the provider next to
 each Pi model, for example `gpt-5.4 [openai]`.
 
-Pi setup first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
-macOS it also searches `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
-`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` without loading
-interactive shell startup files. A status check that cannot find Pi does not
+The Koed CLI and Desktop first use `KOED_PI_EXECUTABLE`, then search absolute directories on the inherited `PATH`. On
+macOS it appends `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` to the `PATH` used
+for Pi discovery and subprocesses. This lets Pi launchers find dependencies
+such as Homebrew Node.js when Koed starts from Finder, without loading shell
+startup files. A fallback directory containing `:` can be searched directly for
+Pi but cannot be added to `PATH`. CLI setup, checks, and removal preserve
+explicit relative dependency paths; macOS workers use only absolute directories.
+
+A status check that cannot find Pi does not
 revoke its Capture connection: it has not verified the active Pi profile.
 Koed stores the stable absolute launcher or verified npm package entry in the
 AI Client registry and resolves
@@ -57,7 +63,10 @@ Koed-owned package and register `pi.default`. Setup reports partial success and
 does not affect Koed's local runtime health. Preferences can set up, check,
 repair, refresh, or remove Pi later.
 
-Contributor checkout alternative:
+Contributor checkout alternative: `pnpm pi:configure`, `pnpm pi:check`, and
+`pnpm pi:remove` use the shell's inherited `PATH` without Koed's macOS
+fallbacks. Make sure Pi and its dependencies are available in that shell, or
+use the Koed CLI instead.
 
 ```bash
 pnpm pi:configure
@@ -80,6 +89,15 @@ Setup stages and validates the Koed-owned package beside `$KOED_HOME/integration
 CLI expose protected setup, check, repair, and remove actions. Removal deletes
 only Koed's stable package and registry entry. The next ordinary `pi` startup
 loads the integration; no wrapper or separate extension command is needed.
+
+During Desktop onboarding, Koed checks the active global profile for older
+Koed packages. Koed resolves local paths relative to the profile's
+`settings.json` file, including paths Pi saves without a leading `./`. It also
+resolves `file://` URLs and expands `~/` to the user's home directory.
+Once Pi lists the new package, Koed removes duplicate
+registrations and stale references to Koed packages, including missing
+packages under standard Koed development homes. It keeps unrelated packages
+and settings and leaves files in other Koed homes in place.
 
 Koed canonicalizes the Pi executable before invoking it. On Windows, npm command shims are resolved to the verifiable Pi Node entry point and are never passed directly to process-spawn APIs. Koed passes a bounded
 setup environment containing profile/system essentials plus `KOED_HOME`, not
@@ -110,21 +128,22 @@ Extension exposes:
 - `memory_answer`
 - `memory_answer_result`
 - `memory_answer_cancel`
-- `memory_workspaces`
+- `memory_workspaces` when the Local AI Runtime supports Team discovery
 - `memory_intake_propose`
 
 Tools call authenticated Local AI Runtime through local runtime registration. Pi configuration receives only `KOED_HOME`; it receives no Koed API Token, backend URL, or provider credential. Missing Koed runtime causes tool-local error and does not terminate Pi session.
 
-Personal Memory remains the default. For Team recall, call `memory_workspaces`
+Personal Memory remains the default. Pi reads Team capabilities when it loads
+the extension. If Team recall is unavailable, Pi omits the Team fields on
+`memory_answer`. Reload Pi after changing Team collaboration or starting the
+Local AI Runtime. For Team recall, call `memory_workspaces`
 using the existing enrollment, select the relevant authorized Workspace, and
 pass both `team_workspace_id` and `team_backend_id` to `memory_answer`. Use
 `search_domain=global` for all shared Memory in that Workspace; global without
 Team IDs searches Personal Memory. The Workspace open in Desktop does not
 select Pi recall scope. Query multiple relevant Workspaces separately, and treat
-unavailable backends as routing failures rather than empty Memory. Discovery and
-explicit backend selection check runtime capabilities on each call; an older
-runtime reports a restart instruction instead of accepting unsupported routing.
-Restart Pi after updating the installed Koed integration to load the new tool.
+unavailable backends as routing failures rather than empty Memory. The
+extension checks runtime capabilities on each Team discovery or recall call.
 
 Memory Answer delivery is selected per call. Omitted, `auto`, and `blocking`
 `delivery_mode` values return the completed answer directly. Explicit
@@ -282,7 +301,10 @@ Structured-result bridge validates schema-constrained final tool arguments and t
 ```bash
 pi --version
 pi --list-models
+# Contributor script: uses the shell's PATH
 pnpm pi:check
+# Koed CLI: includes macOS fallback directories
+node packages/koed-server/dist/cli.js check pi --json
 node packages/koed-server/dist/cli.js doctor --json
 ```
 
@@ -297,6 +319,8 @@ Relevant environment:
 Common failures:
 
 - **Pi missing/incompatible**: install Pi `0.84.2+` and rerun setup.
+- **Pi version check failed**: Koed could not run `pi --version` successfully.
+  Check the launcher and its dependencies, such as Node.js, then retry.
 - **No models**: authenticate model through Pi, then use Desktop Refresh capabilities or refresh capability snapshot.
 - **Recall tool absent**: ensure package configured and extensions not disabled.
 - **Ephemeral session**: remove `--no-session` for automatic capture.
@@ -323,6 +347,31 @@ a pre-cutover unresolved Session stays unresolved until explicit reassignment.
 Historical import identity requires trustworthy source-time context and cannot
 be inferred from the checkout's current contents. Desktop inspection reads the
 same effective assignment used by recall.
+
+### Historical Import and live Capture
+
+When Historical Import has already selected a prefix for a Pi Session in the
+same working directory, the first live scan starts at that complete record
+instead of skipping messages added since selection. A saved live baseline,
+Capture Pause exclusions and future-only or new-conversation settings still
+take precedence. An invalid selected boundary stops that Session's scan.
+While the coordinator is still discovering Sessions or restoring its checkpoint,
+the watcher keeps the first observed boundary of an older Session provisional.
+It applies the selected prefix when available, or keeps that first boundary
+if the frozen plan omits the Session. Capture Pause exclusions still apply.
+Sessions with saved baselines and newly created Sessions continue normally.
+
+New selections use the same canonical path fingerprint as the journal so a
+second copy cannot claim the selected prefix. If an older selection has no
+fingerprint and multiple copies are present, the watcher waits for the
+registered artifact to identify the source or for the ambiguity to clear.
+Rediscovery prefers the selected file regardless of scan order, even if a
+copy was created after activation. When the original moves or disappears,
+Historical Import can finish a registered source from its journal without
+reading the replacement. Capture Policy and admission checks still apply.
+Without a matching registered source, Historical Import skips a mismatched
+copy. The original file keeps its selected live boundary if it returns.
+A registered journal remains authoritative for live Capture.
 
 ### Historical Project assignment
 

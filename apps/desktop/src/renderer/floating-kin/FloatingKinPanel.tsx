@@ -7,12 +7,15 @@ import type {
   FloatingKinSummaryRequest
 } from "@koed-labs/shared";
 import { displayConversationTitle } from "@koed-labs/shared/conversation-title";
+import { conversationClient } from "../v1/conversation/presentation.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { previewText } from "./preview-text.js";
 import "../v1/conversation/conversation-summary.css";
 
 export type Conversation = FloatingKinActivity["conversations"][number];
 export const clientNames = {
+  "grok-build-cli": "Grok Build CLI",
+  "grok-build-desktop": "Grok Build Desktop",
   "antigravity-app": "Antigravity",
   "antigravity-cli": "Antigravity",
   codex: "Codex",
@@ -21,19 +24,8 @@ export const clientNames = {
 } as const;
 
 export function ClientMark({ client }: { client: Conversation["client"] }) {
-  return (
-    <span className="fk-client">
-      <AiClientLogo
-        id={
-          client === "claude-code"
-            ? "claude"
-            : client === "antigravity-cli"
-              ? "antigravity"
-              : client
-        }
-      />
-    </span>
-  );
+  const { id } = conversationClient(client);
+  return <span className="fk-client">{id && <AiClientLogo id={id} />}</span>;
 }
 
 function CaptureTime({ iso }: { iso: string }) {
@@ -43,7 +35,7 @@ function CaptureTime({ iso }: { iso: string }) {
 const failures = {
   no_evidence: "No captured evidence for this summary.",
   client_unavailable:
-    "Floating Kin summaries require a ready Codex, Pi or Antigravity assignment under Settings → AI models.",
+    "Check your Memory Model in Settings → AI models before generating a summary.",
   unavailable: "Summary unavailable. Try again from Floating Kin.",
   cancelled: "Summary cancelled.",
   busy: "A summary is already in progress.",
@@ -100,31 +92,48 @@ function Answer({
 function CapturedPreview({
   preview
 }: {
-  preview: NonNullable<FloatingKinPreview>;
+  preview: NonNullable<FloatingKinPreview> | undefined;
 }) {
-  const { request, reply } = preview;
+  const request = preview?.request;
+  const reply = preview?.reply;
   const previous =
     request &&
     reply &&
     Date.parse(reply.occurredAt) < Date.parse(request.occurredAt);
-  return (
-    <>
-      {request && (
-        <section className="fk-copy fk-preview">
-          <h3>Last captured request</h3>
-          <p>{previewText(request.text)}</p>
-        </section>
-      )}
-      {reply && (
-        <section className="fk-copy fk-preview">
-          <h3>
-            {previous ? "Previous captured reply" : "Last captured reply"}
-          </h3>
-          <p>{previewText(reply.text)}</p>
-        </section>
-      )}
-    </>
-  );
+
+  return (["request", "reply"] as const).map((side) => {
+    const snippet = preview?.[side];
+    const excerpt = snippet && previewText(snippet.text);
+    return (
+      <section
+        key={side}
+        className="fk-copy fk-preview"
+        aria-busy={preview === undefined}
+      >
+        <h3>
+          {side === "request" ? "Last Captured Request" : "Last Captured Reply"}
+        </h3>
+        {side === "reply" && previous && (
+          <small className="fk-note">Before this request</small>
+        )}
+        {excerpt ? (
+          <p>{excerpt.replace(/[.…]+$/u, "")}…</p>
+        ) : !snippet ? (
+          <div className="fk-preview-loading">
+            {preview && (
+              <span className="fk-visually-hidden">
+                No {side} captured yet.
+              </span>
+            )}
+            <span className="fk-skeleton" aria-hidden />
+            <span className="fk-skeleton" aria-hidden />
+          </div>
+        ) : (
+          <p className="fk-note">Preview unavailable.</p>
+        )}
+      </section>
+    );
+  });
 }
 
 export function FloatingKinPanel({
@@ -260,13 +269,6 @@ export function FloatingKinPanel({
           >
             {status || (loading ? "Loading captured context…" : "")}
           </p>
-          {loading && (
-            <div className="fk-copy fk-preview-loading" aria-hidden>
-              <span className="fk-skeleton" style={{ width: "38%" }} />
-              <span className="fk-skeleton" style={{ width: "92%" }} />
-              <span className="fk-skeleton" style={{ width: "64%" }} />
-            </div>
-          )}
           {summaryCard}
           {result?.status === "answered" && (
             <section
@@ -276,7 +278,7 @@ export function FloatingKinPanel({
               <Answer result={result} />
             </section>
           )}
-          {preview && <CapturedPreview preview={preview} />}
+          {preview !== null && <CapturedPreview preview={preview} />}
           {working ? (
             <button
               type="button"

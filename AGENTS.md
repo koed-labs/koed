@@ -80,7 +80,7 @@ If you are making code changes, keep using the contributor guidance below.
 
 ## Current Product Boundaries
 
-- Codex, Claude Code, and Pi are supported AI Clients. Use generic Koed naming for package names, binaries, env vars, and token names unless describing provider-specific discovery, capture, execution, or source provenance.
+- Codex, Claude Code, Pi, and Antigravity are supported AI Clients. [Grok Build CLI](docs/grok-build-integration.md) is available on Linux, WSL and Apple silicon Macs. The Grok Build Desktop editor integration requires an Apple silicon Mac and shares its configuration with Cursor. See the guide for limits and outstanding native tests. Use generic Koed naming for package names, binaries, env vars, and token names unless describing provider-specific discovery, capture, execution, or source provenance.
 - The TypeScript capture hook is the supported Capture Hook. The Python hook has been removed.
 - The MCP Server is the recall/tool integration. The Transcript Watcher is the only supported automatic capture path in this build; the Capture Hook only signals it and provides no transcript content.
 - `memory_answer` remains the supported recall tool name, but it must not imply backend answer synthesis.

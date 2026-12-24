@@ -1,3 +1,6 @@
+import { hasStalePiPackages } from "./pi-profile.js";
+import { manageGrokBuild } from "./grok-build-product.js";
+import { supportsGrokBuild } from "./grok-build-platform.js";
 import type { KoedAppRuntime } from "./app-runtime.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -28,7 +31,11 @@ import {
 } from "./app-runtime.js";
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
+import { stripUnmarkedCodexBlock } from "./codex-config-block.mjs";
 import { parseCodexOwnershipBlock } from "./codex-ownership-marker.js";
+import { bundledEmbeddingDiagnostics } from "./acceleration-health.js";
+import { installedEmbeddingRuntime } from "./embedding-selection.js";
+import { readLocalServiceSecrets } from "./local-service-secrets.js";
 import { collectLocalEmbeddingRuntimeStatus } from "./local-embedding-runtime.js";
 import {
   collectLocalPrivacyRuntimeHealthStatus,
@@ -56,6 +63,7 @@ import {
   CLAUDE_HOOK_EVENTS,
   claudeAuthenticationState,
   claudeMcpEntryIsKoedOwned,
+  lookupClaudeMcp,
   claudeProcessEnvironment,
   hasClaudeKoedHook,
   isSupportedClaudeCodeVersion,
@@ -328,9 +336,9 @@ export const inspectPi = (
   if (version.error || version.status !== 0) {
     return {
       ...notConfigured(
-        "Pi is not installed or could not be started.",
-        `Install Pi ${MINIMUM_PI_VERSION} or newer, then set up Pi integration.`,
-        { inspectionState: "unknown" }
+        "Pi version check failed.",
+        "Check that the Pi launcher and its dependencies, such as Node.js, are available to Koed, then check again.",
+        { executable, inspectionState: "unknown" }
       ),
       configured: false,
       detected: detectedFromConfig
@@ -636,22 +644,13 @@ export const inspectClaudeCode = async (
       detected: true
     };
   }
-  if (!deps.existsSync(settingsPath)) {
-    return {
-      ...notConfigured(
-        "Koed is not configured in Claude Code.",
-        "Set up Claude Code integration from Koed Desktop.",
-        { executable, version: versionText, settingsPath }
-      ),
-      configured: false,
-      detected: true
-    };
-  }
-  let settings: { hooks?: Record<string, unknown> };
+  // User-scoped MCP entries can exist before Claude creates settings.json.
+  let settings: { hooks?: Record<string, unknown> } = {};
   try {
-    settings = JSON.parse(
-      String(deps.readFileSync(settingsPath, "utf8"))
-    ) as typeof settings;
+    if (detectedFromConfig)
+      settings = JSON.parse(
+        String(deps.readFileSync(settingsPath, "utf8"))
+      ) as typeof settings;
   } catch {
     return {
       ...needsAttention(
@@ -672,7 +671,13 @@ export const inspectClaudeCode = async (
     (eventName) =>
       !hasClaudeKoedHook(settings.hooks?.[eventName], runtime.captureHook)
   );
-  const mcp = runClaude(["mcp", "get", mcpName], 10_000);
+  const mcp = lookupClaudeMcp(
+    deps.spawnSync,
+    executable,
+    mcpName,
+    childEnvironment,
+    environment
+  );
   if (
     !mcp.error &&
     mcp.status === 0 &&
@@ -1349,13 +1354,26 @@ export const inspectCodex = async (
   const mcpEnvBlock = tomlSection(ownedBlock, `mcp_servers.${mcpName}.env`);
   const configured = ownership.kind === "valid" && Boolean(mcpBlock);
   if (!configured) {
+    let existingIntegration = false;
+    try {
+      existingIntegration =
+        ownership.kind === "absent" &&
+        /^[A-Za-z0-9_-]+$/.test(mcpName) &&
+        stripUnmarkedCodexBlock(content, mcpName) !== content;
+    } catch {
+      // An unrelated server with this name is not a Koed installation.
+    }
     try {
       const installation = inspectCodexInstallation(environment, deps);
       return {
         ...notConfigured(
           "Codex is installed but Koed is not configured in Codex.",
           "Run the Codex-specific setup action.",
-          { ...installation, codexConfigPath }
+          {
+            ...installation,
+            codexConfigPath,
+            ...(existingIntegration ? { existingIntegration } : {})
+          }
         ),
         configured: false,
         detected: true
@@ -2046,8 +2064,32 @@ const historicalIngestionClients = [
   "claude",
   "pi",
   "antigravity",
-  "antigravity-app"
+  "antigravity-app",
+  "grok-build-cli",
+  "grok-build-desktop"
 ] as const;
+
+const matchesHistoryGrant = (
+  home: string,
+  client: (typeof historicalIngestionClients)[number],
+  state: unknown
+) => {
+  if (client === "antigravity" || client === "antigravity-app")
+    return matchesAntigravityHistoryGrant(home, client, state);
+  if (client !== "grok-build-cli" && client !== "grok-build-desktop")
+    return true;
+  const id =
+    readAiClientConnections(home)?.clients["grok-build"]?.[
+      client === "grok-build-cli" ? "cli" : "desktop"
+    ]?.historyId;
+  return Boolean(
+    id &&
+    state &&
+    typeof state === "object" &&
+    "selectionScope" in state &&
+    state.selectionScope === id
+  );
+};
 
 const matchesAntigravityHistoryGrant = (
   koedHome: string,
@@ -2087,11 +2129,7 @@ export const inspectHistoricalIngestion = (
       } catch {
         value = undefined;
       }
-      if (
-        (client === "antigravity" || client === "antigravity-app") &&
-        !matchesAntigravityHistoryGrant(paths.koedHome, client, value)
-      )
-        return [];
+      if (!matchesHistoryGrant(paths.koedHome, client, value)) return [];
       return [[client, summarizeHistoricalIngestionState(value, now)]];
     })
   ) as KoedServerStatus["historicalIngestion"];
@@ -2140,11 +2178,7 @@ async function lookupHistoricalActivity(
             )
           )
         ) as { selectionFrozen?: unknown; selections?: unknown };
-        if (
-          (client === "antigravity" || client === "antigravity-app") &&
-          !matchesAntigravityHistoryGrant(input.koedHome, client, state)
-        )
-          continue;
+        if (!matchesHistoryGrant(input.koedHome, client, state)) continue;
         if (state.selectionFrozen === true && Array.isArray(state.selections))
           selected.set(
             client,
@@ -2301,6 +2335,7 @@ export const inspectAiClientReadiness = (input: {
   claudeCode: KoedServerStatus["claudeCode"];
   pi: KoedServerStatus["pi"];
   antigravity?: KoedServerStatus["antigravity"];
+  grokBuildCli?: KoedServerComponentStatus;
   captureHook?: KoedServerComponentStatus;
   codexTranscriptWatcher: KoedServerComponentStatus;
   claudeTranscriptWatcher: KoedServerComponentStatus;
@@ -2338,6 +2373,16 @@ export const inspectAiClientReadiness = (input: {
       profile: input.pi,
       capture: input.piTranscriptWatcher ?? input.pi
     },
+    ...(input.grokBuildCli
+      ? [
+          {
+            driverId: "grok-build" as const,
+            displayName: "Grok Build",
+            profile: input.grokBuildCli,
+            capture: input.grokBuildCli
+          }
+        ]
+      : []),
     ...(input.antigravity
       ? [
           {
@@ -2455,8 +2500,12 @@ export const inspectAiClientReadiness = (input: {
       );
       const instanceId =
         snapshot?.instanceId ?? input.instanceId ?? `${driverId}.default`;
-      // The verified Antigravity integration itself is its local registration.
-      if (profileConfigured && driverId !== "antigravity") {
+      // These CLI integrations supply their own verified registrations.
+      if (
+        profileConfigured &&
+        driverId !== "antigravity" &&
+        driverId !== "grok-build"
+      ) {
         applyLocalRegistrationReadiness(
           synthesisDescriptor,
           { driverId, instanceId, displayName },
@@ -2476,7 +2525,9 @@ export const inspectAiClientReadiness = (input: {
       ] as const;
       const managedDescriptors = managedCapabilityIds.map((id) => {
         const descriptor =
-          driverId === "pi" || driverId === "antigravity"
+          driverId === "pi" ||
+          driverId === "antigravity" ||
+          driverId === "grok-build"
             ? unknownCapabilityDescriptor(
                 id,
                 "unsupported",
@@ -2491,6 +2542,7 @@ export const inspectAiClientReadiness = (input: {
         return staleDescriptor(
           driverId !== "pi" &&
             driverId !== "antigravity" &&
+            driverId !== "grok-build" &&
             profileAuthentication !== "authenticated" &&
             snapshot?.stale !== true
             ? { ...descriptor, readiness: profileAuthentication }
@@ -3382,6 +3434,14 @@ export const collectKoedServerStatus = async (
       }),
     { state: "needs_attention", configured: false, detected: false }
   );
+  const grokBuild = supportsGrokBuild("cli")
+    ? await manageGrokBuild(
+        "check",
+        [],
+        runtimeEnvironment,
+        deps.desktopRuntimeCapability ?? undefined
+      ).catch(() => undefined)
+    : undefined;
   const antigravity = await inspectSafely<
     NonNullable<KoedServerStatus["antigravity"]>
   >(
@@ -3514,6 +3574,15 @@ export const collectKoedServerStatus = async (
   const codexStatus = withCaptureConnection("codex", codex);
   const claudeCodeStatus = withCaptureConnection("claude", claudeCode);
   const piStatus = withCaptureConnection("pi", pi);
+  if (
+    piStatus.detected &&
+    hasStalePiPackages(
+      runtimeEnvironment,
+      resolve(paths.koedHome, "integrations/pi")
+    )
+  ) {
+    piStatus.details = { ...piStatus.details, existingIntegration: true };
+  }
   const antigravityStatus = withCaptureConnection("antigravity", antigravity);
   const antigravityAppStatus = withCaptureConnection(
     "antigravity-app",
@@ -3583,7 +3652,7 @@ export const collectKoedServerStatus = async (
           spawnSync: deps.spawnSync
         })
       : apiReady.database;
-  const embeddingStatus =
+  let embeddingStatus: KoedServerComponentStatus =
     useBundledLocalDependencies &&
     apiReady.embeddingService.state === "starting"
       ? await collectLocalEmbeddingRuntimeStatus(paths, serviceEnvironment, {
@@ -3591,6 +3660,65 @@ export const collectKoedServerStatus = async (
           fetch: fetcher
         })
       : apiReady.embeddingService;
+  // API readiness deliberately hides the local inference backend. Supplement
+  // it only for a running, managed service, without upgrading degraded API
+  // checks or asking the idle model to wake.
+  const embeddingPid = runtime?.processes?.embeddingService;
+  if (
+    useBundledLocalDependencies &&
+    runtimeProcessRunning &&
+    embeddingPid &&
+    deps.checkPid(embeddingPid)
+  ) {
+    const secrets = readLocalServiceSecrets(paths, deps);
+    const token =
+      secrets.state === "valid"
+        ? secrets.secrets.EMBEDDING_SERVICE_TOKEN
+        : null;
+    if (token) {
+      try {
+        const result = await bundledEmbeddingDiagnostics(
+          serviceEnvironment,
+          token,
+          installedEmbeddingRuntime(paths),
+          fetcher
+        );
+        if (result) {
+          const { issue, ...details } = result;
+          if (issue === "mismatch") {
+            embeddingStatus = needsAttention(
+              "The Embedding Service does not match the installed runtime or checkpoint.",
+              "Stop Koed, verify the selected runtime and model, then restart.",
+              details
+            );
+          } else if (issue === "unavailable") {
+            embeddingStatus =
+              result.runtimeKind === "swift-mlx"
+                ? needsAttention(
+                    "Swift MLX is unavailable on Metal.",
+                    "Check Metal availability. Stop Koed and run koed runtime validate --json to check the installed checkpoint.",
+                    details
+                  )
+                : needsAttention(
+                    "llama-server is unavailable.",
+                    "Check the installed GGUF model and requested acceleration.",
+                    details
+                  );
+          } else {
+            embeddingStatus = {
+              ...embeddingStatus,
+              details: { ...embeddingStatus.details, ...details }
+            };
+          }
+        }
+      } catch {
+        embeddingStatus = needsAttention(
+          "The native embedding selection cannot be verified.",
+          "Inspect koed runtime status --provider release --json before restarting."
+        );
+      }
+    }
+  }
   const externalPrivacyServiceUrl =
     serverConfig.external?.privacyServiceUrl ??
     serviceEnvironment.PRIVACY_SERVICE_URL;
@@ -3698,7 +3826,17 @@ export const collectKoedServerStatus = async (
     localAiClientRegistryError =
       error instanceof Error ? error.message : String(error);
   }
+  const grokCli = grokBuild?.installations.find(
+    (entry) => entry.installation === "cli"
+  );
   const readinessInput = {
+    ...(grokCli?.configured
+      ? {
+          grokBuildCli: healthy("Grok Build CLI is connected.", {
+            version: grokCli.version
+          })
+        }
+      : {}),
     localAiClientInstances,
     localAiClientRegistryError,
     codex: codexStatus,
@@ -3778,6 +3916,7 @@ export const collectKoedServerStatus = async (
     pi: piStatus,
     antigravity: antigravityStatus,
     antigravityApp: antigravityAppStatus,
+    ...(grokBuild ? { grokBuild } : {}),
     aiClients,
     aiClientInstances,
     aiClientFlowReadiness,

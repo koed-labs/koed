@@ -138,10 +138,11 @@ describe("retrieval scale load", () => {
 
 describe("retrieval scale report", () => {
   it("summarizes strict live product telemetry without claiming quality", async () => {
+    const arenaReport = await measuredArenaReport();
     const report = buildRetrievalScaleReport({
       profile,
       scopeAttestation: attestation(),
-      arenaReport: await measuredArenaReport(),
+      arenaReport,
       generatedAt: "2026-08-12T01:00:00.000Z"
     });
 
@@ -172,7 +173,7 @@ describe("retrieval scale report", () => {
     const repeated = buildRetrievalScaleReport({
       profile,
       scopeAttestation: laterAttestation,
-      arenaReport: await measuredArenaReport(),
+      arenaReport,
       generatedAt: "2026-08-12T03:00:00.000Z"
     });
     expect(repeated.reproducibility.identity).toBe(

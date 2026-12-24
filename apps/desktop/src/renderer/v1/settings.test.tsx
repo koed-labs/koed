@@ -106,7 +106,9 @@ describe("V1Settings", () => {
       error: null,
       busy: false,
       check: async () => undefined,
-      open: async () => undefined
+      open: async () => undefined,
+      download: async () => undefined,
+      install: async () => undefined
     };
     await render("general", { update });
     const about = container.querySelector<HTMLButtonElement>(
@@ -514,6 +516,45 @@ describe("V1Settings", () => {
     });
     expectModelDescription("Different models by task");
   });
+  it.each([
+    { levels: ["medium"], selected: null, expected: "none" },
+    { levels: ["low", "high"], selected: "High", expected: "high" }
+  ])(
+    "shows Grok reasoning choices for $levels in Settings",
+    async ({ levels, selected, expected }) => {
+      const fixture = memoryModelFixture(
+        () => ["grok-build"],
+        undefined,
+        levels
+      );
+      const save = vi.fn(fixture.setMemoryModel);
+      await render("ai", {
+        localAiClients: {
+          ...fixture,
+          set: vi.fn(),
+          reset: vi.fn(),
+          setMemoryModel: save
+        }
+      });
+      await openModel();
+      await chooseModelField("AI Client", "Grok Build");
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[role="combobox"][aria-label="Reasoning"]'
+      )!;
+      expect(trigger.textContent).toBe(selected ? "Default" : "Medium (fixed)");
+      expect(trigger.disabled).toBe(!selected);
+      if (selected) await chooseModelField("Reasoning", selected);
+      await clickButton("Save");
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: "grok-build",
+          model: "grok-4.7",
+          reasoning_effort: expected
+        })
+      );
+    }
+  );
+
   it("distinguishes Pi models with the same name by provider and saves the full model ID", async () => {
     const fixture = memoryModelFixture(() => ["pi"]);
     const { readModel } = await fixture.list();
@@ -1614,6 +1655,80 @@ describe("V1Settings", () => {
     ).toContain("configuration is incomplete");
   });
 
+  it.each([
+    ["codex", "Connect", "Codex"],
+    ["claude", "Repair", "Claude Code"],
+    ["antigravity", "Connect", "Antigravity"]
+  ] as const)(
+    "opens the requested %s confirmation only once",
+    async (id, action, name) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          codex: { configured: false, detected: true, state: "not_configured" },
+          antigravity: {
+            configured: false,
+            detected: true,
+            state: "not_configured"
+          },
+          claudeCode: {
+            configured: false,
+            detected: true,
+            state: "needs_attention",
+            details: { mcpEntryConflict: true, mcpName: "custom-koed" }
+          }
+        } as never
+      };
+      const clientTarget = {
+        id,
+        action,
+        opener: document.createElement("button")
+      };
+      await render("ai", { clientTarget });
+      await vi.waitFor(() =>
+        expect(
+          container.querySelector(".v1-settings-confirm")?.textContent
+        ).toContain(`${action} ${name}?`)
+      );
+      if (action === "Repair") {
+        expect(
+          container.querySelector(".v1-settings-confirm")?.textContent
+        ).toContain("custom-koed");
+      }
+      expect(run).not.toHaveBeenCalled();
+      await confirmClientChange("Cancel");
+      await clickButton("General");
+      await clickButton("AI models");
+      expect(container.querySelector(".v1-settings-confirm")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["busy", "changed"] as const)(
+    "leaves a %s client action alone when opening Settings",
+    async (scenario) => {
+      snapshot = {
+        ...snapshot,
+        busyCommand: scenario === "busy" ? "check_codex" : null,
+        status: {
+          codex: { configured: false, detected: true, state: "not_configured" }
+        } as never
+      };
+      await render("ai", {
+        clientTarget: {
+          id: "codex",
+          action: scenario === "busy" ? "Connect" : "Repair",
+          opener: document.createElement("button")
+        }
+      });
+      expect(
+        container.querySelector('.client-row[data-client="codex"]')
+      ).not.toBeNull();
+      expect(container.querySelector(".v1-settings-confirm")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
+
   it("explains which entry Repair will replace when Claude Code has an MCP conflict", async () => {
     snapshot = {
       ...snapshot,
@@ -1637,8 +1752,14 @@ describe("V1Settings", () => {
       container.querySelector(".v1-settings-confirm")?.textContent
     ).toContain("replace the MCP Server entry named “custom-koed”");
     expect(run).not.toHaveBeenCalled();
-    await confirmClientChange("Repair");
+    expect(
+      container.querySelector(".v1-settings-confirm")?.textContent
+    ).toContain(
+      "Claude Code will no longer connect to that server through this entry"
+    );
+    await confirmClientChange("Replace and repair");
     expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
+      replaceMcpEntryNamed: "custom-koed",
       operatorConsented: true
     });
   });
@@ -1918,6 +2039,46 @@ describe("V1Settings", () => {
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(refresh).toHaveBeenCalledTimes(initialRequests + 42);
   });
+  it.each(["healthy", "needs_attention"])(
+    "locks service actions only during installation when API is %s",
+    async (state) => {
+      snapshot = {
+        ...snapshot,
+        status: { api: { state }, lifecycle: { desktopDaemon: false } } as never
+      };
+      const show = (phase: "installing" | "blocked") =>
+        render("services", {
+          update: {
+            state: {
+              installedVersion: "1.0.0",
+              status: "available",
+              checkedAt: null,
+              release: { version: "1.1.0", summary: "", inApp: true },
+              transfer: { phase, percent: 100 }
+            },
+            error: null,
+            busy: false,
+            check: vi.fn(),
+            open: vi.fn(),
+            download: vi.fn(),
+            install: vi.fn()
+          }
+        });
+      const buttons = () =>
+        [...container.querySelectorAll("button")].filter((button) =>
+          ["Start Koed", "Restart Koed", "Enable daemon mode"].includes(
+            button.textContent ?? ""
+          )
+        );
+      await show("installing");
+      expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
+      await show("blocked");
+      expect(buttons().map((button) => button.disabled)).toEqual([
+        false,
+        false
+      ]);
+    }
+  );
   it("starts stopped services and opens logs through existing commands", async () => {
     snapshot = {
       ...snapshot,
@@ -1941,6 +2102,28 @@ describe("V1Settings", () => {
       ).click()
     );
     expect(run).toHaveBeenCalledWith("open_logs");
+  });
+  it("enables daemon mode in one verified service action", async () => {
+    snapshot = {
+      ...snapshot,
+      status: {
+        api: { state: "healthy" },
+        lifecycle: { state: "running", desktopDaemon: false }
+      } as never
+    };
+    const invoke = vi.fn(async () => ({ ok: true, mode: "daemon" }));
+    window.koedDesktop = { invoke } as never;
+    await render("services");
+    expect(container.textContent).toContain("Services briefly restart");
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Enable daemon mode")!
+        .click()
+    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("enable_daemon");
+    expect(container.textContent).toContain(
+      "Local services are running in daemon mode."
+    );
   });
   it("copies only allowlisted service states in diagnostics", async () => {
     snapshot = {
@@ -2071,7 +2254,6 @@ describe("V1Settings", () => {
   it("keeps command-line installation alive while navigating away and shows verified completion", async () => {
     let finishInstall!: () => void;
     let installed = false;
-    let pathConfigured = false;
     const api: NonNullable<ComponentProps<typeof V1Settings>["cliInstall"]> = {
       getStatus: async () => ({
         available: true,
@@ -2097,14 +2279,12 @@ describe("V1Settings", () => {
           template: installed ? "current" : null,
           helper: "supported",
           version: null,
-          pathVisible: pathConfigured,
-          pathConfigured,
+          pathVisible: false,
+          pathConfigured: installed,
           fingerprint: null
         };
       }),
-      updatePath: vi.fn(async () => {
-        pathConfigured = true;
-      })
+      updatePath: vi.fn()
     };
     await render("general", { cliInstall: api, initialPage: "cli" });
     await act(async () =>
@@ -2135,7 +2315,7 @@ describe("V1Settings", () => {
     );
     expect(container.textContent).toContain("Command line is ready");
     expect(api.launcher).toHaveBeenCalledWith("install", { consent: true });
-    expect(api.updatePath).toHaveBeenCalledTimes(1);
+    expect(api.updatePath).not.toHaveBeenCalled();
     expect(container.querySelector(".koed-setup-dialog")).toBeNull();
   });
   it("runs diagnostics through the desktop command and reports an unsuccessful result", async () => {

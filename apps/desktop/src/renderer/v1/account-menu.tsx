@@ -23,9 +23,11 @@ import "./account-menu.css";
 import { useAccountState } from "./use-account-state.js";
 
 export function AccountMenu({
-  api = window.koedDesktop?.account
+  api = window.koedDesktop?.account,
+  compact = false
 }: {
   api?: AccountDesktopApi;
+  compact?: boolean;
 }) {
   const { state, accept } = useAccountState(api);
   const [error, setError] = useState<string | null>(null);
@@ -87,11 +89,13 @@ export function AccountMenu({
             </SidebarMenuButton>
           }
         />
+        {/* History opens 9px from the rail button when compact, or 9px
+            inside the sidebar, 10px beyond the account button's edge. */}
         <DropdownMenuPopup
           className="v1-app v1-account-popup"
           side="right"
           align="start"
-          sideOffset={8}
+          sideOffset={compact ? 9 : 19}
         >
           <DropdownMenuGroup>
             <DropdownMenuLabel className="v1-account-menu-heading">

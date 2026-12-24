@@ -122,7 +122,6 @@
   overscroll-behavior: contain;
   padding: 0.25rem;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
 }
 .personal-transfer-row {
   align-items: center;

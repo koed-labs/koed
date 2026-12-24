@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { memoryAnswerNativeUsage } from "../src/memory-answer-native-usage.js";
 import {
   checkCodexAppServerAvailability,
   CodexAppServerClient,
@@ -77,6 +78,10 @@ exec "${process.execPath}" "${modulePath}" "$@"
 import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
+
+if (process.env.FAKE_APP_SERVER_PID_PATH) {
+  fs.writeFileSync(process.env.FAKE_APP_SERVER_PID_PATH, String(process.pid));
+}
 
 if (process.argv.includes("--version")) {
   const delayMs = ${JSON.stringify(options.versionDelayMs ?? 0)};
@@ -223,7 +228,7 @@ lineReader.on("line", (line) => {
       send({ method: "error", params: { threadId, turnId, error: { message: "Reconnecting... 2/5" } } });
     }
     send({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: "message-test", delta: ${JSON.stringify(options.reviewAnswer ?? null)} ?? ("app-server answer " + turnId) } });
-    send({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { total: { totalTokens: 3, inputTokens: 2, cachedInputTokens: 1, outputTokens: 1, reasoningOutputTokens: 0 }, last: { totalTokens: 3, inputTokens: 2, cachedInputTokens: 1, outputTokens: 1, reasoningOutputTokens: 0 }, modelContextWindow: 1000 } } });
+    send({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { total: { totalTokens: 3 * turnIndex, inputTokens: 2 * turnIndex, cachedInputTokens: turnIndex, outputTokens: turnIndex, reasoningOutputTokens: 0 }, last: { totalTokens: 3, inputTokens: 2, cachedInputTokens: 1, outputTokens: 1, reasoningOutputTokens: 0 }, modelContextWindow: 1000 } } });
     if (currentTurnStatus === "running") {
       return;
     }
@@ -299,6 +304,34 @@ describe("Codex app-server runner", () => {
       });
     } finally {
       await client.closeAndWait();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("closes a stalled handshake at the request deadline before the initialization retry", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-startup-"));
+    const home = path.join(directory, "real-home");
+    fs.mkdirSync(home);
+    const session = new CodexAppServerThreadSession({
+      appServerBinary: writeFakeAppServer(directory, { stalledStartup: "all" }),
+      model: "gpt-5.4-mini",
+      cwd: directory,
+      env: { ...process.env, CODEX_HOME: home, FAKE_REAL_CODEX_HOME: home },
+      clientName: "koed-test",
+      baseInstructions: "Return the answer.",
+      initializeRequestTimeoutMs: 30_000
+    });
+    try {
+      await expect(
+        session.runTurn("Use the request budget", 30_000, Date.now() + 1000)
+      ).rejects.toThrow("timed out during thread setup");
+      await session.closeAndWait();
+      const trace = fs
+        .readFileSync(path.join(directory, "startup-rpc.jsonl"), "utf8")
+        .trim();
+      expect(JSON.parse(trace)).toMatchObject({ method: "initialize" });
+    } finally {
+      await session.closeAndWait();
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -1143,6 +1176,27 @@ describe("Codex app-server runner", () => {
       expect(second.primaryThreadId).toBe("thread-test");
       expect(first.turnId).toBe("turn-test");
       expect(second.turnId).toBe("turn-test-2");
+      expect(first.tokenUsage?.totalBeforeTurn).toEqual({
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0
+      });
+      expect(second.tokenUsage?.totalBeforeTurn).toEqual(
+        first.tokenUsage?.total
+      );
+      expect(
+        memoryAnswerNativeUsage(
+          "codex",
+          "gpt-5.4-mini",
+          second.rawEvents,
+          second.tokenUsage
+        )
+      ).toMatchObject({
+        complete: true,
+        requests: [
+          { prompt_tokens: 2, cache_read_input_tokens: 1, output_tokens: 1 }
+        ]
+      });
       expect(first.rawEvents?.map((event) => event.method)).toEqual(
         expect.arrayContaining(["thread/start", "turn/start"])
       );
@@ -1197,6 +1251,9 @@ describe("Codex app-server runner", () => {
       ).toBeGreaterThan(0);
 
       const second = await session.runTurn("Retry prompt", 3000);
+      expect(second.tokenUsage?.totalBeforeTurn).toEqual(
+        (error as CodexAppServerTurnError).tokenUsage?.total
+      );
       expect(second.threadId).toBe("thread-test");
       expect(second.turnId).toBe("turn-test-2");
       expect(second.text).toBe("app-server answer turn-test-2");
@@ -1248,6 +1305,83 @@ describe("Codex app-server runner", () => {
       });
     } finally {
       await session.closeAndWait();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a pre-aborted task before starting the provider", async () => {
+    const controller = new AbortController();
+    const reason = new Error("LCM source failed");
+    controller.abort(reason);
+    await expect(
+      aiClientDriverFor("codex").runJsonTask(
+        "Summarize",
+        {
+          provider: "codex",
+          signal: controller.signal,
+          executablePath: "/missing/codex",
+          model: "test",
+          reasoningEffort: "low",
+          cwd: process.cwd(),
+          env: process.env,
+          clientName: "koed-test",
+          systemPrompt: "Summarize"
+        },
+        3000
+      )
+    ).rejects.toBe(reason);
+  });
+
+  it("aborts an active task through the driver and waits for cleanup with usage retained", async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "koed-abort-task-")
+    );
+    const realHome = path.join(directory, "real-home");
+    fs.mkdirSync(realHome);
+    const controller = new AbortController();
+    const pidPath = path.join(directory, "provider.pid");
+    let activity = 0;
+    try {
+      const failure = await aiClientDriverFor("codex")
+        .runJsonTask(
+          "Summarize",
+          {
+            provider: "codex",
+            signal: controller.signal,
+            executablePath: writeFakeAppServer(directory, {
+              turnStatus: "running"
+            }),
+            model: "gpt-5.4-mini",
+            reasoningEffort: "low",
+            cwd: directory,
+            env: {
+              ...process.env,
+              CODEX_HOME: realHome,
+              FAKE_REAL_CODEX_HOME: realHome,
+              FAKE_APP_SERVER_PID_PATH: pidPath
+            },
+            clientName: "koed-test",
+            systemPrompt: "Summarize",
+            onProgress: () => {
+              if (++activity === 2) setImmediate(() => controller.abort());
+            }
+          },
+          3000
+        )
+        .catch((error: unknown) => error);
+      expect(controller.signal.aborted).toBe(true);
+      expect(failure).toBeInstanceOf(CodexAppServerTurnError);
+      expect(failure).toMatchObject({
+        tokenUsage: { last: { totalTokens: 3 } },
+        threadId: "thread-test",
+        turnId: "turn-test"
+      });
+      expect(fs.readdirSync(realHome)).toEqual([]);
+      const pid = Number(fs.readFileSync(pidPath, "utf8"));
+      expect(() => process.kill(pid, 0)).toThrow(
+        expect.objectContaining({ code: "ESRCH" })
+      );
+    } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });

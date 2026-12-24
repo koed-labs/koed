@@ -703,10 +703,22 @@ const assertSmokeQueueDrain = (queueDrain) => {
   }
 };
 
-export const runFullPersonalSmoke = async ({ deps, context, steps }) => {
-  const token = await createSmokeApiToken({ deps, context });
+export const runFullPersonalSmoke = async ({
+  deps,
+  context,
+  steps,
+  provisionedToken
+}) => {
+  // Packaged setup already created a credential in the isolated home. A
+  // checkout token helper may use a different database or token pepper.
+  if (provisionedToken) await refreshContextEnvFromEnvPath({ deps, context });
+  const token =
+    provisionedToken ?? (await createSmokeApiToken({ deps, context }));
   context.env.MEMORY_API_TOKEN = token;
-  steps.push({ step: "api-token", state: "created" });
+  steps.push({
+    step: "api-token",
+    state: provisionedToken ? "provisioned" : "created"
+  });
 
   const apiUrl = context.env.MEMORY_API_URL.replace(/\/+$/, "");
   const smoke = await fetchJson(deps, `${apiUrl}/self-host/smoke-test`, {

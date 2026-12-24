@@ -1,21 +1,21 @@
 {
   "schemaVersion": 2,
-  "sourceRelease": "v1.6.0",
+  "sourceRelease": "v1.10.1",
   "provenance": {
-    "releaseId": 472337954,
-    "nativeCatalogAssetId": 845871385,
-    "nativeCatalogUrl": "https://github.com/koed-labs/koed/releases/download/v1.6.0/native-runtime-catalog.json",
-    "nativeCatalogSha256": "32942585cff8d3c09808b9c3ccfef57c023df2718ee5513b531abc1761c06b63"
+    "releaseId": 488071160,
+    "nativeCatalogAssetId": 901846660,
+    "nativeCatalogUrl": "https://github.com/koed-labs/koed/releases/download/v1.10.1/native-runtime-catalog.json",
+    "nativeCatalogSha256": "0a68601f8065c35f6dde8ef54905967df8f139b4692f8762eef9855638f8f2ee"
   },
   "native": {
     "schemaVersion": 1,
     "minimumCoreVersion": "0.10.3",
     "core": {
-      "recipeId": "f4ff165a91e23eae1278c93ee7a72376cc4e7418eea30c16ee6561cde66690e6",
-      "runtimeVersion": "1.0.0",
-      "url": "https://github.com/koed-labs/koed/releases/download/v1.6.0/koed-native-core-f4ff165a91e23eae1278c93ee7a72376cc4e7418eea30c16ee6561cde66690e6-linux-x64.tar.gz",
-      "sha256": "1e46555a37e69f20838fc7a78340e8519146fa20e8eb269261e638291dcbd98e",
-      "manifestSha256": "4a6d8968f6505e6338d66f9bc039635fcc5a42c0ac39494f07be17fc6f43bc7d",
+      "recipeId": "ed0d66726be57d153f272f32b2917c151344b3feb19bc1e4e6acf232ec2f1e99",
+      "runtimeVersion": "1.9.0",
+      "url": "https://github.com/koed-labs/koed/releases/download/v1.10.1/koed-native-core-ed0d66726be57d153f272f32b2917c151344b3feb19bc1e4e6acf232ec2f1e99-linux-x64.tar.gz",
+      "sha256": "8439a98855ee0b316cc8e345ce8074f31cf13d23f2a944a3a0ad374e75efc791",
+      "manifestSha256": "2bfef53dfeee737ef1b212b4de79f6ce2f049297b872639fcddd137c3a95a30c",
       "target": {
         "platform": "linux",
         "architecture": "x64",
@@ -24,8 +24,8 @@
           "minimumVersion": "2.35"
         }
       },
-      "archiveBytes": 23988967,
-      "expandedBytes": 56990678,
+      "archiveBytes": 23988997,
+      "expandedBytes": 56990816,
       "contracts": {
         "layout": 1,
         "embedding": 1,
@@ -46,11 +46,11 @@
       }
     },
     "cuda": {
-      "recipeId": "16722edc4647561a6615063cd1ad29bcf4da8ec9bc2666847069441f592a7f93",
-      "runtimeVersion": "1.0.0",
-      "url": "https://github.com/koed-labs/koed/releases/download/v1.6.0/koed-native-cuda-16722edc4647561a6615063cd1ad29bcf4da8ec9bc2666847069441f592a7f93-linux-x64.tar.gz",
-      "sha256": "b63eca8bb05e1ef37e38bcd3d70edda3edb9b0fe984a35e9f18aa77fb4b07188",
-      "manifestSha256": "47de6e6876ead9bf052477249f0a7ccaffba615de5daf9506a87ef9c4055eba6",
+      "recipeId": "f2e7cb582a158cd0180a6881cb2576bd37009618d8d6d4cef6e1a34615b73d9c",
+      "runtimeVersion": "1.9.0",
+      "url": "https://github.com/koed-labs/koed/releases/download/v1.10.1/koed-native-cuda-f2e7cb582a158cd0180a6881cb2576bd37009618d8d6d4cef6e1a34615b73d9c-linux-x64.tar.gz",
+      "sha256": "47c99a4bc709e8848299cbf3ecf646bd26d6614341f4ee61618724224d3918e2",
+      "manifestSha256": "e6ea3034485b2eb537956293485393e4085be746cbea76eb3904df3ee7dac082",
       "target": {
         "platform": "linux",
         "architecture": "x64",
@@ -59,8 +59,8 @@
           "minimumVersion": "2.35"
         }
       },
-      "archiveBytes": 711354383,
-      "expandedBytes": 1467990043,
+      "archiveBytes": 707969126,
+      "expandedBytes": 1464582307,
       "contracts": {
         "layout": 1,
         "embedding": 1
@@ -75,5 +75,41 @@
         "architectures": [75, 80, 86, 89, 90]
       }
     }
+  },
+  "macos": {
+    "schemaVersion": 1,
+    "minimumCoreVersion": "1.10.1",
+    "core": {
+      "recipeId": "9eac10dd03a1d3f3f0668cd29420ab711c41ad7c629fddd6900243319f187931",
+      "runtimeVersion": "1.10.1",
+      "url": "https://github.com/koed-labs/koed/releases/download/v1.10.1/koed-native-core-9eac10dd03a1d3f3f0668cd29420ab711c41ad7c629fddd6900243319f187931-macos-arm64.tar.gz",
+      "sha256": "7624391d3eee80047e2918b91b536d40201eefa9b7237145d3a8b54b1ef0dff3",
+      "manifestSha256": "38e5e656de74163154f504f0ccc2fed343c41d1dcda3025c851c4c8a95ffd218",
+      "target": {
+        "platform": "macos",
+        "architecture": "arm64",
+        "minimumVersion": "14.0"
+      },
+      "archiveBytes": 34684780,
+      "expandedBytes": 74679689,
+      "contracts": {
+        "layout": 1,
+        "embedding": 1,
+        "postgres": 1
+      },
+      "components": {
+        "postgres": {
+          "major": 17,
+          "version": "17.6"
+        },
+        "pgvector": {
+          "version": "0.8.3"
+        },
+        "llamaCpp": {
+          "version": "b10514"
+        }
+      }
+    },
+    "cuda": null
   }
 }

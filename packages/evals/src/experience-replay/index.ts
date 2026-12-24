@@ -1,4 +1,8 @@
 import { pathToFileURL } from "node:url";
+import {
+  renderFailureDiagnostic,
+  withFailurePreservingCleanup
+} from "./failure-diagnostics.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -18,6 +22,10 @@ import {
 } from "./preflight.js";
 import { createRecordedPreflightRuntime } from "./recorded-preflight-runtime.js";
 import {
+  readSubscriptionPause,
+  assertSubscriptionPauseResumable
+} from "./subscription-pause.js";
+import {
   createCliExperienceReplayDependencies,
   requiresForcedMemoryAnswerProof
 } from "./runtime-options.js";
@@ -34,12 +42,21 @@ import {
 } from "./oracle-corpus-collection.js";
 import { inspectOracleCampaignDefinition } from "./oracle-campaign-manifest.js";
 import { inspectOracleQualificationManifest } from "./oracle-qualification-manifest.js";
-import { qualifyOracleCorpusCollection } from "./oracle-corpus-qualifier.js";
+import {
+  qualifyOracleCorpusCollection,
+  readOracleQualificationResumeIdentity
+} from "./oracle-corpus-qualifier.js";
 import type {
   OracleCampaignProtocol,
   OracleCampaignShardManifest
 } from "./core/index.js";
 import { assertExperienceReplayHostPlatform } from "./host-platform.js";
+import {
+  extractExperienceReplayContainerArguments,
+  assertContainerResumeBinding,
+  writeContainerRunBinding,
+  prepareExperienceReplayContainerRuntime
+} from "./container-runtime.js";
 
 const oracleArtifactLocation = (
   corpusDirectory: string,
@@ -72,8 +89,23 @@ const oracleArtifactIdentity = (
     reasoningEffort:
       corpus?.identity.reasoningEffort ??
       result.config.coding_agent.reasoning_effort,
+    ...(corpus?.identity.sourcePathPolicy
+      ? { sourcePathPolicy: corpus.identity.sourcePathPolicy }
+      : {}),
     task: { name: task.name, digest: task.task_digest },
-    codex: { version: result.config.codex_cli.version },
+    ...(corpus
+      ? "codex" in corpus.identity
+        ? { codex: corpus.identity.codex }
+        : { sourceAgent: corpus.identity.sourceAgent }
+      : result.config.coding_agent.harness === "claude"
+        ? {
+            sourceAgent: {
+              name: "claude-code" as const,
+              version: result.config.claude_cli!.version,
+              binarySha256: result.config.claude_cli!.container_sha256
+            }
+          }
+        : { codex: { version: result.config.codex_cli.version } }),
     taskImage: {
       ...image,
       resolvedBaseImageDigests: [...image.resolvedBaseImageDigests]
@@ -94,19 +126,15 @@ const campaignShardEntries = (
   });
 
 const assertCampaignCorpusIdentity = (
-  entries: Iterable<OracleCorpusArtifactEntry>,
-  config: Awaited<ReturnType<typeof loadExperienceReplayConfig>>
+  entries: Iterable<OracleCorpusArtifactEntry>
 ): void => {
   for (const entry of entries) {
     if (
-      entry.identity.model !== config.coding_agent.id ||
-      entry.identity.reasoningEffort !== config.coding_agent.reasoning_effort ||
-      entry.identity.codex.version !== config.codex_cli.version ||
       entry.identity.sanitizer.name !== "koed-atif-sanitizer" ||
       entry.identity.sanitizer.version !== "ATIF-v1.7"
     ) {
       throw new Error(
-        `Oracle campaign corpus identity differs from the frozen campaign policy for ${entry.identity.task.digest}`
+        `Oracle campaign corpus sanitizer differs from the supported import policy for ${entry.identity.task.digest}`
       );
     }
   }
@@ -132,9 +160,125 @@ export * from "./runtime-options.js";
 export * from "./host-platform.js";
 
 export const runExperienceReplayCli = async (
-  argv: readonly string[]
+  argv: readonly string[],
+  options: {
+    signal?: AbortSignal;
+    processExecution?: import("./recorded-runtime.js").ExperienceReplayProcessExecution;
+    environment?: Readonly<NodeJS.ProcessEnv>;
+    listModels?: import("./recorded-preflight-runtime.js").RecordedPreflightRuntimeOperations["listModels"];
+    containerProfileSha256?: string;
+  } = {}
 ): Promise<unknown> => {
-  const command = parseExperienceReplayCommand(argv);
+  options.signal?.throwIfAborted();
+  const containerArguments = extractExperienceReplayContainerArguments(argv);
+  const command = parseExperienceReplayCommand(containerArguments.argv);
+  if (containerArguments.profilePath) {
+    if (
+      options.processExecution ||
+      !["preflight", "run", "resume"].includes(command.name)
+    )
+      throw new Error(
+        "Container profile is valid only for native run/preflight/resume without another execution binding"
+      );
+    const qualificationResume =
+      command.name === "resume"
+        ? await readOracleQualificationResumeIdentity(command.runDirectory)
+        : null;
+    const resume =
+      command.name === "resume"
+        ? qualificationResume
+          ? {
+              ...qualificationResume,
+              runRoot: path.resolve(command.runDirectory)
+            }
+          : await readExperienceReplayResumeIdentity(command.runDirectory)
+        : undefined;
+    if (!resume && command.name !== "preflight" && command.name !== "run")
+      throw new Error("Controlled command is invalid");
+    const config =
+      resume?.config ??
+      (await loadExperienceReplayConfig(
+        (command as Extract<typeof command, { name: "run" | "preflight" }>)
+          .configPath,
+        {
+          coldBaseline: (
+            command as Extract<typeof command, { name: "run" | "preflight" }>
+          ).coldBaseline
+        }
+      ));
+    const selected = command as Extract<
+      typeof command,
+      { name: "run" | "preflight" }
+    >;
+    const kind =
+      resume?.runPlan.kind ??
+      (selected.coldBaseline
+        ? "cold_baseline"
+        : selected.oracleCorpusQualification
+          ? "oracle_corpus_qualification"
+          : "oracle_seeded_repeated_study");
+    if (
+      ((config.coding_agent.harness ?? "codex") === "codex" ||
+        kind !== "cold_baseline") &&
+      (resume
+        ? resume.runPlan.codexAuthMode !== "subscription"
+        : !selected.codexSubscription)
+    )
+      throw new Error(
+        "Controlled TB4 Codex coding/helpers require explicit --codex-subscription"
+      );
+    if (resume) {
+      const profileSha256 = createHash("sha256")
+        .update(await readFile(containerArguments.profilePath))
+        .digest("hex");
+      await assertContainerResumeBinding(resume.runRoot, profileSha256);
+    }
+    const controlled = await prepareExperienceReplayContainerRuntime({
+      profilePath: containerArguments.profilePath,
+      authDescriptorPath: containerArguments.authDescriptorPath!,
+      config,
+      kind,
+      environment: options.environment ?? process.env,
+      signal: options.signal
+    });
+    return withFailurePreservingCleanup(
+      async () => {
+        try {
+          const result = await runExperienceReplayCli(containerArguments.argv, {
+            ...options,
+            environment: controlled.environment,
+            processExecution: controlled.processExecution,
+            listModels: controlled.listModels,
+            containerProfileSha256: controlled.profileSha256
+          });
+          if (
+            command.name === "run" &&
+            result &&
+            typeof result === "object" &&
+            "runDirectory" in result &&
+            typeof result.runDirectory === "string"
+          )
+            await writeContainerRunBinding(
+              result.runDirectory,
+              controlled.profileSha256
+            );
+          return result;
+        } catch (error) {
+          if (
+            command.name === "run" &&
+            (await readSubscriptionPause(config.output_dir))
+          )
+            await writeContainerRunBinding(
+              config.output_dir,
+              controlled.profileSha256
+            );
+          throw error;
+        }
+      },
+      () => controlled.close()
+    );
+  }
+  const environment = options.environment ?? process.env;
   if (["preflight", "run", "resume"].includes(command.name)) {
     assertExperienceReplayHostPlatform();
   }
@@ -158,7 +302,9 @@ export const runExperienceReplayCli = async (
       });
     }
     case "preflight": {
-      const config = await loadExperienceReplayConfig(command.configPath);
+      const config = await loadExperienceReplayConfig(command.configPath, {
+        coldBaseline: command.coldBaseline
+      });
       const oracleBrief = command.oracleBriefPath
         ? await readFile(command.oracleBriefPath, "utf8")
         : undefined;
@@ -208,17 +354,14 @@ export const runExperienceReplayCli = async (
         );
       }
       if (inspectedCollection)
-        assertCampaignCorpusIdentity(
-          inspectedCollection.entries.values(),
-          config
-        );
+        assertCampaignCorpusIdentity(inspectedCollection.entries.values());
       const recorded =
         config.profile === "smoke"
           ? null
           : createRecordedPreflightRuntime(
               config,
-              process.env,
-              {},
+              environment,
+              { listModels: options.listModels },
               codexAuthMode,
               inspectedCollection && campaignDefinition
                 ? campaignShardEntries(
@@ -227,22 +370,27 @@ export const runExperienceReplayCli = async (
                   ).map((entry) => entry.identity.taskImage)
                 : inspectedCorpus
                   ? [inspectedCorpus.identity.taskImage]
-                  : undefined
+                  : undefined,
+              command.coldBaseline ? "cold_baseline" : undefined
             );
       const result = await preflightExperienceReplay({
         config,
         confirmPaidRun: command.confirmPaidRun || command.codexSubscription,
-        executionKind: command.oracleSeededProof
-          ? "oracle_seeded_product_proof"
-          : command.oracleRepeatedStudy
-            ? "oracle_seeded_repeated_study"
-            : command.oracleCampaign
-              ? "oracle_seeded_campaign"
-              : command.oracleCorpusQualification
-                ? "oracle_corpus_qualification"
-                : command.productPathProof
-                  ? "product_path_proof"
-                  : "benchmark_profile",
+        executionKind: command.coldBaseline
+          ? "cold_baseline"
+          : command.oracleSeededProof
+            ? "oracle_seeded_product_proof"
+            : command.oracleRepeatedStudy
+              ? "oracle_seeded_repeated_study"
+              : command.oracleCampaign
+                ? "oracle_seeded_campaign"
+                : command.oracleCorpusQualification
+                  ? "oracle_corpus_qualification"
+                  : command.productPathProof
+                    ? "product_path_proof"
+                    : "benchmark_profile",
+        baselineRepeats: command.baselineRepeats,
+        baselineTaskDigests: command.baselineTaskDigests,
         oracleBriefSha256,
         oracleCorpusManifestSha256: inspectedCorpus?.attestationSha256,
         ...(qualificationManifest
@@ -322,7 +470,9 @@ export const runExperienceReplayCli = async (
       };
     }
     case "run": {
-      const config = await loadExperienceReplayConfig(command.configPath);
+      const config = await loadExperienceReplayConfig(command.configPath, {
+        coldBaseline: command.coldBaseline
+      });
       const oracleBrief = command.oracleBriefPath
         ? await readFile(command.oracleBriefPath, "utf8")
         : undefined;
@@ -373,17 +523,14 @@ export const runExperienceReplayCli = async (
         );
       }
       if (inspectedCollection)
-        assertCampaignCorpusIdentity(
-          inspectedCollection.entries.values(),
-          config
-        );
+        assertCampaignCorpusIdentity(inspectedCollection.entries.values());
       const recorded =
         config.profile === "smoke"
           ? null
           : createRecordedPreflightRuntime(
               config,
-              process.env,
-              {},
+              environment,
+              { listModels: options.listModels },
               codexAuthMode,
               inspectedCollection && campaignDefinition
                 ? campaignShardEntries(
@@ -392,22 +539,27 @@ export const runExperienceReplayCli = async (
                   ).map((entry) => entry.identity.taskImage)
                 : inspectedCorpus
                   ? [inspectedCorpus.identity.taskImage]
-                  : undefined
+                  : undefined,
+              command.coldBaseline ? "cold_baseline" : undefined
             );
       const result = await preflightExperienceReplay({
         config,
         confirmPaidRun: command.confirmPaidRun || command.codexSubscription,
-        executionKind: command.oracleSeededProof
-          ? "oracle_seeded_product_proof"
-          : command.oracleRepeatedStudy
-            ? "oracle_seeded_repeated_study"
-            : command.oracleCampaign
-              ? "oracle_seeded_campaign"
-              : command.oracleCorpusQualification
-                ? "oracle_corpus_qualification"
-                : command.productPathProof
-                  ? "product_path_proof"
-                  : "benchmark_profile",
+        executionKind: command.coldBaseline
+          ? "cold_baseline"
+          : command.oracleSeededProof
+            ? "oracle_seeded_product_proof"
+            : command.oracleRepeatedStudy
+              ? "oracle_seeded_repeated_study"
+              : command.oracleCampaign
+                ? "oracle_seeded_campaign"
+                : command.oracleCorpusQualification
+                  ? "oracle_corpus_qualification"
+                  : command.productPathProof
+                    ? "product_path_proof"
+                    : "benchmark_profile",
+        baselineRepeats: command.baselineRepeats,
+        baselineTaskDigests: command.baselineTaskDigests,
         oracleBriefSha256,
         oracleCorpusManifestSha256: inspectedCorpus?.attestationSha256,
         ...(qualificationManifest
@@ -481,16 +633,20 @@ export const runExperienceReplayCli = async (
             )
           )
         : undefined;
+      options.signal?.throwIfAborted();
       const dependencies = createCliExperienceReplayDependencies(
         config,
-        process.env,
+        environment,
         undefined,
         result.frozenTaskImages,
         codexAuthMode,
-        requiresForcedMemoryAnswerProof(result.runPlan.kind)
+        requiresForcedMemoryAnswerProof(result.runPlan.kind),
+        result.runPlan.kind,
+        options.processExecution
       );
       if (qualificationManifest) {
         return qualifyOracleCorpusCollection({
+          signal: options.signal,
           preflight: result,
           dependencies,
           manifest: qualificationManifest,
@@ -498,6 +654,7 @@ export const runExperienceReplayCli = async (
         });
       }
       return runExperienceReplay(config, {
+        signal: options.signal,
         preflight: result,
         dependencies,
         ...(oracleBrief ? { oracleBrief } : {}),
@@ -516,8 +673,76 @@ export const runExperienceReplayCli = async (
       });
     }
     case "resume": {
+      const qualification = await readOracleQualificationResumeIdentity(
+        command.runDirectory
+      );
+      if (qualification) {
+        await assertContainerResumeBinding(
+          command.runDirectory,
+          options.containerProfileSha256
+        );
+        await assertSubscriptionPauseResumable(command.runDirectory, {
+          acknowledgeUnknownReset: command.acknowledgeUnknownQuotaReset
+        });
+        const recorded =
+          qualification.config.profile === "smoke"
+            ? null
+            : createRecordedPreflightRuntime(
+                qualification.config,
+                environment,
+                { listModels: options.listModels },
+                qualification.runPlan.codexAuthMode,
+                undefined,
+                "oracle_corpus_qualification"
+              );
+        const preflight = await preflightExperienceReplay({
+          config: qualification.config,
+          confirmPaidRun: qualification.config.profile !== "smoke",
+          executionKind: "oracle_corpus_qualification",
+          oracleCorpusManifestSha256: qualification.manifest.manifestSha256,
+          campaignTaskDigests: qualification.manifest.tasks.map(
+            (task) => task.taskDigest
+          ),
+          oracleQualificationMaximumAttempts:
+            qualification.manifest.tasks.reduce(
+              (sum, task) => sum + task.maximumAttempts,
+              0
+            ),
+          codexAuthMode: qualification.runPlan.codexAuthMode,
+          requireRunnable: true,
+          ...(recorded
+            ? {
+                recordedRunAdapters: recorded.adapters,
+                productPathReady: recorded.productPathReady
+              }
+            : {})
+        });
+        const dependencies = createCliExperienceReplayDependencies(
+          qualification.config,
+          environment,
+          undefined,
+          preflight.frozenTaskImages,
+          qualification.runPlan.codexAuthMode,
+          false,
+          "oracle_corpus_qualification",
+          options.processExecution
+        );
+        return qualifyOracleCorpusCollection({
+          signal: options.signal,
+          preflight,
+          dependencies,
+          manifest: qualification.manifest,
+          corpusDirectory: qualification.corpusDirectory,
+          resume: true,
+          acknowledgeUnknownQuotaReset: command.acknowledgeUnknownQuotaReset
+        });
+      }
       const identity = await readExperienceReplayResumeIdentity(
         command.runDirectory
+      );
+      await assertContainerResumeBinding(
+        identity.runRoot,
+        options.containerProfileSha256
       );
       const persistedCampaignProtocol =
         identity.runPlan.kind === "oracle_seeded_campaign"
@@ -542,15 +767,22 @@ export const runExperienceReplayCli = async (
           ? null
           : createRecordedPreflightRuntime(
               identity.config,
-              process.env,
-              {},
+              environment,
+              { listModels: options.listModels },
               identity.runPlan.codexAuthMode,
-              identity.recordedRunAttestation?.taskImages
+              identity.recordedRunAttestation?.taskImages,
+              identity.runPlan.kind
             );
       const result = await preflightExperienceReplay({
         config: identity.config,
         confirmPaidRun: identity.config.profile !== "smoke",
         executionKind: identity.runPlan.kind,
+        ...(identity.runPlan.kind === "cold_baseline"
+          ? {
+              baselineTaskDigests: identity.runPlan.replayTargetTaskDigests,
+              baselineRepeats: identity.runPlan.replayAttemptsPerCondition
+            }
+          : {}),
         oracleBriefSha256: identity.runPlan.oracleBriefSha256,
         oracleCorpusManifestSha256: identity.runPlan.oracleCorpusManifestSha256,
         oracleCorpusCollectionManifestSha256:
@@ -572,13 +804,16 @@ export const runExperienceReplayCli = async (
             }
           : {})
       });
+      options.signal?.throwIfAborted();
       const dependencies = createCliExperienceReplayDependencies(
         identity.config,
-        process.env,
+        environment,
         identity.runId,
         result.frozenTaskImages,
         identity.runPlan.codexAuthMode,
-        requiresForcedMemoryAnswerProof(identity.runPlan.kind)
+        requiresForcedMemoryAnswerProof(identity.runPlan.kind),
+        identity.runPlan.kind,
+        options.processExecution
       );
       const resumedCorpusLocation = oracleArtifactLocation(
         path.join(identity.runRoot, "oracle-private"),
@@ -599,6 +834,8 @@ export const runExperienceReplayCli = async (
           : undefined;
       return {
         reportPath: await resumeExperienceReplay(identity.runRoot, {
+          acknowledgeUnknownQuotaReset: command.acknowledgeUnknownQuotaReset,
+          signal: options.signal,
           preflight: result,
           dependencies,
           ...(resumedOracleCorpus
@@ -619,15 +856,60 @@ export const runExperienceReplayCli = async (
   }
 };
 
+export const runExperienceReplayCliMain = async (
+  argv: readonly string[],
+  options: {
+    run?: typeof runExperienceReplayCli;
+    signals?: {
+      on(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+      off(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+    };
+    writeOutput?: (value: string) => void;
+    writeError?: (value: string) => void;
+  } = {}
+): Promise<number> => {
+  const signals = options.signals ?? process;
+  const shutdown = new AbortController();
+  let shutdownExitCode = 0;
+  const interrupt = (signal: "SIGINT" | "SIGTERM") => {
+    if (shutdown.signal.aborted) return;
+    shutdownExitCode = signal === "SIGINT" ? 130 : 143;
+    shutdown.abort(new Error(`Experience Replay cancelled by ${signal}`));
+  };
+  const onInterrupt = () => interrupt("SIGINT");
+  const onTerminate = () => interrupt("SIGTERM");
+  signals.on("SIGINT", onInterrupt);
+  signals.on("SIGTERM", onTerminate);
+  try {
+    const result = await (options.run ?? runExperienceReplayCli)([...argv], {
+      signal: shutdown.signal
+    });
+    if (shutdown.signal.aborted) return shutdownExitCode;
+    (
+      options.writeOutput ??
+      ((value) => {
+        process.stdout.write(value);
+      })
+    )(`${JSON.stringify(result, null, 2)}\n`);
+    return 0;
+  } catch (error) {
+    const message = renderFailureDiagnostic(error);
+    (
+      options.writeError ??
+      ((value) => {
+        process.stderr.write(value);
+      })
+    )(`experience-replay: ${message}\n`);
+    return shutdownExitCode || 1;
+  } finally {
+    signals.off("SIGINT", onInterrupt);
+    signals.off("SIGTERM", onTerminate);
+  }
+};
+
 const invokedPath = process.argv[1];
 if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
-  runExperienceReplayCli(process.argv.slice(2))
-    .then((result) =>
-      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-    )
-    .catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`experience-replay: ${message}\n`);
-      process.exitCode = 1;
-    });
+  void runExperienceReplayCliMain(process.argv.slice(2)).then((exitCode) => {
+    process.exitCode = exitCode;
+  });
 }

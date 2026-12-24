@@ -9,7 +9,6 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-  padding: 20px 28px 32px;
   background: var(--v1-bg);
 }
 .v1-home h1 {
@@ -96,6 +95,9 @@
 .v1-home-keycap[data-client="pi"] {
   --cap: var(--v1-client-pi);
 }
+.v1-home-keycap[data-client="grok-build"] {
+  --cap: #252529;
+}
 .v1-home-keycap[data-client="antigravity"] {
   --cap: var(--v1-client-antigravity);
 }
@@ -124,25 +126,6 @@
   font-size: 12px;
   color: var(--v1-muted);
   background: var(--v1-surface);
-}
-/* Keep the Connected marker distinct from the Codex keycap's green. */
-.v1-home-keycaps
-  li[data-state="connected"]:not([data-model-problem])
-  .v1-home-pill {
-  color: var(--v1-fg2);
-  background: var(--v1-surface);
-}
-.v1-home-keycaps
-  li[data-state="connected"]:not([data-model-problem])
-  .v1-home-pill::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  vertical-align: 1px;
-  background: var(--v1-heat-2);
 }
 .v1-home-keycaps li[data-state="attention"] .v1-home-pill,
 .v1-home-keycaps li[data-model-problem] .v1-home-pill {
@@ -254,7 +237,6 @@
   justify-content: flex-end;
   align-items: center;
   padding: 24px 24px 28px;
-  border-radius: 28px;
   overflow: hidden;
   background:
     radial-gradient(
@@ -263,6 +245,22 @@
       transparent 70%
     ),
     var(--v1-rail);
+}
+/* Fade the lead Kin's beam into the Project colour on the floor. */
+.v1-home-stage-projects .v1-kin-spot::before {
+  background: radial-gradient(
+    ellipse 57% 72% at 50% 77%,
+    color-mix(in srgb, var(--spot-light) 13%, transparent),
+    transparent
+  );
+  mask-image: linear-gradient(transparent, black 32% 68%, transparent);
+}
+.v1-home-stage-projects .v1-kin-spot::after {
+  content: none;
+}
+.v1-home-stage-projects .v1-home-kin-shadow {
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.2), transparent);
+  filter: blur(3px);
 }
 .v1-home-kin {
   all: unset;
@@ -631,25 +629,6 @@ button.v1-home-host {
     animation: none;
   }
 }
-/* Connect or Repair, from a keycap or the quiet stage's caption. */
-button.v1-home-pill {
-  border: 0;
-  font-family: inherit;
-  font-size: 12px;
-  color: var(--v1-accent-text);
-  background: color-mix(in srgb, var(--v1-accent) 18%, transparent);
-  cursor: pointer;
-}
-button.v1-home-pill:hover {
-  background: color-mix(in srgb, var(--v1-accent) 30%, transparent);
-}
-button.v1-home-pill[data-repair] {
-  color: var(--v1-heat-3);
-  background: color-mix(in srgb, var(--v1-heat-3) 14%, transparent);
-}
-button.v1-home-pill[data-repair]:hover {
-  background: color-mix(in srgb, var(--v1-heat-3) 24%, transparent);
-}
 .v1-home-actions {
   position: relative;
   display: flex;
@@ -659,8 +638,7 @@ button.v1-home-pill[data-repair]:hover {
   margin-top: 18px;
 }
 .v1-home-primary,
-.v1-home-secondary,
-.v1-home-consent-actions button {
+.v1-home-secondary {
   min-height: 36px;
   padding: 0 14px;
   border: 1px solid var(--v1-border);
@@ -670,61 +648,22 @@ button.v1-home-pill[data-repair]:hover {
   font: inherit;
   cursor: pointer;
 }
-.v1-home-actions .v1-home-primary,
-.v1-home-consent-actions .v1-home-primary {
+.v1-home-actions .v1-home-primary {
   border-color: transparent;
   background: var(--v1-btn);
   color: var(--v1-btn-fg);
   font-weight: 600;
 }
-.v1-home-client-action button:disabled {
-  cursor: progress;
-  opacity: 0.7;
-}
-/* The consent step opens beside what was clicked: below a keycap, above the
-   caption's buttons. */
-.v1-home-consent {
-  position: absolute;
-  top: calc(100% + 10px);
-  left: 50%;
-  z-index: 10;
-  display: grid;
-  gap: 8px;
-  width: min(320px, 80vw);
-  padding: 14px 16px;
-  border: 1px solid var(--v1-border);
-  border-radius: 14px;
-  background: var(--v1-card);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.4);
-  transform: translateX(-50%);
-  font-size: 13px;
-  line-height: 1.45;
-  text-align: left;
-  color: var(--v1-muted);
-}
-.v1-home-consent strong {
-  color: var(--v1-fg);
-}
-.v1-home-actions .v1-home-consent {
-  top: auto;
-  bottom: calc(100% + 10px);
-}
-.v1-home-consent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
 /* Conversations in no Project lie on the floor as coins, flattened as if
    seen lying down; hover or focus names one. */
 .v1-home-floor {
+  container-type: inline-size;
   position: absolute;
   inset: 0;
   z-index: 3;
   pointer-events: none;
 }
-.v1-home-floor-coin {
+:is(.v1-home-floor-coin, .v1-home-roll) {
   all: unset;
   user-select: none;
   -webkit-user-select: none;
@@ -738,7 +677,7 @@ button.v1-home-pill[data-repair]:hover {
   /* Coins keep one size, on the floor or in the hand; those further back
      in the band lie slightly dimmer. */
   transform: translateX(-50%);
-  opacity: calc(1 - 0.25 * var(--coin-depth, 0));
+  opacity: calc(1 - 0.14 * var(--coin-depth, 0));
   transform-origin: 50% 100%;
   cursor: grab;
   pointer-events: auto;
@@ -778,9 +717,6 @@ button.v1-home-pill[data-repair]:hover {
   rotate: calc(var(--coin-angle, 0deg) * 0.25);
   scale: 1 cos(var(--coin-angle, 0deg));
 }
-.v1-home-floor-coin:not([data-motion="rest"]) .v1-home-floor-tip {
-  display: none;
-}
 .v1-home-floor-coin:focus-visible {
   outline: 2px solid var(--v1-accent-text);
   outline-offset: 3px;
@@ -793,7 +729,7 @@ button.v1-home-pill[data-repair]:hover {
   display: none;
   align-items: center;
   gap: 6px;
-  max-width: 260px;
+  max-width: min(260px, 100cqw - 20px);
   padding: 6px 10px;
   border: 1px solid var(--v1-border);
   border-radius: 10px;
@@ -805,10 +741,10 @@ button.v1-home-pill[data-repair]:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transform: translateX(-50%);
+  pointer-events: none;
 }
-.v1-home-floor-coin:hover .v1-home-floor-tip,
-.v1-home-floor-coin:focus-visible .v1-home-floor-tip {
+.v1-home-floor-coin[data-motion="rest"]:is(:hover, :focus-visible)
+  .v1-home-floor-tip {
   display: inline-flex;
 }
 .v1-home-floor-client {
@@ -882,9 +818,6 @@ button.v1-home-pill[data-repair]:hover {
     opacity 260ms ease-in;
   pointer-events: none;
 }
-.v1-home-floor-coin[data-motion="absorbed"] .v1-home-floor-tip {
-  display: none;
-}
 .v1-home-stage[data-reduced-motion] .v1-home-kin[data-drop]::before {
   animation: none;
 }
@@ -912,10 +845,6 @@ button.v1-home-pill[data-repair]:hover {
 }
 
 /* Startup stays quiet until services have had a chance to become ready. */
-.v1-home[data-mood="loading"],
-.v1-home[data-mood="attention"] {
-  padding: 16px 22px 20px;
-}
 .v1-home-startup,
 .v1-home-recovery {
   background:
@@ -1032,12 +961,7 @@ button.v1-home-pill[data-repair]:hover {
   margin-top: 12px;
 }
 @media (max-width: 650px) {
-  .v1-home[data-mood="loading"],
-  .v1-home[data-mood="attention"] {
-    padding: 10px;
-  }
   .v1-home-stage.v1-home-startup {
-    border-radius: 18px;
     padding: 45px 12px 40px;
     min-height: 420px;
   }
@@ -1050,7 +974,6 @@ button.v1-home-pill[data-repair]:hover {
   }
   .v1-home-stage.v1-home-recovery {
     padding: 15px;
-    border-radius: 18px;
   }
   .v1-home-recovery-kin .v1-pixelkin {
     width: 190px !important;
@@ -1072,4 +995,243 @@ button.v1-home-pill[data-repair]:hover {
   z-index: 1;
   width: min(460px, 100%);
   text-align: center;
+}
+
+.v1-home:has(.v1-home-inspector) {
+  scroll-padding-block-end: var(--v1-footer-height);
+}
+
+/* useStageBox measures the caption to place the Kin and coins. Keep that
+   measurement independent of selection, even as a summary loads. */
+.v1-home-stage:has(> .v1-home-inspector) {
+  container-type: inline-size;
+  overflow: clip;
+  --v1-home-floor-inset: calc(var(--v1-footer-height) + 17px);
+}
+.v1-home-caption:has(+ .v1-home-inspector) {
+  /* Keep the stage's 28px bottom padding above the sticky footer. */
+  padding-block-end: var(--v1-footer-height);
+}
+.v1-home-caption:empty:has(+ .v1-home-inspector) {
+  /* Without caption content, useStageBox already adds the 44px inset. */
+  padding-block-end: calc(var(--v1-home-floor-inset) - 44px);
+}
+/* Anchor the inspector to the scrollport without adding to the measured
+   stage height. Extend it across the stage padding. */
+.v1-home-inspector {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 4;
+  flex: none;
+  align-self: stretch;
+  height: var(--v1-footer-height);
+  padding-block-end: var(--v1-footer-padding-bottom);
+  margin: calc(28px - var(--v1-footer-height)) -24px -28px;
+  align-content: safe center;
+  overflow: auto;
+  border-block-start: 1px solid var(--v1-border);
+  background: var(--v1-rail);
+}
+.v1-home-inspector > :first-child {
+  border-block-start: 0;
+}
+/* Keep the repacking controls in view beside a selected item. */
+.v1-home-inspector:has(> :first-child + .v1-project-roll-up) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: normal;
+}
+.v1-home-inspector:has(> :first-child + .v1-project-roll-up) > :first-child {
+  align-content: safe center;
+  overflow: auto;
+}
+.v1-home-inspector .v1-project-roll-up:not(:first-child) {
+  align-items: center;
+  padding-inline-start: 0;
+}
+.v1-home-inspector .v1-project-roll-up,
+.v1-home-inspector .v1-project-roll-preview {
+  padding-block: 0;
+}
+.v1-home-roll {
+  width: 32px;
+  height: 22px;
+}
+.v1-home-roll .v1-coin-tip {
+  max-width: min(300px, 100cqw - 20px);
+}
+/* Percentages in translateX refer to the label itself. Center it over its
+   coin until either edge reaches the floor's 10px inset. */
+.v1-home-floor :is(.v1-home-floor-tip, .v1-coin-tip) {
+  transform: translateX(
+    clamp(
+      calc(10px - 50cqw - var(--coin-offset)),
+      -50%,
+      calc(50cqw - 10px - var(--coin-offset) - 100%)
+    )
+  );
+}
+.v1-home-roll:not([data-motion="rest"]) {
+  cursor: grabbing;
+  opacity: 1;
+  transition: none;
+}
+.v1-home-floor .v1-coin-host[data-back][data-motion="rest"] {
+  opacity: 0.8;
+}
+.v1-home-floor[data-selecting]
+  .v1-coin-host[data-motion="rest"]:not(
+    [data-selected],
+    [data-client-match],
+    :hover,
+    :focus-visible
+  ) {
+  opacity: 0.35;
+}
+.v1-home-floor .v1-coin-host[data-selected] {
+  filter: none;
+}
+.v1-home-floor .v1-coin-host[data-selected][data-motion="rest"] {
+  z-index: 130 !important;
+}
+.v1-home-floor
+  .v1-coin-host:is([data-selected], [data-client-match])[data-motion="rest"] {
+  opacity: 1;
+}
+.v1-home-floor
+  :is(.v1-home-floor-coin, .v1-home-roll)[data-motion="rest"]:is(
+    :hover,
+    :focus-visible
+  ) {
+  opacity: 1;
+  z-index: 140 !important;
+}
+
+.v1-home-overview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 18px;
+  color: var(--v1-muted);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.v1-home-overview strong {
+  font-size: 0.9rem;
+  font-weight: 625;
+  color: var(--v1-fg);
+}
+.v1-home-overview > button {
+  flex: none;
+}
+.v1-home-overview-copy {
+  flex: 1;
+  min-width: 0;
+}
+.v1-home-overview-copy > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+.v1-home-overview-copy :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v1-home-overview-copy small {
+  font-size: inherit;
+}
+.v1-home-today {
+  padding: 4px 20px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.v1-home-today :is(strong, b) {
+  color: var(--v1-fg);
+  font-weight: 620;
+}
+.v1-home-today strong {
+  font-size: 14px;
+}
+.v1-home-today > span:not(.v1-home-unassigned) {
+  white-space: nowrap;
+}
+.v1-home-today-projects {
+  border-inline-start: 1px solid var(--v1-border);
+  padding-inline-start: 12px;
+  line-height: 16px;
+}
+.v1-home-today svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.v1-home-today > svg {
+  color: var(--v1-accent-text);
+  margin-inline-end: -5px;
+}
+.v1-home-unassigned {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline-start: auto;
+}
+@container (max-width: 510px) {
+  .v1-home-overview:not(.v1-home-today) {
+    gap: 8px;
+    padding-inline: 12px;
+    font-size: 12px;
+  }
+  .v1-home-overview-copy > div {
+    display: block;
+  }
+  .v1-home-overview:not(.v1-home-today) > button {
+    font-size: 12px;
+  }
+  .v1-home-overview .v1-home-project-arrow {
+    display: none;
+  }
+  .v1-home-today {
+    font-size: 12px;
+    column-gap: 7px;
+    padding-inline: 12px;
+  }
+  .v1-home-today-projects {
+    padding-inline-start: 7px;
+  }
+  .v1-home-today > svg,
+  .v1-home-unassigned svg {
+    display: none;
+  }
+}
+.v1-home-kin[aria-pressed="true"] {
+  opacity: 1;
+}
+.v1-home-kin[aria-pressed="true"] .v1-kin-reaction,
+.v1-home-keycap[aria-pressed="true"] {
+  filter: drop-shadow(0 0 9px rgb(255 166 26 / 0.85));
+}
+.v1-home-stage:has(> .v1-home-kin[aria-pressed="true"])
+  .v1-home-kin[aria-pressed="false"]:not(:hover, :focus-visible, [data-drop]),
+.v1-home-keycaps:has([aria-pressed="true"])
+  .v1-home-keycap[aria-pressed="false"]:not(:hover, :focus-visible) {
+  opacity: 0.48;
+}
+
+/* Keep the title and Quick Read on single lines even beside Roll up. */
+.v1-home-inspector .v1-project-coin-preview > .v1-project-conversation {
+  padding-block: 0;
+}
+.v1-home-inspector .v1-project-conversation-head h3 button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.v1-home-inspector .v1-project-coin-preview .v1-project-conversation-body {
+  padding-block: 0;
 }

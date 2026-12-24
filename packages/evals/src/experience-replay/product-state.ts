@@ -4,6 +4,7 @@ import type {
   MemorySourceRepository
 } from "@koed-labs/db";
 import type { MemorySearchResult, RetrievalMetadata } from "@koed-labs/core";
+import type { PersonalSelectionSnapshot } from "@koed-labs/shared";
 import type { NormalizedImportClient } from "./ingestion.js";
 import type {
   ProductApiHandle,
@@ -84,6 +85,7 @@ export interface ExperienceReplayProductStateExpectation {
   condition: MemoryReplayCondition;
   actor: ActorContext;
   projectId: string;
+  personalSelection?: PersonalSelectionSnapshot;
   sessionId?: string;
   conversationItems?: readonly ExpectedConversationItem[];
   projectionDispositions?: readonly ExpectedProjectionDisposition[];
@@ -187,7 +189,10 @@ const observe = async (
         failures.push(
           "Captured Session owner does not match authenticated actor"
         );
-      if (session.project?.id !== expectation.projectId)
+      if (
+        !expectation.personalSelection &&
+        session.project?.id !== expectation.projectId
+      )
         failures.push("Captured Session Project disposition does not match");
       if (session.visibility !== "personal")
         failures.push("Captured Session is not Personal Memory");
@@ -245,7 +250,8 @@ const observe = async (
     projectedEventIds.push(event.id);
     if (
       event.sessionId !== expectation.sessionId ||
-      event.projectId !== expectation.projectId ||
+      (!expectation.personalSelection &&
+        event.projectId !== expectation.projectId) ||
       event.visibility !== "personal"
     ) {
       failures.push(
@@ -299,7 +305,9 @@ const observe = async (
   if (lcmRequired.length > 0) {
     const nodes = await repository.listLcmGraphNodes(expectation.actor, {
       visibility: "personal",
-      projectId: expectation.projectId,
+      ...(expectation.personalSelection
+        ? { personalSelection: expectation.personalSelection }
+        : { projectId: expectation.projectId }),
       limit: 500
     });
     const covered = new Set<string>();
@@ -325,7 +333,9 @@ const observe = async (
   const searched = await repository.searchMemoryNodes(expectation.actor, {
     scope: "personal",
     searchDomain: "project",
-    projectId: expectation.projectId,
+    ...(expectation.personalSelection
+      ? { personalSelection: expectation.personalSelection }
+      : { projectId: expectation.projectId }),
     query: expectation.recall.query,
     limit: expectation.recall.limit ?? 10,
     strictLimit: true

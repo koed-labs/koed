@@ -31,6 +31,8 @@ concurrency:
 env:
   # CI exercises packaging without an external account provider.
   KOED_ACCOUNT_ENABLED: "false"
+  KOED_KIN_CHRISTMAS_ENABLED: ${{ vars.DESKTOP_KIN_CHRISTMAS_ENABLED }}
+  KOED_KIN_HALLOWEEN_ENABLED: ${{ vars.DESKTOP_KIN_HALLOWEEN_ENABLED }}
   NODE_VERSION: 24.13.1
   PNPM_VERSION: 11.1.2
   KOED_REQUIRE_ELF_FIXTURE: "1"

@@ -27,6 +27,7 @@ import {
   type HeartbeatMemoryAnswerTaskInput,
   type MemoryAnswerTask,
   isLoopbackHostname,
+  resolveTeamCollaborationEnabled,
   floatingKinActivitySchema,
   floatingKinEvidenceSchema,
   floatingKinPreviewSchema,
@@ -88,8 +89,13 @@ export {
   inspectCodexAppServer,
   listCodexAppServerSkills,
   resolveCodexHome,
-  runCodexAppServerJsonTask
+  runCodexAppServerJsonTask,
+  runCodexAppServerTurn
 } from "./codex-app-server-runner.js";
+export {
+  compactMemoryAnswerPayload,
+  parseStructuredMemoryAnswer
+} from "./answer-worker.js";
 export { assertCodexConversationProtocolCompatibility } from "./codex-app-server-protocol-compatibility.js";
 export type { CodexConversationProtocolCompatibility } from "./codex-app-server-protocol-compatibility.js";
 export {
@@ -261,6 +267,7 @@ export interface McpServerConfig {
   authorizationProvider?: () => Promise<string>;
   requestTimeoutMs?: number;
   requestClass?: "managed-conversation" | "background";
+  localBackgroundQueue?: boolean;
 }
 
 export type LocalMemoryAgentFlowKey =
@@ -567,12 +574,17 @@ const rejectPersonalTeamSelection = (input: Record<string, unknown>): void => {
 export class MemoryApiClient {
   readonly config: McpServerConfig;
   private readonly backgroundRequests?: BackgroundApiRequestScheduler;
+  private readonly localImport: boolean;
 
   constructor(config: McpServerConfig = defaultConfig()) {
     this.config = { ...config, apiUrl: normalizeApiUrl(config.apiUrl) };
-    if (config.requestClass === "background") {
+    this.localImport =
+      config.requestClass === "background" &&
+      config.localBackgroundQueue === true &&
+      !config.authorizationProvider &&
+      isLoopbackHostname(new URL(this.config.apiUrl).hostname);
+    if (config.requestClass === "background")
       this.backgroundRequests = new BackgroundApiRequestScheduler();
-    }
   }
 
   closeBackgroundRequests(): void {
@@ -629,6 +641,55 @@ export class MemoryApiClient {
     input: Record<string, unknown>
   ): Promise<{ session?: { id: string }; skipped?: boolean }> {
     return this.request("POST", "/v1/sessions", input);
+  }
+
+  protected async registerGrokBuildCaller(input: {
+    installation: "cli" | "desktop";
+    externalSessionId: string;
+  }): Promise<void> {
+    await this.request(
+      "POST",
+      "/v1/conversation-source-artifacts/grok-build/caller",
+      input
+    );
+  }
+
+  async captureGrokBuildTurn(input: {
+    installation: "cli" | "desktop";
+    turnId: string;
+    bytesBase64?: string;
+  }): Promise<unknown> {
+    return this.grokBuildRequest("", input);
+  }
+
+  async prepareGrokBuildHistory(input: {
+    installation: "cli" | "desktop";
+    externalSessionId: string;
+    historyId: string;
+    snapshot: string;
+  }): Promise<unknown> {
+    return this.grokBuildRequest("/history", input);
+  }
+
+  private async grokBuildRequest(
+    suffix: "" | "/history",
+    input: Record<string, unknown>
+  ) {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      throw new Error(
+        "Grok Build Capture requires the local Personal Memory API"
+      );
+    return this.request(
+      "POST",
+      "/v1/conversation-source-artifacts/grok-build" + suffix,
+      input
+    );
   }
 
   async ensureConversationSourceArtifact(
@@ -793,9 +854,11 @@ export class MemoryApiClient {
   }
 
   async lookupHistoricalImportSource(
-    artifactId: string
+    artifactId: string,
+    response?: "resume"
   ): Promise<Record<string, unknown>> {
     const params = new URLSearchParams({ artifactId });
+    if (response && this.localImport) params.set("response", response);
     return this.request(
       "GET",
       `/v1/historical-import-sources/lookup?${params.toString()}`
@@ -805,7 +868,14 @@ export class MemoryApiClient {
   async createHistoricalImportSource(
     input: Record<string, unknown>
   ): Promise<Record<string, unknown>> {
-    return this.request("POST", "/v1/historical-import-sources", input);
+    const resume = this.localImport && input.aiClient === "codex";
+    return this.request(
+      "POST",
+      resume
+        ? "/v1/historical-import-sources?response=resume"
+        : "/v1/historical-import-sources",
+      input
+    );
   }
 
   async historicalImportAdmission(): Promise<Record<string, unknown>> {
@@ -836,11 +906,12 @@ export class MemoryApiClient {
 
   async ingestHistoricalImportBatch(
     sourceId: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    response?: "receipt"
   ): Promise<Record<string, unknown>> {
     return this.request(
       "POST",
-      `/v1/historical-import-sources/${encodeURIComponent(sourceId)}/batches`,
+      `/v1/historical-import-sources/${encodeURIComponent(sourceId)}/batches${response === "receipt" ? "?response=receipt" : ""}`,
       input
     );
   }
@@ -1288,7 +1359,7 @@ export class MemoryApiClient {
   async upsertLocalMemoryAgentSetting(
     flowKey: LocalMemoryAgentFlowKey,
     input: {
-      provider: "codex" | "claude" | "pi";
+      provider: SupportedMemoryModelDriverId;
       aiClientInstanceId?: string;
       model: string;
       reasoningEffort: string;
@@ -1547,11 +1618,18 @@ export class MemoryApiClient {
     } = {}
   ): Promise<T> {
     if (this.backgroundRequests) {
+      const journal =
+        path.startsWith("/v1/conversation-source-artifacts") ||
+        path === "/v1/memory/conversation-items/release-journal";
+      const localBatch =
+        this.localImport && path.startsWith("/v1/historical-import");
       // Let the owning service retry its work. Do not replay writes here.
       return this.backgroundRequests.run(
         (signal) =>
           this.requestOnce<T>(method, path, body, { ...options, signal }),
-        options.signal
+        options.signal,
+        localBatch ? 0 : undefined,
+        journal ? "sourceJournal" : undefined
       );
     }
     const registration =
@@ -1700,6 +1778,7 @@ export const memoryAccessCheck = async (
   includeNotes = true,
   options: {
     includeLcmPendingCount?: boolean;
+    teamRecallAvailable?: boolean;
     lcmSummaryService?: LcmSummaryServiceHandle | null;
     curatedMemoryReviewService?: {
       snapshot(): Record<string, unknown>;
@@ -1712,6 +1791,8 @@ export const memoryAccessCheck = async (
   const lcmSummaryService = resolveLcmSummaryServiceConfig();
   const curatedMemoryReviewWorker = resolveCuratedMemoryReviewConfig();
   const toolExposure = resolveToolExposureConfig();
+  const teamRecallAvailable =
+    options.teamRecallAvailable ?? resolveTeamCollaborationEnabled();
   const backendToolCapabilities = await client
     .capabilities()
     .then(backendToolCapabilitiesFrom)
@@ -1746,7 +1827,9 @@ export const memoryAccessCheck = async (
     codexCanCallTools: true,
     automaticDiscussionCapture: "not_via_mcp",
     capturePath: "journaled_codex_transcript",
-    exposedTools: exposedTools(toolExposure, backendToolCapabilities),
+    exposedTools: exposedTools(toolExposure, backendToolCapabilities).filter(
+      (name) => teamRecallAvailable || name !== "memory_workspaces"
+    ),
     diagnosticMemoryToolsExposed: toolExposure.exposeDiagnosticMemoryTools,
     lowLevelMemoryToolsExposed: toolExposure.exposeLowLevelMemoryTools,
     localMemoryAnswerWorker: {
@@ -1809,7 +1892,7 @@ export const memoryAccessCheck = async (
       ? [
           "Store normal AI Client conversation context as Personal Memory through provider transcript ingestion and content-free capture signals. The backend does not decide that a fact is important and create a separate extracted memory.",
           "MCP alone does not automatically observe the whole conversation; the main-agent MCP surface is for retrieval and local summarisation.",
-          "Use memory_answer as the normal retrieval entry point. It defaults to response_detail=answer_only and search_domain=project for the current AI Client Project/cwd; use response_detail=with_citations for source metadata, response_detail=with_evidence only for debugging/UI inspection, search_domain=session with a backend session_id for one conversation, or search_domain=global only for deliberate cross-project memory checks.",
+          "Use memory_answer for recall. The MCP Server includes evidence inline when it fits and provides memory_answer_evidence for opening sources. Project scope uses the current Conversation's Personal Projects. Use session with a backend session ID to recall from one Conversation or global for deliberate cross-Project recall.",
           "MCP recall is personal by default. When the current Project is linked to an enrolled Team Backend, project-scoped memory_answer can route Team Workspace recall through the local edge.",
           "Low-level memory_search/memory_expand tools are hidden by default so the main agent delegates retrieval work to the local memory-answer worker.",
           "Backend LLM provider configuration is unsupported in this build. The backend retrieves cited evidence with local semantic embeddings; the local MCP memory-answer worker can plan follow-up searches/expansions and synthesize the final answer through the explicitly assigned local AI Client instance.",

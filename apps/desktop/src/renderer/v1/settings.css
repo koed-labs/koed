@@ -97,7 +97,6 @@
     min-width: 0;
     overflow: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
     padding: 27px 32px 25px;
   }
   .page-heading {
@@ -374,23 +373,6 @@
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
   }
-  .link-icon,
-  .client-icon {
-    display: grid;
-    place-items: center;
-    width: 33px;
-    height: 33px;
-    flex: none;
-    border-radius: 8px;
-    background: var(--v1-rail);
-    border: 1px solid var(--border);
-    color: var(--v1-fg2);
-  }
-  .link-icon svg,
-  .client-icon svg {
-    width: 17px;
-    height: 17px;
-  }
   .trailing-icon {
     margin-left: auto !important;
     color: var(--muted-foreground);
@@ -428,12 +410,6 @@
       flex-wrap: wrap;
       justify-content: flex-end;
     }
-  }
-  .client-icon svg {
-    fill: currentColor;
-  }
-  .client-icon.claude {
-    color: #c27352;
   }
   .status-dot {
     width: 6px;
@@ -509,6 +485,9 @@
   .metric span {
     font-size: 11px;
     color: var(--muted-foreground);
+  }
+  .metric span:empty {
+    min-height: 1lh;
   }
   .service-footer {
     display: flex;

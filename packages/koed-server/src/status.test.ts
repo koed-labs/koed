@@ -2606,34 +2606,38 @@ describe("status state aggregation", () => {
 });
 
 describe("Claude collision diagnostic", () => {
-  it("directs repair to replace the conflicting entry", async () => {
-    const root = tempDir();
-    const environment = { KOED_HOME: root, KOED_REPO_ROOT: root, HOME: root };
-    const status = await inspectClaudeCode(
-      environment,
-      resolveKoedServerPaths(environment),
-      {
-        existsSync: () => true,
-        readFileSync: () => "{}",
-        resolveClaudeExecutable: () => "/bin/sh",
-        spawnSync: (_command: string, args: string[]) =>
-          args[0] === "--version"
-            ? spawnResult("2.1.267 (Claude Code)")
-            : spawnResult(
-                "koed:\n  Args: /other/cli.js\n  Environment:\n    KOED_HOME=/other\n"
-              )
-      } as never
-    );
-    expect(status.action).toContain("Repair the Claude Code integration");
-    expect(status.action).toContain(
-      "replace the user-scoped MCP entry named koed"
-    );
-    expect(status.action).not.toContain("Rename or remove");
-    expect(status.details).toMatchObject({
-      mcpEntryConflict: true,
-      mcpName: "koed"
-    });
-  });
+  it.each([true, false])(
+    "directs repair to replace the conflicting entry (settings present: %s)",
+    async (settingsPresent) => {
+      const root = tempDir();
+      const environment = { KOED_HOME: root, KOED_REPO_ROOT: root, HOME: root };
+      const status = await inspectClaudeCode(
+        environment,
+        resolveKoedServerPaths(environment),
+        {
+          existsSync: (path: string) =>
+            settingsPresent || !path.endsWith("settings.json"),
+          readFileSync: () => "{}",
+          resolveClaudeExecutable: () => "/bin/sh",
+          spawnSync: (_command: string, args: string[]) =>
+            args[0] === "--version"
+              ? spawnResult("2.1.267 (Claude Code)")
+              : spawnResult(
+                  "koed:\n  Args: /other/cli.js\n  Environment:\n    KOED_HOME=/other\n"
+                )
+        } as never
+      );
+      expect(status.action).toContain("Repair the Claude Code integration");
+      expect(status.action).toContain(
+        "replace the user-scoped MCP entry named koed"
+      );
+      expect(status.action).not.toContain("Rename or remove");
+      expect(status.details).toMatchObject({
+        mcpEntryConflict: true,
+        mcpName: "koed"
+      });
+    }
+  );
 });
 
 describe("Pi integration status", () => {
@@ -2659,6 +2663,26 @@ describe("Pi integration status", () => {
       stale: false
     }
   });
+
+  it.each([false, true])(
+    "uses profile evidence after a failed Pi version check (profile present: %s)",
+    (hasProfile) => {
+      const environment = { KOED_HOME: tempDir() };
+      const status = inspectPi(
+        environment,
+        resolveKoedServerPaths(environment),
+        {
+          existsSync: () => hasProfile,
+          resolvePiExecutable: () => "/opt/pi",
+          spawnSync: () => spawnResult("", 127)
+        } as never
+      );
+      expect(status.detected).toBe(hasProfile);
+      expect(status.message).toContain("Pi version check failed");
+      expect(status.action).toContain("dependencies");
+      expect(status.details).toMatchObject({ inspectionState: "unknown" });
+    }
+  );
 
   it("explains a Pi profile inspection timeout without recommending repair", async () => {
     const root = tempDir();
@@ -3049,6 +3073,11 @@ describe("Claude Code integration status", () => {
       settingsPath
     });
     expect(commands).toHaveLength(3);
+    expect(commands.map(({ env }) => env?.MCP_TIMEOUT)).toEqual([
+      undefined,
+      "5000",
+      undefined
+    ]);
     expect(commands.every(({ command }) => command === process.execPath)).toBe(
       true
     );
@@ -3518,7 +3547,7 @@ describe("status and doctor JSON contracts", () => {
           String(filePath).endsWith("llama-server"),
         fetch: async (url) =>
           String(url).endsWith(":3800/health")
-            ? response(true, 200, { status: "ok" })
+            ? Response.json({ status: "ok" })
             : response(false, 503, {}),
         spawnSync: () => spawnResult("", 0),
         now: () => new Date("2026-01-01T00:00:00.000Z")

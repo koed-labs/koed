@@ -1,3 +1,5 @@
+import { MigrationBlocked } from "./mlx-migration.js";
+import { currentNativeId } from "./native-selection.js";
 import { z } from "zod";
 import type {
   AccelerationInstallProgress,
@@ -12,7 +14,24 @@ import { collectLocalModelStatus } from "./local-models-runtime.js";
 
 export const accelerationInstallSchema = z
   .object({
-    mode: z.enum(["core", "cuda"]),
+    mode: z.enum([
+      "core",
+      "cuda",
+      "switch-cpu",
+      "switch-mlx",
+      "switch-embedding"
+    ]),
+    confirmEmbeddingSwitch: z
+      .object({
+        target: z.enum(["mlx-metal", "gguf-metal", "gguf-cpu"]),
+        planId: z.string().regex(/^[a-f0-9]{64}$/)
+      })
+      .strict()
+      .optional(),
+    confirmMlxSwitch: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
   })
   .strict();
@@ -49,6 +68,7 @@ const nativeReason = (error: unknown): string | null => {
 // Native errors can include executable output and filesystem paths. Keep those
 // out of this renderer-facing boundary, including nested acquisition errors.
 export function accelerationInstallError(error: unknown): string {
+  if (error instanceof MigrationBlocked) return error.message;
   const text = error instanceof Error ? error.message : "";
   if (/cancel|abort/i.test(text))
     return "Runtime installation was cancelled. Retained assets can be reused.";
@@ -63,6 +83,8 @@ export function accelerationInstallError(error: unknown): string {
     return "Configuration or runtime selection changed. Check again before retrying.";
   if (/disk|free space|ENOSPC/i.test(text))
     return "Free more disk space, then retry the runtime installation.";
+  if (/MLX|Metal/i.test(text))
+    return "Swift MLX requires a verified checkpoint and Metal runtime. Check the installation and retry.";
   if (/model/i.test(text))
     return "The pinned embedding model must be installed and verified before CUDA can be enabled.";
   if (/digest|checksum|payload|inventory|archive|manifest/i.test(text))
@@ -93,6 +115,14 @@ export function createAccelerationInstaller(
         return {
           ok: status.ok,
           state: status.state,
+          ...("downloadBytes" in status && status.downloadBytes
+            ? {
+                embeddingRuntime: status.embeddingRuntime,
+                ...(status.freshMacSetup ? { pairedMac: true } : {}),
+                downloadBytes: status.downloadBytes,
+                requiredFreeBytes: status.requiredFreeBytes
+              }
+            : {}),
           provider: "release",
           message: status.message
         };
@@ -111,9 +141,23 @@ export function createAccelerationInstaller(
       progress: (event: AccelerationInstallProgress) => void
     ): Promise<AccelerationInstallResult> {
       const choice = accelerationInstallSchema.parse(input);
+      if (
+        (choice.mode === "switch-embedding") !==
+        !!choice.confirmEmbeddingSwitch
+      )
+        throw new Error("A reviewed embedding switch plan is required.");
+      if ((choice.mode === "switch-mlx") !== !!choice.confirmMlxSwitch)
+        throw new Error("A reviewed MLX migration plan is required.");
       if (active)
         throw new Error("Another native installation is already running.");
       active = true;
+      const switchTarget =
+        choice.confirmEmbeddingSwitch?.target ??
+        (choice.mode === "switch-mlx"
+          ? "mlx-metal"
+          : choice.mode === "switch-cpu"
+            ? "gguf-cpu"
+            : undefined);
       const assertConfiguration = async () => {
         signal.throwIfAborted();
         const state = await inspector.inspect(true);
@@ -143,9 +187,18 @@ export function createAccelerationInstaller(
           throw new Error("Embedding model verification is required.");
       };
       try {
+        const confirmCpuSwitch =
+          choice.mode === "switch-cpu"
+            ? currentNativeId(options.paths)
+            : undefined;
+        if (confirmCpuSwitch === null)
+          throw new Error("Missing Swift MLX selection.");
         const result = await installReleaseRuntime(options.paths, {
           environment: options.environment(),
           desktopRuntimeCapability: options.capability,
+          confirmCpuSwitch,
+          confirmEmbeddingSwitch: choice.confirmEmbeddingSwitch,
+          confirmMlxSwitch: choice.confirmMlxSwitch,
           cuda: choice.mode === "cuda" ? "with" : "preserve",
           requireModel: choice.mode === "cuda",
           signal,
@@ -165,8 +218,15 @@ export function createAccelerationInstaller(
               message: {
                 checking: "Checking runtime ownership and assets…",
                 verifying: "Verifying the runtime assets…",
-                inference:
-                  "Checking GPU offload and CPU/GPU embedding agreement…",
+                inference: switchTarget
+                  ? {
+                      "gguf-metal": "Checking GGUF on Metal…",
+                      "mlx-metal": "Checking MLX on Metal…",
+                      "gguf-cpu": "Checking GGUF inference on CPU…"
+                    }[switchTarget]
+                  : choice.mode === "core"
+                    ? "Checking MLX on Metal…"
+                    : "Checking GPU offload and CPU/GPU embedding agreement…",
                 activating: "Activating the verified runtime…"
               }[phase]
             })
@@ -179,7 +239,9 @@ export function createAccelerationInstaller(
             : result.validation?.scope === "device-only"
               ? "device-only"
               : "unknown";
-        snapshot.cuda.validation = validation;
+        if (choice.mode === "switch-mlx" || choice.mode === "switch-embedding")
+          return { snapshot, validation: "inference", changed: result.changed };
+        if (choice.mode === "cuda") snapshot.cuda.validation = validation;
         return { snapshot, validation, changed: result.changed };
       } catch (error) {
         inspector.invalidate();

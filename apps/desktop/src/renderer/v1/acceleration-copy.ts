@@ -1,5 +1,3 @@
-import type { AccelerationCudaPackage } from "@koed-labs/server";
-
 export function accelerationErrorMessage(message: string | null | undefined) {
   if (!message) return null;
   if (
@@ -11,10 +9,18 @@ export function accelerationErrorMessage(message: string | null | undefined) {
   return message;
 }
 
-export function accelerationDiskRequirement(cuda: AccelerationCudaPackage) {
-  if (cuda.requiredFreeBytes === null) return "Disk requirement unavailable";
-  const required = Math.ceil(
-    cuda.requiredFreeBytes / 1_048_576
-  ).toLocaleString();
-  return `${required} MB free disk space required${cuda.availableFreeBytes !== null && cuda.availableFreeBytes < cuda.requiredFreeBytes ? " · Not enough space available" : ""}`;
+export const accelerationSize = (bytes: number) =>
+  `${Math.ceil(bytes / 1_048_576).toLocaleString()} MiB`;
+
+export function accelerationDiskRequirement({
+  requiredFreeBytes,
+  availableFreeBytes
+}: {
+  requiredFreeBytes: number | null;
+  availableFreeBytes?: number | null;
+}) {
+  if (requiredFreeBytes === null) return "Disk requirement unavailable";
+  const insufficient =
+    availableFreeBytes != null && availableFreeBytes < requiredFreeBytes;
+  return `Requires ${accelerationSize(requiredFreeBytes)} free${insufficient ? " · Not enough space available" : ""}`;
 }

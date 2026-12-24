@@ -112,11 +112,12 @@ const run = async () => {
     scene,
     theme = "light",
     outcome = "partial",
-    device = "cpu"
+    device = "cpu",
+    scenario = ""
   ) => {
     nativeTheme.themeSource = theme;
     await window.loadFile(page, {
-      query: { onboarding: "1", scene, theme, outcome, device }
+      query: { onboarding: "1", scene, theme, outcome, device, scenario }
     });
     await waitFor(
       "!!document.querySelector('.lp-workspace') && document.querySelector('.lp-kin-scene')?.dataset.kinState !== 'loading'"
@@ -154,6 +155,74 @@ const run = async () => {
     await click("Import history");
   };
   try {
+    await load("ready", "dark");
+    // Exercise the real engine in Electron, including loss of its context.
+    const kinState = await evaluate(
+      "document.querySelector('.lp-kin-scene').dataset.kinState"
+    );
+    assert.equal(kinState, "ready", "Published Kin engine renders in Electron");
+    await evaluate(
+      "document.querySelector('.lp-kin-scene canvas').dispatchEvent(new Event('webglcontextlost'))"
+    );
+    await waitFor(
+      "document.querySelector('.lp-kin-scene').dataset.kinState==='fallback'"
+    );
+    assert.equal(
+      await evaluate(`(() => {
+        const kin = document.querySelector('.lp-kin-fallback').getBoundingClientRect();
+        const message = document.querySelector('.lp-message-window').getBoundingClientRect();
+        const next = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Next');
+        const rect = next.getBoundingClientRect();
+        return kin.width > 0 && kin.height > 0 && kin.bottom <= message.top &&
+          next.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      })()`),
+      true,
+      "Fallback Kin leaves the setup message and Next button unobstructed"
+    );
+    await capture("desktop-dark-webgl-fallback");
+
+    for (const [scenario, width, target] of [
+      ["from-gguf", 875, "mlx-metal"],
+      ["from-mlx", 559, "gguf-metal"],
+      ["from-mlx", 960, "gguf-cpu"]
+    ]) {
+      window.setContentSize(width, 751);
+      await load("hardware", "dark", "partial", "mlx", scenario);
+      await waitFor(
+        "!!document.querySelector('.lp-hardware-options input:checked')"
+      );
+      const current = scenario === "from-mlx" ? "mlx-metal" : "gguf-metal";
+      const selected =
+        "document.querySelector('.lp-hardware-options input:checked').value";
+      assert.equal(await evaluate(selected), current);
+      await capture("switch-" + target);
+      assert.equal(
+        await evaluate(`(()=>{const [a,b]=document.querySelector('.lp-hardware-summary').children;
+        return a.offsetTop===b.offsetTop && Math.abs(a.offsetWidth-b.offsetWidth)<2})()`),
+        true
+      );
+      const actionWidth =
+        "document.querySelector('.lp-client-actions .lp-primary-button').offsetWidth";
+      const before = await evaluate(actionWidth);
+      await evaluate(
+        `document.querySelector('input[value="${target}"]').click()`
+      );
+      await waitFor("document.body.innerText.includes('Review')");
+      assert.equal(await evaluate(actionWidth), before);
+      await click("Review");
+      await waitFor("document.body.innerText.includes('free space required')");
+      assert.equal(
+        await evaluate("document.body.innerText.includes('verified source')"),
+        false
+      );
+      await capture("review-" + target);
+      await click("Cancel");
+      await waitFor(
+        "!!document.querySelector('.lp-hardware-options input:checked')"
+      );
+      assert.equal(await evaluate(selected), current);
+    }
+
     for (const [size, width, height] of [
       ["desktop", 1280, 720],
       ["compact", 960, 640]
@@ -429,7 +498,7 @@ const run = async () => {
     );
     assert.equal(
       await evaluate(
-        "document.querySelector('.lp-workspace').innerText.trim()"
+        "document.querySelector('.lp-workspace .lp-primary-button').innerText.trim()"
       ),
       "Get Started"
     );
@@ -522,20 +591,6 @@ const run = async () => {
       originalSkin,
       "Dragging must not trigger the click trick"
     );
-    await load("ready", "dark");
-    // Exercise the real engine in Electron, including loss of its context.
-    const kinState = await evaluate(
-      "document.querySelector('.lp-kin-scene').dataset.kinState"
-    );
-    assert.equal(kinState, "ready", "Published Kin engine renders in Electron");
-    await evaluate(
-      "document.querySelector('.lp-kin-scene canvas').dispatchEvent(new Event('webglcontextlost'))"
-    );
-    await waitFor(
-      "document.querySelector('.lp-kin-scene').dataset.kinState==='fallback'"
-    );
-    await capture("desktop-dark-webgl-fallback");
-
     // Full application: durable completion, relaunch, and Settings restart.
     const reachSetupCompletion = async () => {
       await waitFor("document.body.innerText.includes('Your Koed is ready.')");

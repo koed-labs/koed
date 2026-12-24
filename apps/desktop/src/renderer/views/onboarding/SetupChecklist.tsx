@@ -22,13 +22,19 @@ import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
 import {
   antigravityIntegrationStatus,
-  clientCommand as onboardingClientCommand
+  clientCommand as onboardingClientCommand,
+  hasKoedInstallation,
+  replacementNotice
 } from "../../v1/onboarding/model.js";
 import {
   clientVersionLabel,
   summarizeCapabilities
 } from "../ai-client-card.js";
 import { compactHealthSummary } from "./setup-model.js";
+import {
+  conflictingMcpEntryName,
+  integrationConsentArgs
+} from "../preferences/integration-consent.js";
 import { CliInstallSettingsSection } from "../preferences/CliInstallSettingsSection.js";
 import { TrustBoundaryGuide } from "./TrustBoundaryGuide.js";
 import "../ai-client-card.css";
@@ -494,6 +500,8 @@ function AiClientSetup({
   >({});
   const resultSummaryRef = useRef<HTMLUListElement>(null);
   const confirming = useRef(false);
+  const claudeConflict = conflictingMcpEntryName(status?.claudeCode?.details);
+  const selectedConflict = useRef<string | null>(null);
 
   const toggle = useCallback((id: OnboardingClientId) => {
     setSelected((current) => {
@@ -528,9 +536,10 @@ function AiClientSetup({
       finish();
       return;
     }
+    selectedConflict.current = claudeConflict;
     setQueue(next);
     setActiveClient(next[0] ?? null);
-  }, [activeClient, busyCommand, finish, selected]);
+  }, [activeClient, busyCommand, claudeConflict, finish, selected]);
 
   const completeCurrent = useCallback(
     (id: OnboardingClientId, result: AiClientSetupResult) => {
@@ -546,11 +555,16 @@ function AiClientSetup({
     if (!activeClient || confirming.current) return;
     confirming.current = true;
     const id = activeClient;
-    const command = clientCommand(id, status);
+    const command =
+      id === "claude" && selectedConflict.current
+        ? "repair_claude"
+        : clientCommand(id, status);
     try {
       const operationResult = await statusStore.run<unknown>(
         command,
-        command.startsWith("check_") ? undefined : { operatorConsented: true }
+        command.startsWith("check_")
+          ? undefined
+          : integrationConsentArgs(command, selectedConflict.current)
       );
       if (!resultIsOk(operationResult)) {
         throw new Error(
@@ -834,6 +848,11 @@ function AiClientSetup({
             …
           </p>
         ) : null}
+        {!activeClient &&
+          Object.keys(results).length === 0 &&
+          hasKoedInstallation(status) && (
+            <p className="koed-client-consent">{replacementNotice}</p>
+          )}
         <footer className="koed-setup-footer">
           <Button
             disabled={

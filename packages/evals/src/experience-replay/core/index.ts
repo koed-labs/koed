@@ -1,4 +1,5 @@
 export * from "./bootstrap.js";
+export * from "./native-usage.js";
 export * from "./campaign.js";
 export * from "./config.js";
 export * from "./execution-plan.js";
@@ -7,3 +8,4 @@ export * from "./matching.js";
 export * from "./metrics.js";
 export * from "./report.js";
 export * from "./schedule.js";
+export * from "./hardware.js";

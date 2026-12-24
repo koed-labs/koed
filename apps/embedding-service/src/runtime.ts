@@ -1,3 +1,4 @@
+import { MlxServerClient } from "./mlx-server.js";
 import { HttpError } from "./auth.js";
 import { type EmbeddingServiceEnv } from "./env-config.js";
 import {
@@ -9,6 +10,7 @@ import type { EmbeddingLogger } from "./logging.js";
 import { errorType, event } from "./logging.js";
 import {
   EmbeddingPriorityScheduler,
+  INTERACTIVE_PRIORITY,
   normalizeEmbeddingPriority
 } from "./priority-scheduler.js";
 import type { EmbeddedChunk, EmbedResponse } from "./schemas.js";
@@ -16,6 +18,10 @@ import {
   accelerationDescription,
   type ResolvedAcceleration
 } from "./acceleration.js";
+
+// Match Embedder.embed in Swift. Each input receives one end-of-sequence
+// token before the rows are padded to the width of the longest input.
+const mlxLimits = { rows: 512, tokens: 8192, paddedTokens: 16384 };
 
 export interface ChunkCandidate {
   inputIndex: number;
@@ -27,6 +33,7 @@ export interface ChunkCandidate {
 
 export interface LlamaEmbeddingClient {
   isRunning(): boolean;
+  healthy?(): boolean;
   stop(): Promise<void>;
   // Stops an in-flight startup without letting it fall back to another child.
   shutdown?(): Promise<void>;
@@ -54,7 +61,9 @@ export class EmbeddingRuntime {
     private readonly createClient: (
       options: LlamaServerOptions
     ) => LlamaEmbeddingClient = (options) =>
-      new LlamaServerClient(config, logger, options)
+      config.runtime.kind === "swift-mlx"
+        ? new MlxServerClient(config, logger, options)
+        : new LlamaServerClient(config, logger, options)
   ) {}
 
   embeddingBatchTokenLimit(): number {
@@ -107,7 +116,7 @@ export class EmbeddingRuntime {
     return (
       !this.shuttingDown &&
       this.embeddingServer !== null &&
-      this.embeddingServer.isRunning()
+      (this.embeddingServer.healthy?.() ?? this.embeddingServer.isRunning())
     );
   }
 
@@ -121,6 +130,8 @@ export class EmbeddingRuntime {
 
   modelAcceleration(): string {
     const resolved = this.embeddingAcceleration();
+    if (resolved && this.config.runtime.kind === "swift-mlx")
+      return "metal;runtime=swift-mlx";
     return resolved ? accelerationDescription(resolved) : "loading";
   }
 
@@ -147,7 +158,10 @@ export class EmbeddingRuntime {
       Math.min(
         this.config.embeddingMaxTokens,
         this.config.llamaNCtx,
-        this.embeddingBatchTokenLimit()
+        this.embeddingBatchTokenLimit(),
+        this.config.runtime.kind === "swift-mlx"
+          ? mlxLimits.tokens - 1
+          : Infinity
       )
     );
     const pieces = await server.tokenize(stripped);
@@ -164,14 +178,62 @@ export class EmbeddingRuntime {
       ];
     } else {
       const chunkTexts: Array<{ text: string; tokenCount: number }> = [];
-      for (let start = 0; start < pieces.length; start += maxTokens) {
-        const chunkPieces = pieces.slice(start, start + maxTokens);
-        const tokenIds = chunkPieces.map((piece) => piece.tokenId);
-        const chunk = (await server.detokenize(tokenIds)).trim();
-        if (chunk) {
-          chunkTexts.push({ text: chunk, tokenCount: chunkPieces.length });
+      const mlx = this.config.runtime.kind === "swift-mlx";
+      const appendSlices = async (
+        source: string,
+        tokens: TokenPiece[]
+      ): Promise<void> => {
+        // A token can end partway through a UTF-8 character. Both servers
+        // decode partial characters as U+FFFD, which can also be literal input.
+        // Accept only exact source prefixes, backing off at most three bytes.
+        let offset = 0;
+        for (let start = 0; start < tokens.length;) {
+          const tokenIds = tokens
+            .slice(start, start + maxTokens)
+            .map((piece) => piece.tokenId);
+          let decoded = await server.detokenize(tokenIds);
+          for (
+            let retry = 0;
+            !decoded || !source.startsWith(decoded, offset);
+            retry++
+          ) {
+            if (
+              retry === 3 ||
+              tokenIds.length === 1 ||
+              !decoded.endsWith("\uFFFD")
+            ) {
+              throw new Error(
+                "Embedding tokens do not reconstruct the source text"
+              );
+            }
+            tokenIds.pop();
+            decoded = await server.detokenize(tokenIds);
+          }
+          offset += decoded.length;
+          start += tokenIds.length;
+          const chunk = decoded.trim();
+          if (!chunk) continue;
+          // Swift encodes each trimmed row independently. A leading space can
+          // be part of a token, so even a shorter string can cost more tokens.
+          const row = mlx ? await server.tokenize(chunk) : undefined;
+          if (row && row.length > maxTokens) {
+            if (chunk.length >= source.length)
+              throw new Error("Embedding chunk cannot fit the token limit");
+            await appendSlices(chunk, row);
+          } else {
+            chunkTexts.push({
+              text: chunk,
+              tokenCount: row?.length ?? tokenIds.length
+            });
+          }
         }
-      }
+        if (offset !== source.length) {
+          throw new Error(
+            "Embedding tokens do not reconstruct the source text"
+          );
+        }
+      };
+      await appendSlices(stripped, pieces);
       chunks = chunkTexts.map((chunk, index) => ({
         inputIndex,
         chunkIndex: index,
@@ -200,27 +262,27 @@ export class EmbeddingRuntime {
     const groups: ChunkCandidate[][] = [];
     let current: ChunkCandidate[] = [];
     let currentTokens = 0;
+    let widest = 0;
     const batchTokenLimit = this.embeddingBatchTokenLimit();
+    const mlx = this.config.runtime.kind === "swift-mlx";
     for (const chunk of chunks) {
-      if (chunk.tokenCount > batchTokenLimit) {
-        if (current.length > 0) {
-          groups.push(current);
-          current = [];
-          currentTokens = 0;
-        }
-        groups.push([chunk]);
-        continue;
-      }
-      if (
-        current.length > 0 &&
-        currentTokens + chunk.tokenCount > batchTokenLimit
-      ) {
+      const rows = current.length + 1;
+      const tokens = currentTokens + chunk.tokenCount;
+      const exceedsMlxLimits =
+        mlx &&
+        (rows > mlxLimits.rows ||
+          tokens + rows > mlxLimits.tokens ||
+          (Math.max(widest, chunk.tokenCount) + 1) * rows >
+            mlxLimits.paddedTokens);
+      if (current.length && (tokens > batchTokenLimit || exceedsMlxLimits)) {
         groups.push(current);
         current = [];
         currentTokens = 0;
+        widest = 0;
       }
       current.push(chunk);
       currentTokens += chunk.tokenCount;
+      widest = Math.max(widest, chunk.tokenCount);
     }
     if (current.length > 0) {
       groups.push(current);
@@ -234,16 +296,35 @@ export class EmbeddingRuntime {
   ): Promise<EmbedResponse> {
     await this.requireEmbeddingServer();
     const priority = normalizeEmbeddingPriority(requestedPriority);
+    const singleInteractiveInput =
+      priority === INTERACTIVE_PRIORITY && texts.length === 1;
     const chunks: ChunkCandidate[] = [];
+    let embedded:
+      | Awaited<ReturnType<LlamaEmbeddingClient["embed"]>>
+      | undefined;
     for (const [inputIndex, text] of texts.entries()) {
-      chunks.push(
-        ...(await this.scheduledTextChunks(text, inputIndex, priority))
+      const input = await this.scheduledSlot(
+        singleInteractiveInput ? "interactive query" : "tokenization",
+        priority,
+        async () => {
+          const chunks = await this.splitTextByEmbeddingTokens(
+            text,
+            inputIndex
+          );
+          return {
+            chunks,
+            embedded:
+              singleInteractiveInput && chunks.length === 1
+                ? await this.embedGroup(chunks)
+                : undefined
+          };
+        }
       );
+      chunks.push(...input.chunks);
+      embedded = input.embedded;
     }
-    const { vectors, measuredTokens } = await this.scheduledEmbeddings(
-      chunks,
-      priority
-    );
+    const { vectors, measuredTokens } =
+      embedded ?? (await this.scheduledEmbeddings(chunks, priority));
     const dimensions = vectors[0]?.length ?? 0;
     if (dimensions !== this.config.expectedDimensions) {
       throw new Error(
@@ -267,29 +348,31 @@ export class EmbeddingRuntime {
     };
   }
 
-  private async scheduledTextChunks(
-    text: string,
-    inputIndex: number,
-    priority: string
-  ): Promise<ChunkCandidate[]> {
-    this.logger.debug("embedding scheduler waiting for tokenization", {
+  private async scheduledSlot<T>(
+    phase: "interactive query" | "tokenization" | "model",
+    priority: string,
+    run: () => Promise<T>
+  ): Promise<T> {
+    this.logger.debug(`embedding scheduler waiting for ${phase} slot`, {
       event: event("embedding.scheduler.waiting"),
       priority,
       queue: this.scheduler.snapshot()
     });
     return this.scheduler.slot(priority, async () => {
-      this.logger.debug("embedding scheduler acquired tokenization slot", {
+      this.logger.debug(`embedding scheduler acquired ${phase} slot`, {
         event: event("embedding.scheduler.acquired"),
         priority,
         queue: this.scheduler.snapshot()
       });
-      const chunks = await this.splitTextByEmbeddingTokens(text, inputIndex);
-      this.logger.debug("embedding scheduler released tokenization slot", {
-        event: event("embedding.scheduler.released"),
-        priority,
-        queue: this.scheduler.snapshot()
-      });
-      return chunks;
+      try {
+        return await run();
+      } finally {
+        this.logger.debug(`embedding scheduler released ${phase} slot`, {
+          event: event("embedding.scheduler.released"),
+          priority,
+          queue: this.scheduler.snapshot()
+        });
+      }
     });
   }
 
@@ -347,29 +430,14 @@ export class EmbeddingRuntime {
     let measuredTokenTotal = 0;
     let measuredTokenCount = 0;
     for (const group of this.embeddingGroups(chunks)) {
-      this.logger.debug("embedding scheduler waiting for model slot", {
-        event: event("embedding.scheduler.waiting"),
-        priority,
-        queue: this.scheduler.snapshot()
-      });
-      await this.scheduler.slot(priority, async () => {
-        this.logger.debug("embedding scheduler acquired model slot", {
-          event: event("embedding.scheduler.acquired"),
-          priority,
-          queue: this.scheduler.snapshot()
-        });
-        const result = await this.embedGroup(group);
-        vectors.push(...result.vectors);
-        if (result.measuredTokens !== null) {
-          measuredTokenTotal += result.measuredTokens;
-          measuredTokenCount += 1;
-        }
-        this.logger.debug("embedding scheduler released model slot", {
-          event: event("embedding.scheduler.released"),
-          priority,
-          queue: this.scheduler.snapshot()
-        });
-      });
+      const result = await this.scheduledSlot("model", priority, () =>
+        this.embedGroup(group)
+      );
+      vectors.push(...result.vectors);
+      if (result.measuredTokens !== null) {
+        measuredTokenTotal += result.measuredTokens;
+        measuredTokenCount += 1;
+      }
     }
     return {
       vectors,
@@ -393,7 +461,7 @@ export class EmbeddingRuntime {
         file: this.config.modelFile
       },
       runtime: {
-        server: "llama-server",
+        server: this.config.runtime.kind,
         n_ctx: this.config.llamaNCtx,
         n_batch: this.config.llamaNBatch,
         batch_token_headroom: this.config.llamaBatchTokenHeadroom,
@@ -437,7 +505,7 @@ export class EmbeddingRuntime {
         key: this.config.modelKey,
         dimensions: this.config.expectedDimensions
       },
-      runtime: { server: "llama-server" }
+      runtime: { server: this.config.runtime.kind }
     });
   }
 

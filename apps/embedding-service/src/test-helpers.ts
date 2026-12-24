@@ -1,9 +1,18 @@
 import type { EmbeddingServiceEnv } from "./env-config.js";
 import { createEmbeddingLogger } from "./logging.js";
 
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export const testConfig = (
   overrides: Partial<EmbeddingServiceEnv> = {}
 ): EmbeddingServiceEnv => ({
+  runtime: { kind: "llama-server" },
   host: "127.0.0.1",
   port: 3800,
   modelKey: "qwen3-0.6b",

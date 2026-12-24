@@ -1,3 +1,4 @@
+import { previewCpuTransition } from "./mac-cpu-transition.js";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, statfsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -32,7 +33,10 @@ import {
 } from "./native-selection.js";
 import { applyPersistedLocalPorts } from "./ports.js";
 import type { KoedServerPaths } from "./paths.js";
-import { assertReleaseHost } from "./runtime-release.js";
+import {
+  assertReleaseHost,
+  collectReleaseRuntimeStatus
+} from "./runtime-release.js";
 import { isPackagedRuntimeMode } from "./runtime-artifact-source.js";
 import { embeddingPolicy } from "./runtime-release-assets.js";
 import { observeRuntimeLifecycle } from "./runtime-lifecycle.js";
@@ -158,6 +162,37 @@ export function inspectAccelerationPackage(
   }
 }
 
+function inspectFreshMacSetup(
+  paths: KoedServerPaths,
+  environment: NodeJS.ProcessEnv
+) {
+  if (process.platform !== "darwin" || process.arch !== "arm64") return;
+  try {
+    const plan = collectReleaseRuntimeStatus(paths, environment);
+    return "metalAvailable" in plan || "freshMacSetup" in plan
+      ? plan
+      : undefined;
+  } catch {
+    // A source build without release pins or an existing legacy provider
+    // still supports ordinary Metal/CPU selection.
+    return undefined;
+  }
+}
+
+// Resolve model overrides identically for the preview, provider and install.
+// Only source checkouts discover .env automatically.
+export function resolveAccelerationEnvironment(
+  options: Parameters<typeof createAccelerationInspector>[0]
+) {
+  const requested = options.environment();
+  const execution =
+    options.capability || isPackagedRuntimeMode(requested)
+      ? "packaged"
+      : resolveKoedAppRuntimeExecution();
+  return resolveEffectiveRuntimeConfig(options.paths, requested, execution)
+    .environment;
+}
+
 export function createAccelerationInspector(options: {
   paths: KoedServerPaths;
   environment: () => NodeJS.ProcessEnv;
@@ -172,18 +207,8 @@ export function createAccelerationInspector(options: {
   } | null = null;
   let pending: Promise<AccelerationSnapshot> | null = null;
   const inspect = async (refresh = false): Promise<AccelerationSnapshot> => {
-    const requestedEnvironment = options.environment();
-    const execution =
-      options.capability || isPackagedRuntimeMode(requestedEnvironment)
-        ? "packaged"
-        : resolveKoedAppRuntimeExecution();
-    // Match startup: only source checkouts discover .env automatically.
-    const effective = resolveEffectiveRuntimeConfig(
-      paths,
-      requestedEnvironment,
-      execution
-    );
-    const environment = applyPersistedLocalPorts(paths, effective.environment, {
+    const effective = resolveAccelerationEnvironment(options);
+    const environment = applyPersistedLocalPorts(paths, effective, {
       force: true
     });
     const config = resolveKoedServerConfig(paths, environment, {
@@ -205,6 +230,9 @@ export function createAccelerationInspector(options: {
     const savedConfig = resolveKoedServerConfig(paths, {}, { strict: true });
     const lifecycle = observeRuntimeLifecycle(paths);
     const model = resolveLocalModelManifest(paths, "embedding", environment);
+    const customModel =
+      !!environment.KOED_EMBEDDING_MODEL_PATH?.trim() ||
+      model.sha256 !== model.defaultSha256;
     const managed =
       [
         "KOED_HARDWARE_ACCELERATION",
@@ -251,14 +279,30 @@ export function createAccelerationInspector(options: {
         : runtimeReadOnlyReason;
     let selectedId: string | null;
     try {
-      selectedId = process.platform === "linux" ? currentNativeId(paths) : null;
+      selectedId =
+        !external &&
+        (process.platform === "linux" || process.platform === "darwin")
+          ? currentNativeId(paths)
+          : null;
     } catch {
       selectedId = "unavailable";
     }
+    const cpuTransition = model.bundle
+      ? previewCpuTransition(paths, getNativeRuntimeCatalog(), environment)
+      : undefined;
+    const macPlan =
+      !external && selectedId === null
+        ? inspectFreshMacSetup(paths, environment)
+        : undefined;
+    const freshMacSetup = macPlan?.freshMacSetup;
     const configurationKey = JSON.stringify([
       fileStamp(paths.serverConfigPath),
       model.key,
       model.filename,
+      model.sha256,
+      cpuTransition?.allowed,
+      macPlan?.metalAvailable,
+      freshMacSetup,
       environment.KOED_EMBEDDING_MODEL_PATH,
       environment.CUDA_VISIBLE_DEVICES,
       environment.CUDA_DEVICE_ORDER,
@@ -279,15 +323,24 @@ export function createAccelerationInspector(options: {
       cached = {
         key: inspectionKey,
         value: (async () => ({
-          hardware: await inspectAccelerationHardware(environment),
+          hardware: await inspectAccelerationHardware(environment, {
+            metalAvailable: macPlan?.metalAvailable
+          }),
           cuda: inspectAccelerationPackage(paths),
           model: {
             key: model.key,
+            ...(model.bundle
+              ? { runtimeKind: "swift-mlx" as const }
+              : !external && !customModel
+                ? { runtimeKind: "llama-server" as const }
+                : {}),
             label: external
               ? "Operator-managed embedding model"
-              : environment.KOED_EMBEDDING_MODEL_PATH?.trim()
+              : customModel
                 ? "Custom embedding model"
-                : "Qwen3 Embedding · 0.6B",
+                : model.bundle
+                  ? "Qwen3 Embedding · 0.6B · MLX 8-bit"
+                  : "Qwen3 Embedding · 0.6B",
             filename: model.filename,
             present: existsSync(model.modelPath)
           }
@@ -357,6 +410,8 @@ export function createAccelerationInspector(options: {
           : staticState.hardware.backend === "metal"
             ? "auto"
             : "cpu",
+      ...(cpuTransition ? { cpuTransition } : {}),
+      ...(freshMacSetup ? { freshMacSetup } : {}),
       ...staticState,
       ...services
     };

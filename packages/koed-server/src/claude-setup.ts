@@ -106,16 +106,27 @@ export interface KoedServerSetupClaudeResult {
 
 type SpawnSyncLike = typeof nodeSpawnSync;
 
-const spawnClaude = (
-  spawnSync: SpawnSyncLike,
-  executablePath: string,
+type ClaudeSpawn = (
+  command: string,
   args: string[],
   options: SpawnSyncOptionsWithStringEncoding
+) => SpawnSyncReturns<string>;
+
+const spawnClaude = (
+  spawnSync: ClaudeSpawn,
+  executablePath: string,
+  args: string[],
+  options: SpawnSyncOptionsWithStringEncoding,
+  runtimeEnvironment = process.env
 ): SpawnSyncReturns<string> => {
   const invocation = nodeCliInvocation(executablePath, args);
   return spawnSync(invocation.command, invocation.args, {
     ...options,
-    env: nodeCliProcessEnvironment(invocation, options.env ?? {}, process.env)
+    env: nodeCliProcessEnvironment(
+      invocation,
+      options.env ?? {},
+      runtimeEnvironment
+    )
   });
 };
 type ClaudeSettings = {
@@ -256,6 +267,28 @@ const claudeMcpAddArgs = (mcpName: string, entry: ClaudeMcpEntry) => [
   ...entry.args
 ];
 
+// Claude probes the server before printing the configured entry. Give the
+// probe a shorter deadline than the CLI so even a stalled server can be
+// identified. Keep this override out of auth, mutations and saved settings.
+export const lookupClaudeMcp = (
+  spawn: ClaudeSpawn,
+  executable: string,
+  mcpName: string,
+  childEnvironment: NodeJS.ProcessEnv,
+  runtimeEnvironment = process.env
+) =>
+  spawnClaude(
+    spawn,
+    executable,
+    ["mcp", "get", mcpName],
+    {
+      encoding: "utf8",
+      env: { ...childEnvironment, MCP_TIMEOUT: "5000" },
+      timeout: 10_000
+    },
+    runtimeEnvironment
+  );
+
 const claudeMcpLookupConfirmsAbsent = (
   result: ReturnType<SpawnSyncLike>
 ): boolean =>
@@ -303,15 +336,11 @@ export const removeClaude = (
     );
     const childEnvironment = claudeProcessEnvironment(environment);
     const runtime = resolveKoedAppRuntime(paths, environment);
-    const existingMcp = spawnClaude(
+    const existingMcp = lookupClaudeMcp(
       spawnSync,
       executable,
-      ["mcp", "get", mcpName],
-      {
-        encoding: "utf8",
-        env: childEnvironment,
-        timeout: 10_000
-      }
+      mcpName,
+      childEnvironment
     );
     if (existingMcp.error) {
       throw new Error(`Claude MCP lookup failed: ${existingMcp.error.message}`);
@@ -460,6 +489,7 @@ export const setupClaude = async (
   spawnSync: SpawnSyncLike = nodeSpawnSync,
   options: {
     backgroundRecall?: boolean;
+    desktopConsent?: { replaceMcpEntryNamed?: string };
     desktopRuntimeCapability?: DesktopRuntimeCapability;
   } = {}
 ): Promise<KoedServerSetupClaudeResult> => {
@@ -584,16 +614,31 @@ export const setupClaude = async (
       .map((value) => JSON.stringify(value))
       .join(" ");
 
-    const existingMcp = spawnClaude(
+    const existingMcp = lookupClaudeMcp(
       spawnSync,
       executable,
-      ["mcp", "get", mcpName],
-      {
-        encoding: "utf8",
-        env: childEnvironment,
-        timeout: 10_000
-      }
+      mcpName,
+      childEnvironment
     );
+    // Development Desktop uses the CLI subprocess; packaged Desktop uses RPC.
+    const desktopConsent =
+      options.desktopConsent ??
+      (environment.KOED_DESKTOP_CLAUDE_REPLACE_NAME !== undefined
+        ? { replaceMcpEntryNamed: environment.KOED_DESKTOP_CLAUDE_REPLACE_NAME }
+        : undefined);
+    if (
+      desktopConsent &&
+      (existingMcp.error || existingMcp.status !== 0) &&
+      !claudeMcpLookupConfirmsAbsent(existingMcp)
+    ) {
+      return failure(
+        (existingMcp.error as NodeJS.ErrnoException | undefined)?.code ===
+          "ETIMEDOUT"
+          ? "Claude Code timed out while checking the MCP Server entry. Try again."
+          : "Could not verify the Claude Code MCP Server entry.",
+        "Check Claude Code and retry."
+      );
+    }
     if (existingMcp.status === 0) {
       // Keep the exact user-scoped entry for rollback, including non-stdio
       // transports and argument boundaries that `mcp get` does not preserve.
@@ -613,6 +658,16 @@ export const setupClaude = async (
         runtime.mcpCli,
         paths.koedHome
       );
+      if (
+        desktopConsent &&
+        !previousMcp &&
+        desktopConsent.replaceMcpEntryNamed !== mcpName
+      ) {
+        return failure(
+          `Replacing the Claude Code MCP Server entry “${mcpName}” requires confirmation.`,
+          "Refresh Claude Code status and confirm replacement before repairing."
+        );
+      }
       if (!previousMcpJson && !previousMcp) {
         return failure(
           "Claude Code MCP entry could not be read for safe replacement.",

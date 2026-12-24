@@ -11,20 +11,14 @@ import {
 } from "@koed-labs/shared";
 import { z } from "zod";
 import {
+  personalThreadAiClientSchema,
   personalConversationPresentationSchema,
   personalConversationSourceReferenceSchema
 } from "@koed-labs/shared/personal-desktop";
 import { queryBooleanSchema, visibilitySchema } from "./common-schemas.js";
 import { searchDomainSchema } from "./retrieval-schemas.js";
 
-export const sourceAiClientSchema = z.enum([
-  "codex",
-  "codex-cli",
-  "claude-code",
-  "pi",
-  "antigravity-cli",
-  "antigravity-app"
-]);
+export const sourceAiClientSchema = personalThreadAiClientSchema;
 
 export const graphThreadIndexResponseSchema = z.object({
   projects: z.array(

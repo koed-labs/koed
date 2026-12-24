@@ -79,6 +79,10 @@ export default defineConfig({
         replacement: `${root}packages/db/src/index.ts`
       },
       {
+        find: "@koed-labs/mcp-server/codex-historical-batch",
+        replacement: `${root}packages/mcp-server/src/codex-historical-batch.ts`
+      },
+      {
         find: "@koed-labs/mcp-server/codex-transcript-parser",
         replacement: `${root}packages/mcp-server/src/codex-transcript-parser.ts`
       },
@@ -91,6 +95,10 @@ export default defineConfig({
         replacement: `${root}packages/mcp-server/src/pi-session-parser.ts`
       },
       {
+        find: "@koed-labs/mcp-server/grok-build-journal",
+        replacement: `${root}packages/mcp-server/src/grok-build-journal.ts`
+      },
+      {
         find: "@koed-labs/mcp-server/antigravity-transcript-adapter",
         replacement: `${root}packages/mcp-server/src/antigravity-transcript-adapter.ts`
       },
@@ -101,6 +109,18 @@ export default defineConfig({
       {
         find: "@koed-labs/mcp-server/runtime-contracts",
         replacement: `${root}packages/mcp-server/src/runtime-contracts.ts`
+      },
+      {
+        find: "@koed-labs/mcp-server/claude-agent-sdk-environment",
+        replacement: `${root}packages/mcp-server/src/claude-agent-sdk-environment.ts`
+      },
+      {
+        find: "@koed-labs/mcp-server/process-execution",
+        replacement: `${root}packages/mcp-server/src/process-execution.ts`
+      },
+      {
+        find: "@koed-labs/mcp-server/memory-answer-presentation",
+        replacement: `${root}packages/mcp-server/integrations/pi/memory-answer-presentation.mjs`
       },
       {
         find: "@koed-labs/mcp-server",

@@ -34,6 +34,7 @@ import {
   revokeAiClientConnection
 } from "@koed-labs/shared/ai-client-connections";
 import { afterEach, expect, it, vi } from "vitest";
+import * as grok from "../src/grok-build-memory-runner.js";
 import * as runner from "../src/ai-client-runner.js";
 import { localAiClientInstanceConfigIdentity } from "../src/ai-client-instance-registry.js";
 import { readLocalRuntimeRegistration } from "../src/local-runtime-protocol.js";
@@ -183,6 +184,15 @@ async function fixture({
     executablePath,
     configHome
   };
+  if (provider === "grok-build") {
+    vi.spyOn(grok, "resolveGrokBuildMemoryConnection").mockReturnValue({
+      executablePath,
+      installation: "cli",
+      profile: configHome,
+      fingerprint: "a".repeat(64),
+      revision: 1
+    });
+  }
   if (provider === "antigravity") {
     const dist = join(home, "packages", "mcp-server", "dist");
     mkdirSync(dist, { recursive: true });
@@ -646,7 +656,8 @@ it.each([
   ["pi", "pi", "PI_CODING_AGENT_DIR"],
   ["claude", "claude-code", "CLAUDE_CONFIG_DIR"],
   ["codex", "codex", "CODEX_HOME"],
-  ["antigravity", "antigravity-cli", null]
+  ["antigravity", "antigravity-cli", null],
+  ["grok-build", "grok-build-cli", null]
 ])(
   "uses the validated %s launch binding and returns captured provenance",
   async (provider, client, configKey) => {
@@ -677,6 +688,41 @@ it.each([
     expect(run.mock.calls[0]?.[1].signal).toBeInstanceOf(AbortSignal);
   }
 );
+
+it("generates and reopens Grok Build summaries with their original citations", async () => {
+  const { request, run, setProjectEvidence } = await fixture({
+    provider: "grok-build"
+  });
+  setProjectEvidence({
+    recent: [{ ...item, kind: "memory_event" }],
+    older: []
+  });
+  for (const [scope, target] of [
+    ["conversation", { sessionId }],
+    ["project", { projectId: namedProjectId }]
+  ] as const) {
+    run.mockResolvedValueOnce({
+      text: JSON.stringify({
+        ...generated,
+        ...(scope === "project" && { overview: null })
+      }),
+      model: "assigned-model"
+    });
+    const summary = floatingKinSummarySchema.parse(
+      await (await request(`summary/${scope}/refresh`, target)).json()
+    );
+    expect(summary).toMatchObject({
+      status: "answered",
+      client: "grok-build-cli",
+      model: "assigned-model",
+      sources: [{ id: source.id }]
+    });
+    expect(
+      await (await request(`summary/${scope}/read`, target)).json()
+    ).toMatchObject({ summary });
+  }
+  expect(run).toHaveBeenCalledTimes(2);
+});
 
 it("can recheck native Codex sign-in when the isolated discovery probe could not see it", async () => {
   const { request, run } = await fixture({

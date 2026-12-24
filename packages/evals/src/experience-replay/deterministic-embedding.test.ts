@@ -45,7 +45,19 @@ describe("deterministic smoke embedding service", () => {
       expect(await response.json()).toMatchObject({
         model: "fixture-model",
         dimensions: 32,
-        measuredTokens: 4
+        measuredTokens: 4,
+        vectors: [
+          deterministicEmbeddingVector("alpha beta", 32),
+          deterministicEmbeddingVector("beta gamma", 32)
+        ],
+        chunks: ["alpha beta", "beta gamma"].map((text, inputIndex) => ({
+          inputIndex,
+          chunkIndex: 0,
+          chunkCount: 1,
+          tokenCount: 2,
+          text,
+          vector: deterministicEmbeddingVector(text, 32)
+        }))
       });
       expect(service.metrics()).toEqual({
         calls: 1,

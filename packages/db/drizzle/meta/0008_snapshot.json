@@ -1,6 +1,6 @@
 {
-  "id": "fe3f726f-6f19-4693-a949-7d5a8ce37be7",
-  "prevId": "f0f83995-0a65-4e91-8646-8236de33cca3",
+  "id": "198d9179-86c0-48c9-99ab-3d85daaa0f2e",
+  "prevId": "184233e3-2ef3-4f2f-928b-4be042d1766f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -18102,6 +18102,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "local_processing_contract": {
+          "name": "local_processing_contract",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pds_embedding_receipt": {
+          "name": "pds_embedding_receipt",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "embedding_dimensions": {
           "name": "embedding_dimensions",
           "type": "integer",
@@ -18422,6 +18434,22 @@
           ],
           "isUnique": true,
           "where": "\"memory_embeddings\".\"invalidated_at\" is null and \"memory_embeddings\".\"curated_memory_assertion_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "memory_embeddings_active_peer_owner_idx": {
+          "name": "memory_embeddings_active_peer_owner_idx",
+          "columns": [
+            {
+              "expression": "owner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"memory_embeddings\".\"pds_embedding_receipt\" is not null and \"memory_embeddings\".\"invalidated_at\" is null and \"memory_embeddings\".\"personal_deleted_at\" is null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -19384,13 +19412,7 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "memory_events_owner_id_unique": {
-          "name": "memory_events_owner_id_unique",
-          "nullsNotDistinct": false,
-          "columns": ["owner_user_id", "id"]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
         "memory_events_personal_owner_check": {
@@ -24467,6 +24489,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "completed_artifact_id": {
+          "name": "completed_artifact_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "embedding_work_token": {
+          "name": "embedding_work_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "local_source_type": {
           "name": "local_source_type",
           "type": "text",
@@ -24526,6 +24560,28 @@
         }
       },
       "indexes": {
+        "pds_embedding_work_token_idx": {
+          "name": "pds_embedding_work_token_idx",
+          "columns": [
+            {
+              "expression": "group_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "embedding_work_token",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {},
+          "where": "\"pds_semantic_work_claims\".\"embedding_work_token\" is not null"
+        },
         "pds_semantic_work_claim_expiry_idx": {
           "name": "pds_semantic_work_claim_expiry_idx",
           "columns": [
@@ -33305,204 +33361,6 @@
           "value": "\"realtime_transport_tickets\".\"ticket_version\" > 0\n        and \"realtime_transport_tickets\".\"protocol_version\" > 0\n        and \"realtime_transport_tickets\".\"transport\" in ('webtransport','websocket')\n        and \"realtime_transport_tickets\".\"auth_kind\" in ('session','device_credential')\n        and \"realtime_transport_tickets\".\"client_kind\" in ('browser','native')\n        and length(\"realtime_transport_tickets\".\"secret_hash\") = 64\n        and length(\"realtime_transport_tickets\".\"backend_identity_hash\") = 64\n        and length(\"realtime_transport_tickets\".\"client_instance_hash\") = 64\n        and (\"realtime_transport_tickets\".\"origin_hash\" is null or length(\"realtime_transport_tickets\".\"origin_hash\") = 64)\n        and (\"realtime_transport_tickets\".\"native_binding_hash\" is null or length(\"realtime_transport_tickets\".\"native_binding_hash\") = 64)\n        and (\"realtime_transport_tickets\".\"connection_id_hash\" is null or length(\"realtime_transport_tickets\".\"connection_id_hash\") = 64)\n        and cardinality(\"realtime_transport_tickets\".\"operation_families\") > 0\n        and array_position(\"realtime_transport_tickets\".\"operation_families\", null) is null\n        and \"realtime_transport_tickets\".\"expires_at\" > \"realtime_transport_tickets\".\"issued_at\"\n        and ((\"realtime_transport_tickets\".\"auth_kind\" = 'session'\n          and \"realtime_transport_tickets\".\"user_session_id\" is not null\n          and \"realtime_transport_tickets\".\"device_credential_id\" is null\n          and \"realtime_transport_tickets\".\"client_kind\" = 'browser'\n          and \"realtime_transport_tickets\".\"origin_hash\" is not null\n          and \"realtime_transport_tickets\".\"native_binding_hash\" is null)\n        or (\"realtime_transport_tickets\".\"auth_kind\" = 'device_credential'\n          and \"realtime_transport_tickets\".\"user_session_id\" is null\n          and \"realtime_transport_tickets\".\"device_credential_id\" is not null\n          and \"realtime_transport_tickets\".\"client_kind\" = 'native'\n          and \"realtime_transport_tickets\".\"origin_hash\" is null\n          and \"realtime_transport_tickets\".\"native_binding_hash\" is not null))\n        and ((\"realtime_transport_tickets\".\"consumed_at\" is null and \"realtime_transport_tickets\".\"connection_id_hash\" is null)\n          or (\"realtime_transport_tickets\".\"consumed_at\" is not null and \"realtime_transport_tickets\".\"connection_id_hash\" is not null))"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.recommendation_observations": {
-      "name": "recommendation_observations",
-      "schema": "",
-      "columns": {
-        "owner_user_id": {
-          "name": "owner_user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "event_id": {
-          "name": "event_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "generation": {
-          "name": "generation",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "retry_at": {
-          "name": "retry_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "gap": {
-          "name": "gap",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "posting": {
-          "name": "posting",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "recommendation_observations_pending_idx": {
-          "name": "recommendation_observations_pending_idx",
-          "columns": [
-            {
-              "expression": "owner_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "generation",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "event_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "recommendation_observations_retry_idx": {
-          "name": "recommendation_observations_retry_idx",
-          "columns": [
-            {
-              "expression": "owner_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "retry_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"recommendation_observations\".\"retry_at\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "recommendation_observations_pilot_fk": {
-          "name": "recommendation_observations_pilot_fk",
-          "tableFrom": "recommendation_observations",
-          "tableTo": "recommendation_pilots",
-          "columnsFrom": ["owner_user_id"],
-          "columnsTo": ["owner_user_id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "recommendation_observations_owner_event_fk": {
-          "name": "recommendation_observations_owner_event_fk",
-          "tableFrom": "recommendation_observations",
-          "tableTo": "memory_events",
-          "columnsFrom": ["owner_user_id", "event_id"],
-          "columnsTo": ["owner_user_id", "id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "recommendation_observations_owner_user_id_event_id_pk": {
-          "name": "recommendation_observations_owner_user_id_event_id_pk",
-          "columns": ["owner_user_id", "event_id"]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.recommendation_pilots": {
-      "name": "recommendation_pilots",
-      "schema": "",
-      "columns": {
-        "preferences": {
-          "name": "preferences",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "owner_user_id": {
-          "name": "owner_user_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "selection": {
-          "name": "selection",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "run_id": {
-          "name": "run_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "generation": {
-          "name": "generation",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 1
-        },
-        "scan_until": {
-          "name": "scan_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cursor": {
-          "name": "cursor",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "seeded": {
-          "name": "seeded",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "recommendation_pilots_owner_user_id_users_id_fk": {
-          "name": "recommendation_pilots_owner_user_id_users_id_fk",
-          "tableFrom": "recommendation_pilots",
-          "tableTo": "users",
-          "columnsFrom": ["owner_user_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.remote_account_links": {
@@ -47778,7 +47636,9 @@
         "claude-code",
         "pi",
         "antigravity-cli",
-        "antigravity-app"
+        "antigravity-app",
+        "grok-build-cli",
+        "grok-build-desktop"
       ]
     },
     "public.sync_change_operation": {

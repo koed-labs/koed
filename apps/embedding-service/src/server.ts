@@ -190,6 +190,9 @@ const handleCapacityIdentity = async (
   }
   const hardwareIdentity = await capacityHardwareIdentity(acceleration);
   const runtimeSettings = {
+    ...(config.runtime.kind === "swift-mlx"
+      ? { modelArtifactSha256: config.modelArtifactSha256 }
+      : {}),
     batchLimit: config.batchLimit,
     embeddingMaxTokens: config.embeddingMaxTokens,
     llamaNCtx: config.llamaNCtx,
@@ -212,7 +215,7 @@ const handleCapacityIdentity = async (
       schemaVersion: 1,
       modelKey: config.modelKey,
       dimensions: config.expectedDimensions,
-      runtimeKind: "llama-server",
+      runtimeKind: config.runtime.kind,
       runtimeVersion: config.runtimeVersion,
       backendClass: acceleration.backend,
       ...hardwareIdentity,
@@ -242,6 +245,7 @@ const handleHealth = (
   return jsonResponse(
     {
       status,
+      runtimeKind: config.runtime.kind,
       modelKey: config.modelKey,
       model: config.modelName,
       dimensions: config.expectedDimensions,
@@ -274,6 +278,13 @@ const handleHealth = (
       queue: runtime.healthQueueSnapshot(),
       ...(exposeConfiguredArtifacts
         ? {
+            ...(config.runtime.kind === "swift-mlx" && status !== "ok"
+              ? {
+                  runtimeIssue:
+                    "Swift MLX is unavailable. Check Metal and verify the installed checkpoint before restarting Koed."
+                }
+              : {}),
+            requestedPolicy: config.embeddingAccelerationPolicy,
             gpuIdleUnloadSeconds:
               embeddingAcceleration?.backend === "cpu"
                 ? 0
@@ -316,22 +327,33 @@ const handleEmbed = async (
         measured_tokens: result.measuredTokens
       }
     });
-    return jsonResponse(result, 200, requestId);
+    return jsonResponse(
+      config.runtime.kind === "swift-mlx"
+        ? { ...result, artifactHash: config.modelArtifactSha256 }
+        : result,
+      200,
+      requestId
+    );
   } catch (error) {
-    const statusCode = error instanceof HttpError ? error.statusCode : 500;
+    // A failed MLX wake or exhausted restart budget is temporary service
+    // unavailability. Preserve input and inference errors while healthy.
+    const statusCode =
+      error instanceof HttpError
+        ? error.statusCode
+        : config.runtime.kind === "swift-mlx" && !runtime.isModelLoaded()
+          ? 503
+          : 500;
     logger.info("embedding request failed", {
       event: event("embedding.embed.failed"),
       http: { status_code: statusCode, duration_ms: elapsedMs(started) },
       error: errorType(error)
     });
     throw new HttpError(
-      error instanceof HttpError && error.statusCode === 503 ? 503 : 500,
-      error instanceof HttpError && error.statusCode === 503
+      statusCode === 503 ? 503 : 500,
+      statusCode === 503
         ? "embedding service is temporarily unavailable"
         : "embedding request failed",
-      error instanceof HttpError && error.statusCode === 503
-        ? "embedding_unavailable"
-        : "embedding_runtime_error"
+      statusCode === 503 ? "embedding_unavailable" : "embedding_runtime_error"
     );
   }
 };

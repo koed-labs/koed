@@ -1,5 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertLoopbackUrl } from "./isolation.js";
 
@@ -37,6 +41,10 @@ export interface ProductApiHandle {
 interface ProductApiChildMessage {
   type: "listening" | "closed" | "startup-error";
   url?: string;
+  startupCode?:
+    | "native_dependency_unavailable"
+    | "module_unavailable"
+    | "startup_failed";
 }
 
 export interface StartProductApiProcessOptions {
@@ -53,7 +61,18 @@ export interface StartProductApiProcessOptions {
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 10_000;
+// Graceful exit and forced exit are separately bounded; scope cleanup must
+// contain both phases and the private-home removal that follows confirmation.
+export const PRODUCT_API_CLEANUP_TIMEOUT_MS =
+  DEFAULT_CLOSE_TIMEOUT_MS * 2 + 1_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
+const MAX_LOCAL_RATE_LIMIT_WAIT_MS = 60_000;
+
+class ProductApiLocalRateLimitError extends Error {
+  constructor(readonly retryAfterMs: number) {
+    super("Koed API returned HTTP 429");
+  }
+}
 
 // This is deliberately explicit. A benchmark trial cannot smuggle the
 // coordinator's environment into the API process by adding arbitrary keys.
@@ -188,18 +207,62 @@ export const startProductApiProcess = async (
     );
   }
   const spawnChild = options.spawnChild ?? spawn;
-  const child = spawnChild(process.execPath, [childFile], {
-    env: allowlistedProductApiEnvironment(options.environment),
-    shell: false,
-    stdio: ["ignore", "ignore", "ignore", "ipc"],
-    windowsHide: true
-  });
+  const koedHome = await mkdtemp(path.join(os.tmpdir(), "koed-replay-api-"));
+  try {
+    await chmod(koedHome, 0o700);
+    if (options.signal?.aborted)
+      throw new Error("Product API startup was cancelled");
+  } catch (error) {
+    await rm(koedHome, { recursive: true, force: true });
+    throw error;
+  }
+  let child: ChildProcess;
+  try {
+    child = spawnChild(process.execPath, [childFile], {
+      env: allowlistedProductApiEnvironment({
+        ...options.environment,
+        KOED_HOME: koedHome
+      }),
+      shell: false,
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      windowsHide: true
+    });
+  } catch (error) {
+    // These Node argument failures occur before a child is created. Unknown
+    // launch failures retain the private home until ownership can be resolved.
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      typeof error.code === "string" &&
+      [
+        "ERR_INVALID_ARG_TYPE",
+        "ERR_INVALID_ARG_VALUE",
+        "ERR_OUT_OF_RANGE"
+      ].includes(error.code)
+    )
+      await rm(koedHome, { recursive: true, force: true });
+    throw error;
+  }
   // Keep post-readiness process errors from becoming uncaught exceptions. They
   // are represented by failed requests or the close attestation, never logs.
   child.on("error", () => undefined);
   const pid = child.pid;
   if (pid === undefined) {
-    child.kill("SIGTERM");
+    const exited = waitForExit(child);
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* The close event remains the proof. */
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), closeTimeoutMs);
+    });
+    const result = await Promise.race([exited, timeout]);
+    if (timer) clearTimeout(timer);
+    if (!result) throw new Error("Koed API launch cleanup is unconfirmed");
+    await rm(koedHome, { recursive: true, force: true });
     throw new Error("Koed API subprocess did not receive a PID");
   }
 
@@ -212,6 +275,7 @@ export const startProductApiProcess = async (
     options.signal?.removeEventListener("abort", lifecycleAbort);
     closePromise = (async () => {
       if (child.exitCode !== null || child.signalCode !== null) {
+        await rm(koedHome, { recursive: true, force: true });
         return {
           pid,
           graceful: false,
@@ -243,6 +307,7 @@ export const startProductApiProcess = async (
         }
       }
       if (timer) clearTimeout(timer);
+      await rm(koedHome, { recursive: true, force: true });
       return {
         pid,
         graceful: graceful && !forced && result.exitCode === 0,
@@ -276,7 +341,16 @@ export const startProductApiProcess = async (
         finish(new Error("Koed API subprocess failed to start"));
       const message = (value: unknown) => {
         const event = value as ProductApiChildMessage;
-        if (event?.type === "startup-error") fail();
+        if (event?.type === "startup-error") {
+          const code = event.startupCode;
+          if (
+            code === "native_dependency_unavailable" ||
+            code === "module_unavailable" ||
+            code === "startup_failed"
+          )
+            finish(new Error(`Koed API startup failed (${code})`));
+          else fail();
+        }
         if (event?.type === "listening" && event.url)
           finish(undefined, event.url);
       };
@@ -327,6 +401,20 @@ export const startProductApiProcess = async (
         });
         const body = await readBoundedJson(response, maxResponseBytes);
         if (!response.ok) {
+          if (
+            response.status === 429 &&
+            response.headers.get("x-koed-rate-limit-source") === "local"
+          ) {
+            const retryAfter = response.headers.get("retry-after");
+            const seconds =
+              retryAfter !== null && /^\d+$/u.test(retryAfter)
+                ? Number(retryAfter)
+                : 0;
+            const waitMs = seconds * 1000;
+            if (waitMs > 0 && waitMs <= MAX_LOCAL_RATE_LIMIT_WAIT_MS) {
+              throw new ProductApiLocalRateLimitError(waitMs);
+            }
+          }
           throw new Error(`Koed API returned HTTP ${response.status}`);
         }
         return body;
@@ -335,8 +423,21 @@ export const startProductApiProcess = async (
         input.signal?.removeEventListener("abort", cancel);
       }
     };
-    const request = (input: ProductApiRequest) =>
-      requestWithTimeout(input, requestTimeoutMs);
+    const request = async (input: ProductApiRequest) => {
+      const signal =
+        input.signal && options.signal
+          ? AbortSignal.any([input.signal, options.signal])
+          : (input.signal ?? options.signal);
+      const cancellable = { ...input, signal };
+      try {
+        return await requestWithTimeout(cancellable, requestTimeoutMs);
+      } catch (error) {
+        if (!(error instanceof ProductApiLocalRateLimitError)) throw error;
+        // Koed's local rate limiter runs before the route can mutate data.
+        await sleep(error.retryAfterMs, undefined, { signal });
+        return requestWithTimeout(cancellable, requestTimeoutMs);
+      }
+    };
 
     // Listening is not readiness: wait until the production probe succeeds.
     while (true) {

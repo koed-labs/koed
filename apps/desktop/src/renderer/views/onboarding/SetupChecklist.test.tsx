@@ -507,12 +507,15 @@ describe("SetupChecklist", () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
-  it.each(singleClientCases)(
-    "completes single-client onboarding for $label",
+  it.each([
+    ...singleClientCases,
+    { id: "claude", label: "Claude Code", command: "repair_claude" } as const
+  ])(
+    "completes single-client onboarding for $label with $command",
     async ({ id, label, command }) => {
       const configured = new Set<ClientId>();
-      const status = () =>
-        statusWithClientProfiles({
+      const status = () => {
+        const current = statusWithClientProfiles({
           codex: configured.has("codex") ? "healthy" : "not_configured",
           claude: configured.has("claude") ? "healthy" : "not_configured",
           pi: configured.has("pi") ? "healthy" : "not_configured",
@@ -523,6 +526,14 @@ describe("SetupChecklist", () => {
             ? "healthy"
             : "not_configured"
         });
+        if (command === "repair_claude" && !configured.has(id))
+          current.claudeCode = {
+            state: "needs_attention",
+            configured: false,
+            details: { mcpEntryConflict: true, mcpName: "custom-koed" }
+          };
+        return current;
+      };
       const onComplete = vi.fn();
       const invoke = vi.fn(
         async (receivedCommand: string, args?: Record<string, unknown>) => {
@@ -573,6 +584,15 @@ describe("SetupChecklist", () => {
           'input[type="checkbox"]'
         )
       ][singleClientCases.findIndex((item) => item.id === id)];
+      if (command === "repair_claude") {
+        expect(
+          container.querySelector(".koed-setup-footer")?.previousElementSibling
+            ?.textContent
+        ).toBe("This will replace any existing koed MCP installations");
+        expect(
+          container.querySelector(".koed-client-grid")?.textContent
+        ).not.toContain("MCP Server entry");
+      }
       await act(async () => checkbox!.click());
       await act(async () =>
         [...container.querySelectorAll("button")]
@@ -583,7 +603,10 @@ describe("SetupChecklist", () => {
         expect(container.textContent).toContain(`${label}: ready`)
       );
       expect(invoke).toHaveBeenCalledWith(command, {
-        operatorConsented: true
+        operatorConsented: true,
+        ...(command === "repair_claude"
+          ? { replaceMcpEntryNamed: "custom-koed" }
+          : {})
       });
       await act(async () =>
         [...container.querySelectorAll("button")]

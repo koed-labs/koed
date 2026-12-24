@@ -4,8 +4,10 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import {
-  renderCodexBlock,
-  stripReorderedCodexBlock
+  appendCodexBlock,
+  stripOrphanedCodexHooks,
+  stripReorderedCodexBlock,
+  stripUnmarkedCodexBlock
 } from "../packages/koed-server/src/codex-config-block.mjs";
 
 const repoRoot = process.cwd();
@@ -154,10 +156,15 @@ const existing = existsSync(codexConfigPath)
   ? readFileSync(codexConfigPath, "utf8")
   : "";
 const config = { nodeCommand, mcpName, mcpCliPath, captureHookPath, koedHome };
-const withoutPrevious = stripOwnedBlock(
-  mode === "remove" ? existing : stripReorderedCodexBlock(existing, config)
+const stripped = stripOwnedBlock(
+  mode === "remove"
+    ? stripOrphanedCodexHooks(existing, mcpName)
+    : stripReorderedCodexBlock(existing, config)
 );
-const koedBlock = renderCodexBlock(config);
+const withoutPrevious =
+  mode === "configure" && process.env.KOED_ONBOARDING_DEFER_HISTORY === "1"
+    ? stripUnmarkedCodexBlock(stripped, mcpName)
+    : stripped;
 const existingInstructions = existsSync(codexInstructionsPath)
   ? readFileSync(codexInstructionsPath, "utf8")
   : "";
@@ -170,7 +177,7 @@ const nextInstructions =
 const nextConfig =
   mode === "remove"
     ? withoutPrevious
-    : `${withoutPrevious.trimEnd()}\n\n${koedBlock}`;
+    : appendCodexBlock(withoutPrevious, config);
 if (mode === "check") {
   if (existing !== nextConfig || existingInstructions !== nextInstructions) {
     console.error(

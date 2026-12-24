@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { toolChoiceCases } from "./cases.js";
 import {
   scoreToolChoiceRun,
+  toolChoiceMethodVersion,
   summarizeToolChoiceBenchmark,
   type ToolChoiceRunInput
 } from "./benchmark.js";
@@ -12,7 +13,8 @@ const usage = [
   "  pnpm --filter @koed-labs/evals eval:tool-choice -- --score <runs.json> [--out <report.json>]",
   "",
   "The score input is a JSON array of run records:",
-  '[{"caseId":"project-prior-decision","runIndex":0,"calls":[{"toolName":"memory_answer","arguments":{"search_domain":"project","response_detail":"answer_only","include_evidence":false}}],"finalResponse":"..."}]'
+  `[{"methodVersion":"${toolChoiceMethodVersion}","caseId":"project-prior-decision","runIndex":0,"calls":[{"toolName":"memory_answer","arguments":{"search_domain":"project","response_detail":"answer_only","include_evidence":false}}],"finalResponse":"..."}]`,
+  "Historical or unversioned records must be scored with their original benchmark method; do not relabel them."
 ].join("\n");
 
 const args = process.argv.slice(2);
@@ -26,6 +28,7 @@ const listCases = (): void => {
   console.log(
     JSON.stringify(
       toolChoiceCases.map((benchmarkCase) => ({
+        methodVersion: toolChoiceMethodVersion,
         id: benchmarkCase.id,
         prompt: benchmarkCase.prompt,
         runs: benchmarkCase.runs,

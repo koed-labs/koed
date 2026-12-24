@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, realpath } from "node:fs/promises";
 import http from "node:http";
+import { isIP } from "node:net";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { addAbortSignal, Readable } from "node:stream";
 import {
   createMcpHandler,
   validateHostHeader,
@@ -13,7 +15,8 @@ import {
   KOED_MCP_PROTOCOL_VERSION,
   LOCAL_AI_RUNTIME_DEFAULT_MAX_ACTIVE_ANSWERS,
   LOCAL_AI_RUNTIME_MAX_BODY_BYTES,
-  LocalAiRuntimeClient
+  LocalAiRuntimeClient,
+  type KoedMcpRuntimeClient
 } from "@koed-labs/mcp-server/runtime-contracts";
 import {
   BridgeTelemetryCollector,
@@ -85,7 +88,79 @@ export interface TrialBridgeIdentity {
   condition: MemoryReplayCondition;
 }
 
+export interface BenchmarkNativeConversationReference {
+  externalSessionId: string;
+  sourceRuntime: "codex-cli";
+}
+
+const nativeConversationReference = (
+  body: Uint8Array | undefined
+): BenchmarkNativeConversationReference | undefined => {
+  if (!body) return undefined;
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(Buffer.from(body).toString("utf8"));
+  } catch {
+    throw Object.assign(new Error("Invalid MCP request JSON"), { status: 400 });
+  }
+  if (Array.isArray(envelope))
+    throw Object.assign(new Error("Batch MCP requests are not supported"), {
+      status: 400
+    });
+  if (
+    !envelope ||
+    typeof envelope !== "object" ||
+    (envelope as Record<string, unknown>).method !== "tools/call"
+  )
+    return undefined;
+  const params = (envelope as { params?: unknown }).params;
+  const metadata =
+    params && typeof params === "object" && !Array.isArray(params)
+      ? (params as Record<string, unknown>)._meta
+      : undefined;
+  const id =
+    metadata && typeof metadata === "object" && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>).threadId
+      : undefined;
+  if (
+    typeof id !== "string" ||
+    id.trim().length === 0 ||
+    id.length > 4096 ||
+    id.includes("\0")
+  )
+    throw Object.assign(
+      new Error(
+        "Benchmark MCP calls require a valid native Codex Conversation ID"
+      ),
+      { status: 400 }
+    );
+  return { externalSessionId: id, sourceRuntime: "codex-cli" };
+};
+
+const awaitRegistration = async <T>(
+  pending: Promise<T>,
+  signal: AbortSignal
+): Promise<T> => {
+  signal.throwIfAborted();
+  let abort: () => void = () => undefined;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = () =>
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("Native Conversation registration cancelled")
+      );
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([pending, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+};
+
 const privateIpv4 = (value: string): boolean => {
+  if (isIP(value) !== 4) return false;
   const octets = value.split(".").map(Number);
   if (
     octets.length !== 4 ||
@@ -99,7 +174,15 @@ const privateIpv4 = (value: string): boolean => {
   );
 };
 
-export const resolveDockerBridgeHost = (): string => "host.docker.internal";
+export const resolveDockerBridgeHost = (
+  value = "host.docker.internal"
+): string => {
+  if (value !== "host.docker.internal" && !privateIpv4(value))
+    throw new Error(
+      "Docker benchmark bridge host must be private IPv4 or host.docker.internal"
+    );
+  return value;
+};
 
 class TrialCredential {
   constructor(readonly identity: TrialBridgeIdentity) {}
@@ -183,9 +266,51 @@ export const isBenchmarkDockerPeer = (address: string): boolean => {
   return octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31;
 };
 
+const EVIDENCE_RUNNING_LIMIT = 2;
+const EVIDENCE_QUEUED_LIMIT = 8;
+const bridgeBusy = () =>
+  Object.assign(new Error("Bridge request limit reached"), { status: 429 });
+
+const evidenceScheduler = () => {
+  let active = 0;
+  const pending = new Set<() => void>();
+  const release = () => {
+    const wake = pending.values().next().value;
+    if (wake) wake();
+    else active--;
+  };
+  return async (signal: AbortSignal): Promise<() => void> => {
+    signal.throwIfAborted();
+    if (active < EVIDENCE_RUNNING_LIMIT) active++;
+    else {
+      if (pending.size >= EVIDENCE_QUEUED_LIMIT) throw bridgeBusy();
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          pending.delete(wake);
+          signal.removeEventListener("abort", abort);
+          resolve();
+        };
+        const abort = () => {
+          pending.delete(wake);
+          reject(
+            new Error("Evidence request aborted while queued", {
+              cause: signal.reason
+            })
+          );
+        };
+        pending.add(wake);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    }
+    return release;
+  };
+};
+
 export const startBenchmarkBridge = async ({
   runtimeClient,
   projectCwd,
+  callerConversation,
+  nativeConversationRegistrar,
   trialWorkspaceRoot,
   identity,
   host = "127.0.0.1",
@@ -200,6 +325,10 @@ export const startBenchmarkBridge = async ({
 }: {
   runtimeClient: LocalAiRuntimeClient;
   projectCwd: string;
+  callerConversation?: { sessionId: string };
+  nativeConversationRegistrar?: (
+    reference: BenchmarkNativeConversationReference
+  ) => Promise<BenchmarkNativeConversationReference>;
   trialWorkspaceRoot: string;
   identity: TrialBridgeIdentity;
   host?: string;
@@ -267,17 +396,8 @@ export const startBenchmarkBridge = async ({
     throw new Error("Docker-accessible bridge controls its own bind address");
   }
   const containerHost = dockerAccess
-    ? (dockerHost ?? resolveDockerBridgeHost())
+    ? resolveDockerBridgeHost(dockerHost)
     : null;
-  if (
-    containerHost &&
-    containerHost !== "host.docker.internal" &&
-    !privateIpv4(containerHost)
-  ) {
-    throw new Error(
-      "Docker benchmark bridge host must be private IPv4 or host.docker.internal"
-    );
-  }
   const bindHost = dockerAccess ? "0.0.0.0" : host;
   const loopbackHost = bindHost === "127.0.0.1" || bindHost === "::1";
   if (!loopbackHost && !dockerAccess && isolatedInterfaceAddress !== bindHost) {
@@ -299,21 +419,55 @@ export const startBenchmarkBridge = async ({
   }
   const credential = new TrialCredential(Object.freeze({ ...identity }));
   const telemetry = new BridgeTelemetryCollector();
+  // Harbor's task container uses /app for this trial's canonical Project.
+  // Translate only that exact alias, leaving all other recall constraints intact.
+  const resolveTrialProject = (input: Record<string, unknown>) =>
+    dockerAccess && input.project_id === "/app"
+      ? { ...input, project_id: canonicalProject }
+      : input;
+  const trialRuntimeClient: KoedMcpRuntimeClient = {
+    capabilities: (...args) => runtimeClient.capabilities(...args),
+    callTool: (name, input, ...args) =>
+      runtimeClient.callTool(
+        name,
+        name === "memory_answer" ? resolveTrialProject(input) : input,
+        ...args
+      ),
+    startMemoryAnswerTask: (input, ...args) =>
+      runtimeClient.startMemoryAnswerTask(resolveTrialProject(input), ...args),
+    getMemoryAnswerTask: (...args) =>
+      runtimeClient.getMemoryAnswerTask(...args),
+    cancelMemoryAnswerTask: (...args) =>
+      runtimeClient.cancelMemoryAnswerTask(...args)
+  };
+  const invocationConversation = new AsyncLocalStorage<
+    BenchmarkNativeConversationReference | undefined
+  >();
   const handler = createMcpHandler(
     (requestContext) =>
       createKoedMcpServer(requestContext, {
-        runtimeClient,
+        runtimeClient: trialRuntimeClient,
         callerContextResolver: ({ defaultContext }) => {
           if (defaultContext.protocolVersion !== KOED_MCP_PROTOCOL_VERSION) {
             throw new Error("Benchmark bridge requires MCP 2026-07-28");
           }
-          return { ...defaultContext, cwd: canonicalProject };
+          return {
+            ...defaultContext,
+            cwd: canonicalProject,
+            ...(invocationConversation.getStore()
+              ? { conversation: invocationConversation.getStore() }
+              : callerConversation
+                ? { conversation: callerConversation }
+                : {})
+          };
         }
       }),
     { legacy: "reject" }
   );
   let expectedOrigin = "";
   const activeRequests = new Set<AbortController>();
+  const waitForEvidence = evidenceScheduler();
+  let activeSynthesis = 0;
   const server = http.createServer((request, response) => {
     void (async () => {
       if (
@@ -354,7 +508,10 @@ export const startBenchmarkBridge = async ({
         response.end(JSON.stringify({ error: "Invalid trial credential" }));
         return;
       }
-      if (activeRequests.size >= maxActiveRequests) {
+      if (
+        activeRequests.size >=
+        maxActiveRequests + EVIDENCE_RUNNING_LIMIT + EVIDENCE_QUEUED_LIMIT
+      ) {
         response.writeHead(429, {
           "content-type": "application/json",
           "retry-after": "1"
@@ -368,8 +525,47 @@ export const startBenchmarkBridge = async ({
       timeout.unref();
       request.once("aborted", () => abort.abort());
       response.once("close", () => abort.abort());
+      let release: (() => void) | undefined;
       try {
-        const body = await readBoundedBody(request);
+        const body = await readBoundedBody(
+          addAbortSignal(abort.signal, request)
+        );
+        const descriptor = telemetry.describe(body);
+        if (descriptor?.evidenceRead) {
+          release = await waitForEvidence(abort.signal);
+        } else {
+          if (activeSynthesis >= maxActiveRequests) throw bridgeBusy();
+          activeSynthesis++;
+          release = () => {
+            activeSynthesis--;
+          };
+        }
+        abort.signal.throwIfAborted();
+        if (!credential.authorize(request.headers.authorization, now())) {
+          throw Object.assign(new Error("Invalid trial credential"), {
+            status: 401
+          });
+        }
+        let conversation: BenchmarkNativeConversationReference | undefined;
+        if (nativeConversationRegistrar) {
+          const reference = nativeConversationReference(body);
+          if (reference) {
+            abort.signal.throwIfAborted();
+            const registered = await awaitRegistration(
+              nativeConversationRegistrar({ ...reference }),
+              abort.signal
+            );
+            abort.signal.throwIfAborted();
+            if (
+              registered?.externalSessionId !== reference.externalSessionId ||
+              registered.sourceRuntime !== reference.sourceRuntime
+            )
+              throw new Error(
+                "Registered native Conversation does not match the MCP request"
+              );
+            conversation = { ...reference };
+          }
+        }
         if (!request.url?.startsWith("/")) {
           throw Object.assign(
             new Error("Absolute-form request targets are not allowed"),
@@ -391,10 +587,11 @@ export const startBenchmarkBridge = async ({
           body: body ? Buffer.from(body).toString("utf8") : undefined,
           signal: abort.signal
         });
-        const descriptor = telemetry.describe(body);
         let bridgeResponse: Response | undefined;
         try {
-          bridgeResponse = await handler.fetch(webRequest, { authInfo });
+          bridgeResponse = await invocationConversation.run(conversation, () =>
+            handler.fetch(webRequest, { authInfo })
+          );
         } catch (error) {
           await telemetry.complete(descriptor, undefined, true);
           throw error;
@@ -403,8 +600,13 @@ export const startBenchmarkBridge = async ({
         await writeResponse(bridgeResponse, response);
       } catch (error) {
         if (!response.headersSent) {
-          const status = (error as { status?: number }).status ?? 500;
-          response.writeHead(status, { "content-type": "application/json" });
+          const status =
+            (error as { status?: number }).status ??
+            (abort.signal.aborted ? 408 : 500);
+          response.writeHead(status, {
+            "content-type": "application/json",
+            ...(status === 429 ? { "retry-after": "1" } : {})
+          });
           response.end(
             JSON.stringify({
               error:
@@ -417,6 +619,7 @@ export const startBenchmarkBridge = async ({
           response.destroy(error as Error);
         }
       } finally {
+        release?.();
         clearTimeout(timeout);
         activeRequests.delete(abort);
       }

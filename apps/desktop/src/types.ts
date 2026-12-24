@@ -84,11 +84,13 @@ export interface KoedServerStatus {
   // while it is stopped or restarting. Its AI Client entries are not an
   // inspection, so they say nothing about the clients' health.
   diagnostic?: true;
+  updateRecoveryPending?: true;
   lifecycle?: {
     state: "running" | "starting" | "stopped" | "unavailable";
     message: string;
     epoch?: string;
     pid?: number;
+    desktopDaemon?: boolean;
   };
   koedHome: string;
   generatedAt: string;
@@ -111,6 +113,7 @@ export interface KoedServerStatus {
   claudeCode?: ComponentStatus & { configured: boolean; detected?: boolean };
   pi?: ComponentStatus & { configured: boolean; detected?: boolean };
   antigravity?: ComponentStatus & { configured: boolean; detected?: boolean };
+  grokBuild?: import("@koed-labs/server").GrokBuildReport;
   antigravityApp?: ComponentStatus & { configured: boolean; detected: boolean };
   aiClients?: Record<string, AiClientReadiness>;
   aiClientInstances?: Record<string, AiClientReadiness>;

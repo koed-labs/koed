@@ -58,8 +58,8 @@ const paths = (root: string): KoedServerPaths => ({
   repoRoot: root
 });
 
-const spawnResult = (status = 0, stderr = "") =>
-  ({ stdout: "", stderr, status, signal: null, pid: 1, output: [] }) as never;
+const spawnResult = (status = 0, stderr = "", stdout = "") =>
+  ({ stdout, stderr, status, signal: null, pid: 1, output: [] }) as never;
 
 afterEach(() => {
   for (const path of temps.splice(0)) {
@@ -170,6 +170,35 @@ describe("local Postgres runtime", () => {
     expect(status.action).toContain("KOED_POSTGRES_BIN_DIR");
   });
 
+  it.each([false, true])(
+    "refuses to recreate a missing or replaced migration database (cluster present=%s)",
+    (present) => {
+      const root = tempDir();
+      const calls: string[] = [];
+      if (present) {
+        mkdirSync(paths(root).postgresDataDir, { recursive: true });
+        writeFileSync(resolve(paths(root).postgresDataDir, "PG_VERSION"), "17");
+      }
+      const result = startLocalPostgresRuntime(
+        paths(root),
+        {},
+        {
+          migrationDatabase: "a".repeat(64),
+          existsSync: (path) => present || !String(path).endsWith("PG_VERSION"),
+          spawnSync: (_command, args) => {
+            calls.push(args.join(" "));
+            return spawnResult();
+          }
+        }
+      );
+      expect(result.ok).toBe(false);
+      expect(result.status.message).toContain("verified for the MLX switch");
+      expect(calls.join(" ")).not.toContain("CREATE DATABASE");
+      if (present) expect(calls.join(" ")).toContain("pg_control_system");
+      else expect(calls).toEqual([]);
+    }
+  );
+
   it("initializes, starts, creates database, and enables pgvector", () => {
     const root = tempDir();
     const bin = resolve(root, "bin");
@@ -178,7 +207,11 @@ describe("local Postgres runtime", () => {
 
     const result = startLocalPostgresRuntime(
       paths(root),
-      { KOED_POSTGRES_BIN_DIR: bin, POSTGRES_PASSWORD: "secret" },
+      {
+        KOED_POSTGRES_BIN_DIR: bin,
+        POSTGRES_PASSWORD: "secret",
+        PGOPTIONS: "-cdefault_toast_compression=pglz"
+      },
       {
         existsSync: (filePath) => !String(filePath).endsWith("PG_VERSION"),
         spawnSync: (command, args) => {
@@ -222,6 +255,41 @@ describe("local Postgres runtime", () => {
     );
     expect(result.status.paths).not.toHaveProperty("password");
   });
+
+  it.each([
+    [
+      "supported with server defaults",
+      0,
+      "default",
+      "-cdefault_toast_compression=lz4"
+    ],
+    ["unsupported by the server", 1, "default", null],
+    ["configured by the Operator", 0, "configuration file", null],
+    ["configured for the database", 0, "database", null]
+  ] as const)(
+    "selects bundled connection compression when %s",
+    (_, status, source, options) => {
+      const root = tempDir();
+      const result = startLocalPostgresRuntime(
+        paths(root),
+        {
+          KOED_POSTGRES_BIN_DIR: resolve(root, "bin"),
+          POSTGRES_PASSWORD: "secret"
+        },
+        {
+          existsSync: () => true,
+          spawnSync: (_, args) =>
+            args.includes("SET default_toast_compression = 'lz4'")
+              ? spawnResult(status, "", source + "\n")
+              : spawnResult()
+        }
+      );
+      expect(result.ok).toBe(true);
+      expect(
+        new URL(result.env.DATABASE_URL!).searchParams.get("options")
+      ).toBe(options);
+    }
+  );
 
   it("reports running status when pg_ctl status succeeds", () => {
     const root = tempDir();

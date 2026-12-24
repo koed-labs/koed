@@ -414,6 +414,7 @@ const closeServer = (server: Server): Promise<void> =>
   new Promise((resolveClose) => server.close(() => resolveClose()));
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const path of temps.splice(0)) {
     rmSync(path, { recursive: true, force: true });
@@ -965,6 +966,59 @@ describe("start supervisor", () => {
     expect(live.listenerCount("error")).toBe(0);
   });
 
+  it.each(["ready", "exit"])(
+    "waits for worker initialization before publishing a healthy PID (%s)",
+    async (outcome) => {
+      const root = tempDir();
+      const worker = controlledChild(123);
+      const disconnect = vi.fn();
+      const shutdown = cleanShutdownAfterReady();
+      const onReady = vi.fn(shutdown.onReady);
+      const collectStatus = vi.fn(async () => healthyStatus(root));
+      const running = startKoedServer({
+        signal: shutdown.signal,
+        onReady,
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_DEPENDENCY_MODE: "external",
+          DATABASE_URL: "postgres://operator/db",
+          REDIS_URL: "redis://operator:6379",
+          EMBEDDING_SERVICE_URL: "http://operator:8000",
+          MEMORY_API_TOKEN: "test-runtime-token"
+        },
+        spawnSync: () => spawnResult(),
+        spawn: (_command, args, options) => {
+          if (!args[0]?.endsWith("apps/worker/dist/index.js")) return child(42);
+          expect(options?.env?.KOED_WORKER_READY_IPC).toBe("1");
+          expect(options?.stdio).toContain("ipc");
+          const process = Object.assign(worker.process as EventEmitter, {
+            connected: true,
+            disconnect
+          });
+          setImmediate(() => {
+            if (outcome === "exit") worker.exit(1);
+            else process.emit("message", "koed.worker.ready");
+          });
+          return worker.process;
+        },
+        collectStatus
+      });
+      if (outcome === "exit") {
+        await expect(running).rejects.toThrow(
+          "Essential managed child worker exited"
+        );
+        expect(onReady).not.toHaveBeenCalled();
+        expect(collectStatus).toHaveBeenCalledTimes(1);
+      } else {
+        await running;
+        expect(disconnect).toHaveBeenCalledOnce();
+        expect(onReady).toHaveBeenCalledOnce();
+        expect(collectStatus).toHaveBeenCalledTimes(2);
+      }
+    }
+  );
+
   it.each(["api", "worker", "stop"])(
     "interrupts a blocked startup probe on %s failure or stop and releases ownership",
     async (failure) => {
@@ -1387,6 +1441,9 @@ describe("start supervisor", () => {
   ])(
     "starts bundled-local native Postgres and Embedding Service without Docker (resource profile $profile)",
     async ({ threadOverride, profile, saved, threads, nice, poll }) => {
+      // The fixture controls the saved and file ranges. The workspace .env
+      // loaded by pnpm verify can also set an empty process override.
+      vi.stubEnv("MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS", undefined);
       const root = tempDir();
       const resources = createNativeResources(root);
       if (saved) {
@@ -1584,8 +1641,13 @@ describe("start supervisor", () => {
           "API_HOST_PORT=23300",
           "POSTGRES_HOST_PORT=25432",
           "EMBEDDING_SERVICE_HOST_PORT=23800",
+          "EMBEDDING_MODEL_KEY=",
           "EMBEDDING_LLAMA_EMBEDDING_SERVER_PORT=28080",
           "KOED_EMBEDDING_ACCELERATION=metal",
+          "KOED_LOCAL_GGUF_EPOCH=unverified",
+          "KOED_LOCAL_MLX_EPOCH=unverified",
+          "KOED_LOCAL_EMBEDDING_SELECTION=unverified",
+          "KOED_LOCAL_MLX_SELECTION=unverified",
           "WORKER_KOED_EMBEDDING_POOL_KEY=local-metal-pool",
           `EMBEDDING_LLAMA_SERVER_BINARY=${spellBinaryPath(resources.llamaServer)}`,
           ""
@@ -1655,9 +1717,16 @@ describe("start supervisor", () => {
         resolve(modelsDir, "Qwen3-Embedding-0.6B-Q8_0.gguf")
       );
       expect(spawned[0]?.env?.EMBEDDING_SERVICE_PORT).toBe("23800");
+      expect(spawned[0]?.env?.MODEL_KEY).toBe("qwen3-0.6b");
       expect(spawned[0]?.env?.LLAMA_EMBEDDING_SERVER_PORT).toBe("28080");
       expect(spawned[0]?.env?.KOED_ENV_PATH).toBe(envPath);
       expect(spawned[0]?.env?.LLAMA_SERVER_BINARY).toBe(resources.llamaServer);
+      for (const { env } of spawned) {
+        expect(env?.KOED_LOCAL_GGUF_EPOCH).toBeUndefined();
+        expect(env?.KOED_LOCAL_MLX_EPOCH).toBeUndefined();
+        expect(env?.KOED_LOCAL_EMBEDDING_SELECTION).toBeUndefined();
+        expect(env?.KOED_LOCAL_MLX_SELECTION).toBeUndefined();
+      }
 
       expect(spawned[0]?.env?.KOED_EMBEDDING_ACCELERATION).toBe("metal");
       expect(spawned.at(-1)?.env?.API_PORT).toBe("23300");
@@ -1685,6 +1754,7 @@ describe("start supervisor", () => {
       expect(worker?.env?.MEMORY_API_TOKEN).toBe(provisionedToken);
       expect(worker?.env?.MEMORY_API_URL).toBe("http://localhost:23300");
       expect(worker?.env?.KOED_EMBEDDING_POOL_KEY).toBe("local-metal-pool");
+      expect(worker?.env?.EMBEDDING_MODEL).toBe("qwen3-0.6b");
       expect(worker?.env?.KOED_ENV_PATH).toBe(envPath);
       const localPorts = JSON.parse(
         readFileSync(resolve(root, "config/local-ports.json"), "utf8")

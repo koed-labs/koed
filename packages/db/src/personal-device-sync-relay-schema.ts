@@ -7,8 +7,8 @@ import {
   timestamp,
   unique,
   uuid
-} from "drizzle-orm/pg-core";
-import { sql } from "drizzle-orm";
+} from "./drizzle-runtime.js";
+import { sql } from "./drizzle-runtime.js";
 import { personalDeviceGroups } from "./schema.js";
 
 const id = () => uuid("id").defaultRandom().primaryKey();

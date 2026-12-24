@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { inspectAccelerationServices } from "./acceleration-health.js";
+import { mlxCheckpointHash, mlxModelKey } from "@koed-labs/shared";
+import {
+  bundledEmbeddingDiagnostics,
+  inspectAccelerationServices
+} from "./acceleration-health.js";
 
 const environment = {
   EMBEDDING_SERVICE_TOKEN: "private-embedding-token",
@@ -23,6 +27,31 @@ const inspect = (
   });
 const response = (body: unknown) => Response.json(body);
 describe("authoritative acceleration health", () => {
+  it("recognizes authenticated Swift MLX on Metal without disclosing device details", async () => {
+    const read = (acceleration: string) =>
+      inspect(
+        vi.fn(async () =>
+          response({
+            status: "ok",
+            authRequired: true,
+            authValid: true,
+            runtimeKind: "swift-mlx",
+            acceleration,
+            device: "private"
+          })
+        )
+      );
+    const result = await read("metal;runtime=swift-mlx");
+    expect(result.embedding).toEqual({
+      state: "ready",
+      backend: "metal",
+      runtimeKind: "swift-mlx",
+      fallbackReason: null
+    });
+    expect(
+      (await read("cpu;runtime=llama.cpp;n-gpu-layers=0")).embedding.state
+    ).toBe("unavailable");
+  });
   it.each(["switching", "recovering", "failed"])(
     "does not claim Privacy readiness while %s",
     async (switchState) => {
@@ -183,5 +212,96 @@ describe("authoritative acceleration health", () => {
         .state
     ).toBe("unavailable");
     expect((await inspect(fetcher)).embedding.backend).toBeNull();
+  });
+});
+
+describe("bundled embedding diagnostics", () => {
+  const valid = {
+    status: "ok",
+    authRequired: true,
+    authValid: true,
+    modelKey: mlxModelKey,
+    dimensions: 1024,
+    artifactHash: mlxCheckpointHash,
+    runtimeKind: "swift-mlx",
+    acceleration: "metal;runtime=swift-mlx",
+    requestedPolicy: "auto",
+    gpuIdleUnloadSeconds: 300,
+    device: "private hardware name",
+    runtimeIssue: "private problem"
+  };
+  it.each([
+    ["swift-mlx", "metal;runtime=swift-mlx", "metal", 300],
+    ["llama-server", "metal;runtime=llama.cpp;n-gpu-layers=all", "metal", 300],
+    ["llama-server", "cpu;runtime=llama.cpp;n-gpu-layers=0", "cpu", 0]
+  ] as const)(
+    "reports %s on %s independently of the requested policy",
+    async (runtimeKind, acceleration, backend, seconds) => {
+      const fetcher = vi.fn(async () =>
+        response({
+          ...valid,
+          runtimeKind,
+          acceleration,
+          gpuIdleUnloadSeconds: seconds,
+          ...(runtimeKind === "llama-server"
+            ? { modelKey: "qwen3-0.6b", artifactHash: "b".repeat(64) }
+            : {})
+        })
+      );
+      const result = await bundledEmbeddingDiagnostics(
+        { KOED_EMBEDDING_PORT: "8123" },
+        "secret",
+        runtimeKind,
+        fetcher
+      );
+      expect(result).toEqual({
+        issue: null,
+        runtimeKind,
+        backend,
+        requestedPolicy: "auto",
+        gpuIdleUnloadSeconds: seconds
+      });
+      expect(fetcher).toHaveBeenCalledWith(
+        "http://127.0.0.1:8123/health",
+        expect.objectContaining({
+          headers: { "x-koed-embedding-token": "secret" },
+          redirect: "error"
+        })
+      );
+    }
+  );
+  it("never exports raw health, claims a failed backend or sends the secret to another host", async () => {
+    const probe = (extra: Record<string, unknown>, status = 200) =>
+      bundledEmbeddingDiagnostics({}, "secret", "swift-mlx", async () =>
+        Response.json({ ...valid, ...extra }, { status })
+      );
+    expect(await probe({ authValid: false })).toBeNull();
+    expect(await probe({ artifactHash: "changed" })).toMatchObject({
+      issue: "mismatch"
+    });
+    expect(
+      await probe({ acceleration: "cpu;runtime=llama.cpp;n-gpu-layers=0" })
+    ).toMatchObject({ issue: "mismatch" });
+    expect(
+      await probe({ status: "loading", requestedPolicy: "raw" }, 503)
+    ).toEqual({
+      issue: "unavailable",
+      runtimeKind: "swift-mlx",
+      gpuIdleUnloadSeconds: 300
+    });
+    const fetcher = vi.fn();
+    await bundledEmbeddingDiagnostics(
+      { KOED_EMBEDDING_HOST: "other.test" },
+      "secret",
+      "swift-mlx",
+      fetcher
+    );
+    await bundledEmbeddingDiagnostics(
+      { KOED_EMBEDDING_PORT: "3800@other.test" },
+      "secret",
+      "swift-mlx",
+      fetcher
+    );
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });

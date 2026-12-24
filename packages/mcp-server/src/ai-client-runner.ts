@@ -1,6 +1,9 @@
 import { claudeAgentSdkTokenUsage } from "./claude-token-usage.js";
 export { claudeAgentSdkTokenUsage } from "./claude-token-usage.js";
 import fs from "node:fs";
+import { currentProcessExecutionBackend } from "./process-execution.js";
+import { claudeAgentSdkEnvironment } from "./claude-agent-sdk-environment.js";
+export { claudeAgentSdkEnvironment } from "./claude-agent-sdk-environment.js";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn as nodeSpawn } from "node:child_process";
@@ -9,6 +12,7 @@ import { promisify } from "node:util";
 import {
   aiClientCapabilityIds,
   antigravityCliSourceAdapter,
+  grokBuildSourceAdapters,
   nodeCliInvocation,
   nodeCliProcessEnvironment,
   sanitizeAiClientDiagnostics,
@@ -48,6 +52,10 @@ import {
   resolveAntigravityMemoryConnection,
   runAntigravityMemoryTask
 } from "./antigravity-memory-runner.js";
+import {
+  discoverGrokBuildModels,
+  runGrokBuildMemoryTask
+} from "./grok-build-memory-runner.js";
 import { AiClientUsageError } from "./ai-client-usage-error.js";
 
 export type AiClientProvider = SupportedMemoryModelDriverId;
@@ -55,7 +63,8 @@ export type AiClientTransport =
   | "app_server"
   | "agent_sdk"
   | "pi_rpc"
-  | "antigravity_cli";
+  | "antigravity_cli"
+  | "grok_build_cli";
 
 export interface AiClientRunConfig {
   provider: AiClientProvider;
@@ -101,13 +110,19 @@ export interface AiClientExecutionIdentity {
   modelProvider?: string;
   modelId?: string;
   transport: AiClientTransport;
-  sourceRuntime: "codex" | "claude-code" | "pi" | "antigravity-cli";
-  sourceKind: "codex" | "claude-code" | "pi" | "antigravity";
+  sourceRuntime:
+    | "codex"
+    | "claude-code"
+    | "pi"
+    | "antigravity-cli"
+    | "grok-build-cli";
+  sourceKind: "codex" | "claude-code" | "pi" | "antigravity" | "grok-build-cli";
   sourceAdapterVersion:
     | "codex-app-server-v1"
     | "claude-agent-sdk-v1"
     | "pi-rpc-v1"
-    | "antigravity-cli-transcript-v1";
+    | "antigravity-cli-transcript-v1"
+    | "grok-build-cli-transcript-v1";
   usageSource: "app_server" | "connector_native";
   connectorClient: AiClientProvider;
 }
@@ -117,17 +132,22 @@ export const aiClientExecutionIdentity = (
   aiClientInstanceId = `${provider}.default`,
   model?: { provider?: string; id?: string }
 ): AiClientExecutionIdentity => {
-  if (provider === "antigravity") {
+  if (provider === "antigravity" || provider === "grok-build") {
+    const adapter =
+      provider === "grok-build"
+        ? grokBuildSourceAdapters.cli
+        : antigravityCliSourceAdapter;
     return {
       provider,
       driverId: provider,
       aiClientInstanceId,
       ...(model?.provider ? { modelProvider: model.provider } : {}),
       ...(model?.id ? { modelId: model.id } : {}),
-      transport: "antigravity_cli",
-      sourceRuntime: antigravityCliSourceAdapter.sourceRuntime,
-      sourceKind: antigravityCliSourceAdapter.sourceKind,
-      sourceAdapterVersion: antigravityCliSourceAdapter.sourceAdapterVersion,
+      transport:
+        provider === "grok-build" ? "grok_build_cli" : "antigravity_cli",
+      sourceRuntime: adapter.sourceRuntime,
+      sourceKind: adapter.sourceKind,
+      sourceAdapterVersion: adapter.sourceAdapterVersion,
       usageSource: "connector_native",
       connectorClient: provider
     };
@@ -636,48 +656,6 @@ export const checkClaudeCodeAvailability = async (
   }
 };
 
-export const claudeAgentSdkEnvironment = (
-  env: NodeJS.ProcessEnv,
-  clientName: string
-): Record<string, string | undefined> => {
-  const allowedNames = [
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "PATH",
-    "SHELL",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "LANG",
-    "LC_ALL",
-    "TERM",
-    "COLORTERM",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "NODE_EXTRA_CA_CERTS"
-  ];
-  return Object.fromEntries([
-    ...allowedNames
-      .map((name) => [name, env[name]] as const)
-      .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
-    ["CLAUDE_AGENT_SDK_CLIENT_APP", `koed/${clientName}`],
-    // SessionStore resume relocates CLAUDE_CONFIG_DIR. Keep the CLI's original
-    // secure-storage identity, including its empty/default Keychain namespace.
-    [
-      "CLAUDE_SECURESTORAGE_CONFIG_DIR",
-      env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR ?? ""
-    ]
-  ]);
-};
-
 export const claudeAgentSdkProcessEnvironment = (
   executablePath: string,
   env: NodeJS.ProcessEnv,
@@ -789,6 +767,9 @@ export const runClaudeAgentSdkTask = async (
 ): Promise<AiClientRunResult> => {
   config.signal?.throwIfAborted();
   if (config.isolatedSummary) rejectUnverifiedClaudeSummary();
+  if (currentProcessExecutionBackend()) {
+    throw new Error("Controlled Claude Agent SDK execution is not supported");
+  }
   const abortController = new AbortController();
   let stream: ReturnType<typeof query> | undefined;
   const abort = () => {
@@ -861,6 +842,7 @@ export const runClaudeAgentSdkTask = async (
     clearTimeout(timer);
     config.signal?.removeEventListener("abort", abort);
   }
+  config.signal?.throwIfAborted();
   if (!resultMessage) {
     throw new Error("Claude Agent SDK completed without a result message");
   }
@@ -971,7 +953,7 @@ const capabilitySupportFor = (
   id: (typeof aiClientCapabilityIds)[keyof typeof aiClientCapabilityIds],
   driver: AiClientProvider
 ): AiClientCapabilityDescriptor["support"] => {
-  if (driver === "antigravity") {
+  if (driver === "antigravity" || driver === "grok-build") {
     return new Set<string>([
       aiClientCapabilityIds.setup,
       aiClientCapabilityIds.check,
@@ -1123,6 +1105,7 @@ const codexDriver: AiClientDriver = {
       prompt,
       {
         appServerBinary: config.executablePath,
+        signal: config.signal,
         model: config.model,
         reasoningEffort: config.reasoningEffort,
         cwd: config.cwd,
@@ -1526,11 +1509,43 @@ const antigravityDriver: AiClientDriver = {
   }
 };
 
+const grokBuildDriver: AiClientDriver = {
+  id: "grok-build",
+  displayName: "Grok Build",
+  runJsonTask: runGrokBuildMemoryTask,
+  async discover(input) {
+    try {
+      const { executablePath, version, models } = await discoverGrokBuildModels(
+        input.environment,
+        input.instanceId
+      );
+      return {
+        installationIdentityHash: installationIdentityHash(executablePath),
+        clientVersion: version,
+        authenticationState: "authenticated",
+        healthState: "healthy",
+        models: [...models].map(([id, efforts]) => ({
+          ...normalizedModelCapability({
+            id,
+            provider: "xai",
+            displayName: id
+          }),
+          fullId: id,
+          supportedReasoningEfforts: ["none", ...efforts]
+        })),
+        capabilities: capabilitiesFor("grok-build", true, false),
+        diagnostics: []
+      };
+    } catch (error) {
+      return aiClientDiscoveryError(input, "grok-build", error);
+    }
+  }
+};
+
 export const aiClientDriverRegistry = new Map<AiClientProvider, AiClientDriver>(
-  [codexDriver, claudeDriver, piDriver, antigravityDriver].map((driver) => [
-    driver.id,
-    driver
-  ])
+  [codexDriver, claudeDriver, piDriver, antigravityDriver, grokBuildDriver].map(
+    (driver) => [driver.id, driver]
+  )
 );
 
 export const aiClientDriverFor = (driverId: string): AiClientDriver => {
@@ -1594,6 +1609,7 @@ export const runAiClientJsonTask = async (
   const result = config.isolatedSummary
     ? await runIsolatedSummary(driver, prompt, config, timeoutMs)
     : await driver.runJsonTask(prompt, config, timeoutMs);
+  config.signal?.throwIfAborted();
   return {
     ...result,
     ...aiClientExecutionIdentity(

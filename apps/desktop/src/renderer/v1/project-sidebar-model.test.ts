@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { conversationClient } from "./conversation/presentation.js";
 import type { DesktopProject } from "../../project-memory-ui.js";
 import type { V1ConversationIntent } from "../../ipc/v1-state-protocol.js";
 import {
@@ -98,6 +99,24 @@ describe("Project sidebar inventory", () => {
     ).toBe("pi");
     expect(source).toEqual(original);
   });
+  it.each([
+    ["grok-build-cli", "Grok Build CLI"],
+    ["grok-build-desktop", "Grok Build Desktop"]
+  ] as const)(
+    "identifies %s without making it a Memory Model",
+    (source, label) => {
+      expect(conversationClient(source)).toEqual({ id: "grok-build", label });
+      const [project] = buildProjectSidebar(
+        [named("Native captures", [thread("grok-session", before, source)])],
+        [],
+        new Map()
+      );
+      expect(project?.conversations[0]).toMatchObject({
+        client: "grok-build",
+        route: { sessionId: "grok-session" }
+      });
+    }
+  );
   it.each(["antigravity-cli", "antigravity-app"])(
     "shows the native %s identity without a managed Conversation",
     (source) => {

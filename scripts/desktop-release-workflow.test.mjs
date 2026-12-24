@@ -15,6 +15,30 @@ test("CI supplies disabled account configuration to release packaging without pr
     { enabled: false }
   );
 });
+test("Desktop packaging receives both seasonal settings in CI, candidates and releases", () => {
+  for (const name of ["ci", "macos-candidate-artifact", "release"]) {
+    const config = parse(readFileSync(`.github/workflows/${name}.yml`, "utf8"));
+    let builds = 0;
+    for (const job of Object.values(config.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.run?.includes("pnpm desktop:package")) continue;
+        builds++;
+        const env = { ...config.env, ...job.env, ...step.env };
+        assert.equal(
+          env.KOED_KIN_CHRISTMAS_ENABLED,
+          "${{ vars.DESKTOP_KIN_CHRISTMAS_ENABLED }}",
+          step.name
+        );
+        assert.equal(
+          env.KOED_KIN_HALLOWEEN_ENABLED,
+          "${{ vars.DESKTOP_KIN_HALLOWEEN_ENABLED }}",
+          step.name
+        );
+      }
+    }
+    assert.ok(builds > 0, `No Desktop packaging step found in ${name}`);
+  }
+});
 test("both Desktop release jobs generate public production config before packaging", () => {
   for (const [name, buildName] of [
     ["signed-desktop-release-assets", "Build signed Desktop artifacts"],

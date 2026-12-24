@@ -124,78 +124,42 @@ const mapWorkflowTokenUsage = (
 
 const validateWorkflowTokenUsageSources = async (
   db: pg.Pool | pg.PoolClient,
-  input: {
-    ownerUserId: string | null;
-    visibility: Visibility;
-    usage: WorkflowTokenUsageInput;
-  }
+  ownerUserId: string,
+  visibility: Visibility,
+  usages: WorkflowTokenUsageInput[]
 ): Promise<void> => {
-  const { usage } = input;
-  if (usage.sessionId) {
-    const session = await db.query<{ id: string }>(
-      `
-        select id
-        from sessions
-        where id = $1
-          and invalidated_at is null
-          and visibility = $2::visibility_scope
-          and owner_user_id = $3
-        limit 1
-      `,
-      [usage.sessionId, input.visibility, input.ownerUserId]
-    );
-    if (session.rowCount === 0) {
-      throw new Error("Session not found or not visible");
-    }
-  }
-
-  if (usage.turnId) {
-    const turn = await db.query<{ id: string }>(
-      `
-        select id
-        from turns
-        where id = $1
-          and visibility = $2::visibility_scope
-          and owner_user_id = $3
-          and ($4::uuid is null or session_id = $4)
-        limit 1
-      `,
-      [
-        usage.turnId,
-        input.visibility,
-        input.ownerUserId,
-        usage.sessionId ?? null
-      ]
-    );
-    if (turn.rowCount === 0) {
-      throw new Error("Turn not found or not visible");
-    }
-  }
-
-  if (usage.conversationItemId) {
-    const item = await db.query<{ id: string }>(
-      `
-        select id
-        from conversation_items
-        where id = $1
-          and visibility = $2::visibility_scope
-          and owner_user_id = $3
-          and ($4::uuid is null or session_id = $4)
-          and ($5::uuid is null or turn_id = $5)
-        limit 1
-      `,
-      [
-        usage.conversationItemId,
-        input.visibility,
-        input.ownerUserId,
-        usage.sessionId ?? null,
-        usage.turnId ?? null
-      ]
-    );
-    if (item.rowCount === 0) {
-      throw new Error("Conversation item not found or not visible");
-    }
-  }
+  if (!usages.some((u) => u.sessionId || u.turnId || u.conversationItemId))
+    return;
+  const {
+    rows: [valid]
+  } = await db.query<{ sessions: boolean; turns: boolean; items: boolean }>(
+    `select
+       bool_and(ref.session_id is null or s.id is not null) as sessions,
+       bool_and(ref.turn_id is null or t.id is not null) as turns,
+       bool_and(ref.item_id is null or ci.id is not null) as items
+     from unnest($3::uuid[], $4::uuid[], $5::uuid[]) ref(session_id, turn_id, item_id)
+     left join sessions s on s.id = ref.session_id
+       and s.invalidated_at is null and s.visibility = $2::visibility_scope
+       and s.owner_user_id = $1
+     left join turns t on t.id = ref.turn_id
+       and t.visibility = $2::visibility_scope and t.owner_user_id = $1
+       and (ref.session_id is null or t.session_id = ref.session_id)
+     left join conversation_items ci on ci.id = ref.item_id
+       and ci.visibility = $2::visibility_scope and ci.owner_user_id = $1
+       and (ref.session_id is null or ci.session_id = ref.session_id)
+       and (ref.turn_id is null or ci.turn_id = ref.turn_id)`,
+    [
+      ownerUserId,
+      visibility,
+      usages.map((u) => u.sessionId ?? null),
+      usages.map((u) => u.turnId ?? null),
+      usages.map((u) => u.conversationItemId ?? null)
+    ]
+  );
+  if (!valid?.sessions) throw new Error("Session not found or not visible");
+  if (!valid.turns) throw new Error("Turn not found or not visible");
+  if (!valid.items)
+    throw new Error("Conversation item not found or not visible");
 };
 
 const workflowTokenUsageSourceReferences = (
@@ -338,6 +302,145 @@ const validateWorkflowTokenUsageSourceReferences = async (
   }
 };
 
+// Only a replay under the Personal owner/key index may be skipped.
+// Any other conflict must propagate to the isolated retry.
+const projectedUsageConflictSql = `
+    on conflict (owner_user_id, idempotency_key)
+    where visibility = 'personal' and idempotency_key is not null
+    do nothing`;
+const individualUsageResultSql = `
+    on conflict do nothing
+    returning
+      id, workflow_type, workflow_id, session_id, turn_id,
+      conversation_item_id, model, usage_source, usage_accuracy,
+      usage_kind, connector_client, tokenizer_package, tokenizer_encoding,
+      tokenizer_model, tokenizer_exact_model_match,
+      tokenizer_heuristic_fallback, tokenizer_version,
+      input_tokens, cached_input_tokens,
+      output_tokens, reasoning_output_tokens, total_tokens, usage_scope,
+      created_at`;
+
+const insertUsageRows = (
+  db: pg.Pool | pg.PoolClient,
+  ownerUserId: string,
+  rows: { input: WorkflowTokenUsageInput; idempotencyKey: string }[],
+  mode: "projection" | "individual"
+) => {
+  const params: unknown[] = [];
+  const tuples = rows.map(({ input, idempotencyKey }) => {
+    const fields = [
+      ownerUserId,
+      input.visibility ?? "personal",
+      input.workflowType,
+      input.workflowId ?? null,
+      input.sessionId ?? null,
+      input.turnId ?? null,
+      input.conversationItemId ?? null,
+      input.sourceRuntime ?? null,
+      input.sourceKind ?? null,
+      input.sourceAdapterVersion ?? null,
+      input.usageSource ?? "app_server",
+      input.usageAccuracy ?? "provider_reported",
+      input.usageKind ?? "turn_delta",
+      input.connectorClient ?? null,
+      input.tokenizerPackage ?? null,
+      input.tokenizerEncoding ?? null,
+      input.tokenizerModel ?? null,
+      input.tokenizerExactModelMatch ?? null,
+      input.tokenizerHeuristicFallback ?? null,
+      input.tokenizerVersion ?? null,
+      input.model ?? null,
+      input.modelContextWindow ?? null,
+      input.inputTokens ?? null,
+      input.cachedInputTokens ?? null,
+      input.outputTokens ?? null,
+      input.reasoningOutputTokens ?? null,
+      input.totalTokens ?? null,
+      input.usageScope ?? "last",
+      input.metadata ?? {},
+      idempotencyKey,
+      input.sourceHash ?? idempotencyKey
+    ];
+    return (
+      "(" + fields.map((field) => "$" + params.push(field)).join(", ") + ")"
+    );
+  });
+  return db.query<WorkflowTokenUsageRow>(
+    `
+    insert into workflow_token_usage (
+      owner_user_id,
+      visibility,
+      workflow_type,
+      workflow_id,
+      session_id,
+      turn_id,
+      conversation_item_id,
+      source_runtime,
+      source_kind,
+      source_adapter_version,
+      usage_source,
+      usage_accuracy,
+      usage_kind,
+      connector_client,
+      tokenizer_package,
+      tokenizer_encoding,
+      tokenizer_model,
+      tokenizer_exact_model_match,
+      tokenizer_heuristic_fallback,
+      tokenizer_version,
+      model,
+      model_context_window,
+      input_tokens,
+      cached_input_tokens,
+      output_tokens,
+      reasoning_output_tokens,
+      total_tokens,
+      usage_scope,
+      metadata,
+      idempotency_key,
+      source_hash
+    )
+    values ${tuples.join(", ")}
+    ${mode === "projection" ? projectedUsageConflictSql : individualUsageResultSql}
+`,
+    params
+  );
+};
+
+// Projection supplies deterministic identities and ordinary transcript sources.
+// Extended references still need the normal per-record validation.
+export const insertProjectedUsage = async (
+  pool: pg.Pool,
+  actor: ActorContext,
+  usages: WorkflowTokenUsageInput[]
+) => {
+  const visibility = usages[0]?.visibility ?? "personal";
+  const rows = usages.map((input) => {
+    if (
+      !input.idempotencyKey ||
+      (input.visibility ?? "personal") !== visibility ||
+      workflowTokenUsageSourceReferences(input).length
+    ) {
+      throw new Error("Token usage needs individual validation");
+    }
+    return { input, idempotencyKey: input.idempotencyKey };
+  });
+  await validateWorkflowTokenUsageSources(
+    pool,
+    actor.userId,
+    visibility,
+    usages
+  );
+  for (let i = 0; i < rows.length; i += 128) {
+    await insertUsageRows(
+      pool,
+      actor.userId,
+      rows.slice(i, i + 128),
+      "projection"
+    );
+  }
+};
+
 export const createWorkflowTokenUsageRepository = (
   pool: pg.Pool
 ): WorkflowTokenUsageRepository => ({
@@ -372,102 +475,20 @@ export const createWorkflowTokenUsageRepository = (
     const client = await pool.connect();
     try {
       await client.query("begin");
-      await validateWorkflowTokenUsageSources(client, {
-        ownerUserId,
-        visibility,
-        usage: input
-      });
+      await validateWorkflowTokenUsageSources(client, ownerUserId, visibility, [
+        input
+      ]);
       await validateWorkflowTokenUsageSourceReferences(client, {
         ownerUserId,
         visibility,
         usage: input,
         references: sourceReferences
       });
-      const result = await client.query<WorkflowTokenUsageRow>(
-        `
-          insert into workflow_token_usage (
-            owner_user_id,
-            visibility,
-            workflow_type,
-            workflow_id,
-            session_id,
-            turn_id,
-            conversation_item_id,
-            source_runtime,
-            source_kind,
-            source_adapter_version,
-            usage_source,
-            usage_accuracy,
-            usage_kind,
-            connector_client,
-            tokenizer_package,
-            tokenizer_encoding,
-            tokenizer_model,
-            tokenizer_exact_model_match,
-            tokenizer_heuristic_fallback,
-            tokenizer_version,
-            model,
-            model_context_window,
-            input_tokens,
-            cached_input_tokens,
-            output_tokens,
-            reasoning_output_tokens,
-            total_tokens,
-            usage_scope,
-            metadata,
-            idempotency_key,
-            source_hash
-          )
-          values (
-            $1, $2, $3, $4, $5, $6, $7, $8,
-            $9, $10, $11, $12, $13, $14, $15, $16,
-            $17, $18, $19, $20, $21, $22, $23, $24,
-            $25, $26, $27, $28, $29, $30, $31
-          )
-          on conflict do nothing
-          returning
-            id, workflow_type, workflow_id, session_id, turn_id,
-            conversation_item_id, model, usage_source, usage_accuracy,
-            usage_kind, connector_client, tokenizer_package, tokenizer_encoding,
-            tokenizer_model, tokenizer_exact_model_match,
-            tokenizer_heuristic_fallback, tokenizer_version,
-            input_tokens, cached_input_tokens,
-            output_tokens, reasoning_output_tokens, total_tokens, usage_scope,
-            created_at
-        `,
-        [
-          ownerUserId,
-          visibility,
-          input.workflowType,
-          input.workflowId ?? null,
-          input.sessionId ?? null,
-          input.turnId ?? null,
-          input.conversationItemId ?? null,
-          input.sourceRuntime ?? null,
-          input.sourceKind ?? null,
-          input.sourceAdapterVersion ?? null,
-          input.usageSource ?? "app_server",
-          input.usageAccuracy ?? "provider_reported",
-          input.usageKind ?? "turn_delta",
-          input.connectorClient ?? null,
-          input.tokenizerPackage ?? null,
-          input.tokenizerEncoding ?? null,
-          input.tokenizerModel ?? null,
-          input.tokenizerExactModelMatch ?? null,
-          input.tokenizerHeuristicFallback ?? null,
-          input.tokenizerVersion ?? null,
-          input.model ?? null,
-          input.modelContextWindow ?? null,
-          input.inputTokens ?? null,
-          input.cachedInputTokens ?? null,
-          input.outputTokens ?? null,
-          input.reasoningOutputTokens ?? null,
-          input.totalTokens ?? null,
-          input.usageScope ?? "last",
-          input.metadata ?? {},
-          idempotencyKey,
-          input.sourceHash ?? idempotencyKey
-        ]
+      const result = await insertUsageRows(
+        client,
+        ownerUserId,
+        [{ input, idempotencyKey }],
+        "individual"
       );
       const row =
         result.rows[0] ??

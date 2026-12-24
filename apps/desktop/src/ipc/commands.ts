@@ -154,6 +154,11 @@ const profileMutationCommands = new Set([
   "setup_pi",
   "repair_pi",
   "remove_pi",
+  "enable_grok_build_history",
+  "disable_grok_build_history",
+  "setup_grok_build",
+  "repair_grok_build",
+  "remove_grok_build",
   "setup_antigravity",
   "repair_antigravity",
   "remove_antigravity",
@@ -430,6 +435,15 @@ export const registerDesktopCommandHandlers = (
       throw new Error("Local AI acceleration is unavailable.");
     if (request.operation === "inspect")
       return options.acceleration.inspect(request.refresh);
+    if (request.operation === "preview-switch") {
+      if (!options.acceleration.previewSwitch)
+        throw new Error("Runtime review is unavailable.");
+      return options.acceleration.previewSwitch(
+        request.target,
+        request.expectedRevision,
+        request.runtimeEpoch
+      );
+    }
     if (request.operation === "cancel")
       return options.acceleration.cancel(request.operationId);
     return options.acceleration.apply(request.choice);

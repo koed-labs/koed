@@ -208,6 +208,7 @@ export function SidebarValidation({
       </header>
       <NavigationShell
         accountApi={accountApi}
+        history={accountApi && { status: null, onOpen: () => {} }}
         projects={groups}
         route={navigation.route}
         scopeKey={scope}

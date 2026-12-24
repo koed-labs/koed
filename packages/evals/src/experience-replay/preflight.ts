@@ -3,7 +3,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { mcpRecallPolicyVersion } from "@koed-labs/mcp-server";
 import {
+  TERMINAL_BENCH_4_DATASET_NAME,
+  TERMINAL_BENCH_4_DATASET_REF,
+  TERMINAL_BENCH_4_PUBLIC_REFERENCE_JOB_ID,
+  type PublishedTerminalBenchDataset
+} from "./core/terminal-bench-reference.js";
+import {
   createBenchmarkRunPlan,
+  createColdBaselineRunPlan,
   createOracleCampaignProtocol,
   createOracleCorpusQualificationRunPlan,
   createOracleSeededCampaignRunPlan,
@@ -11,10 +18,16 @@ import {
   createOracleSeededProductProofRunPlan,
   createProductPathProofRunPlan,
   immutableHash,
+  deepFreeze,
   SMOKE_TASK_DIGESTS,
   sha256,
   verifyExperienceReplayRunPlan,
   resolveExperienceReplayConfig,
+  effectiveTaskHardware,
+  selectTaskHardwareCohort,
+  bindTaskHardwareCohort,
+  type TaskHardwarePolicy,
+  type TaskHardwareCohort,
   type ExperienceReplayExecutionKind,
   type ExperienceReplayCodexAuthMode,
   type ExperienceReplayRunPlan,
@@ -28,6 +41,7 @@ import {
 } from "./output-path.js";
 import {
   freezeTaskImages,
+  assertImmutableImageReference,
   inspectImmutableOciImage,
   verifyFrozenTaskImage,
   type TaskImageAttestation,
@@ -35,15 +49,29 @@ import {
 } from "./image-attestation.js";
 import {
   attestCodexToolchain,
+  attestClaudeToolchain,
   executeBoundedCommand,
   type BoundedCommandExecutor,
-  type CodexToolchainAttestation
+  type CodexToolchainAttestation,
+  type ClaudeToolchainAttestation
 } from "./toolchain.js";
 
 export const HARBOR_COMMIT = "64afbbcb62165950301e1a6407c729aa26d844ff";
 export const HARBOR_VERSION = "0.21.0";
 export const TERMINAL_BENCH_COMMIT = "2b0442c3c583b710ca8da14c8e601b99f2f1f244";
 export const TERMINAL_BENCH_VERSION = "v3.0.0";
+export const TERMINAL_BENCH_4_COMMIT =
+  "452bf305c6daa62fc59061d22133a7cbc7c1572e";
+
+export const experienceReplayCorpusManifest = (
+  config: Pick<ResolvedExperienceReplayConfig, "dataset">
+): string =>
+  config.dataset
+    ? path.resolve(config.dataset.corpus_manifest)
+    : path.join(
+        EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
+        "fixtures/tb3-v3.0.0.json"
+      );
 
 const sourceRoot = path.dirname(fileURLToPath(import.meta.url));
 export const EXPERIENCE_REPLAY_REPOSITORY_ROOT = path.resolve(
@@ -55,17 +83,22 @@ export const EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT = path.join(
   "packages/evals/src/experience-replay"
 );
 
-interface CorpusTask {
+export interface CorpusTask {
   name: string;
   task_digest: string;
   harbor_task_checksum: string;
-  source_path: string;
+  source_path: string | null;
+  package?: { name: string; ref: string };
+  environment_image?: string;
+  verifier_image?: string;
   category: string;
   expert_time_quartile: number;
   expert_time_seconds: number;
   agent_timeout_seconds: number;
   verifier_timeout_seconds: number;
   resource_class: string;
+  agent_gpus?: number;
+  verifier_gpus?: number;
   primary_reward: {
     field: string;
     minimum: number;
@@ -74,15 +107,24 @@ interface CorpusTask {
   };
 }
 
-interface CorpusManifest {
+export interface CorpusManifest {
   schema_version: string;
   task_count: number;
   harbor: { version: string; commit: string };
   terminal_bench: {
     version: string;
     commit: string;
-    dataset: { kind: string; path: string; repo: string };
+    dataset_inventory_sha256?: string;
+    dataset:
+      | { kind: "implicit_git"; path: string; repo: string }
+      | PublishedTerminalBenchDataset;
   };
+  published_dataset?: {
+    version: string;
+    content_hash: string;
+    revision: number;
+  };
+  public_reference_job_id?: string;
   tasks: CorpusTask[];
 }
 
@@ -108,7 +150,8 @@ const readJson = async <T>(filename: string): Promise<T> =>
 
 const assertTaskManifest = (
   tasks: readonly CorpusTask[],
-  expectedCount: number
+  expectedCount: number,
+  published = false
 ): void => {
   if (tasks.length !== expectedCount)
     throw new Error(`Expected ${expectedCount} pinned tasks`);
@@ -127,7 +170,9 @@ const assertTaskManifest = (
       throw new Error(`Invalid Harbor checksum for ${task.name}`);
     }
     if (
-      !task.source_path.startsWith("tasks/") ||
+      (!published &&
+        (typeof task.source_path !== "string" ||
+          !task.source_path.startsWith("tasks/"))) ||
       !Number.isSafeInteger(task.agent_timeout_seconds) ||
       task.agent_timeout_seconds <= 0 ||
       !Number.isSafeInteger(task.verifier_timeout_seconds) ||
@@ -138,6 +183,19 @@ const assertTaskManifest = (
     ) {
       throw new Error(`Invalid committed task contract for ${task.name}`);
     }
+    if (
+      published &&
+      (task.source_path !== null ||
+        !/^terminal-bench\/[a-z0-9][a-z0-9-]*$/u.test(task.name) ||
+        task.package?.name !== task.name ||
+        task.package.ref !== task.task_digest ||
+        !/^sha256:[a-f0-9]{64}$/u.test(task.package.ref) ||
+        !/^[^@\s]+@sha256:[a-f0-9]{64}$/u.test(task.environment_image ?? "") ||
+        !/^[^@\s]+@sha256:[a-f0-9]{64}$/u.test(task.verifier_image ?? ""))
+    )
+      throw new Error(
+        `Invalid published task package or image contract for ${task.name}`
+      );
   }
 };
 
@@ -146,35 +204,100 @@ export interface PinnedInputsAttestation {
   subsetHash: string | null;
   uvLockHash: string;
   selectedTasks: readonly CorpusTask[];
+  taskCohort?: Readonly<TaskHardwareCohort>;
 }
 
 export const attestPinnedInputs = async (
   profile: ResolvedExperienceReplayConfig["profile"],
   executionKind: ExperienceReplayExecutionKind = "benchmark_profile",
   campaignTaskDigests?: readonly string[],
-  campaignTaskUniverseDigests?: readonly string[]
+  campaignTaskUniverseDigests?: readonly string[],
+  dataset?: ResolvedExperienceReplayConfig["dataset"],
+  taskHardware: TaskHardwarePolicy = "cpu-only",
+  baselineTaskDigests?: readonly string[]
 ): Promise<PinnedInputsAttestation> => {
-  const corpusPath = path.join(
-    EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT,
-    "fixtures/tb3-v3.0.0.json"
-  );
-  const corpusText = await readFile(corpusPath, "utf8");
-  const corpus = JSON.parse(corpusText) as CorpusManifest;
   if (
-    corpus.schema_version !== "koed-terminal-bench-corpus-v2" ||
-    corpus.task_count !== 74 ||
+    dataset &&
+    (profile !== "full" ||
+      ![
+        "benchmark_profile",
+        "cold_baseline",
+        "oracle_corpus_qualification",
+        "oracle_seeded_campaign"
+      ].includes(executionKind))
+  )
+    throw new Error(
+      "Explicit datasets require a full benchmark, corpus qualification, or seeded campaign run"
+    );
+  const corpusPath = experienceReplayCorpusManifest({ dataset });
+  const corpusText = await readFile(corpusPath, "utf8");
+  if (dataset && sha256(corpusText) !== dataset.corpus_sha256)
+    throw new Error("Pinned dataset corpus SHA-256 mismatch");
+  const corpus = JSON.parse(corpusText) as CorpusManifest;
+  const commit = dataset ? TERMINAL_BENCH_4_COMMIT : TERMINAL_BENCH_COMMIT;
+  const count = dataset ? 66 : 74;
+  if (
+    corpus.schema_version !==
+      (dataset
+        ? "koed-terminal-bench-corpus-v4"
+        : "koed-terminal-bench-corpus-v2") ||
+    corpus.task_count !== count ||
     corpus.harbor.version !== HARBOR_VERSION ||
     corpus.harbor.commit !== HARBOR_COMMIT ||
-    corpus.terminal_bench.version !== TERMINAL_BENCH_VERSION ||
-    corpus.terminal_bench.commit !== TERMINAL_BENCH_COMMIT ||
-    corpus.terminal_bench.dataset.kind !== "implicit_git" ||
-    corpus.terminal_bench.dataset.path !== "tasks" ||
-    corpus.terminal_bench.dataset.repo !==
-      `harbor-framework/terminal-bench@${TERMINAL_BENCH_COMMIT}`
+    corpus.terminal_bench.version !==
+      (dataset?.version ?? TERMINAL_BENCH_VERSION) ||
+    corpus.terminal_bench.commit !== commit ||
+    (dataset
+      ? corpus.terminal_bench.dataset.kind !== "published_hub" ||
+        Object.keys(corpus.terminal_bench.dataset).sort().join(",") !==
+          "kind,name,ref" ||
+        corpus.terminal_bench.dataset.name !== TERMINAL_BENCH_4_DATASET_NAME ||
+        corpus.terminal_bench.dataset.ref !== TERMINAL_BENCH_4_DATASET_REF ||
+        corpus.public_reference_job_id !==
+          TERMINAL_BENCH_4_PUBLIC_REFERENCE_JOB_ID ||
+        corpus.published_dataset?.content_hash !==
+          TERMINAL_BENCH_4_DATASET_REF ||
+        typeof corpus.published_dataset.version !== "string" ||
+        !corpus.published_dataset.version.trim() ||
+        !Number.isSafeInteger(corpus.published_dataset.revision) ||
+        corpus.published_dataset.revision <= 0
+      : corpus.terminal_bench.dataset.kind !== "implicit_git" ||
+        corpus.terminal_bench.dataset.path !== "tasks" ||
+        corpus.terminal_bench.dataset.repo !==
+          `harbor-framework/terminal-bench@${commit}`)
   ) {
     throw new Error("Pinned Terminal-Bench/Harbor corpus identity mismatch");
   }
-  assertTaskManifest(corpus.tasks, 74);
+  assertTaskManifest(corpus.tasks, count, Boolean(dataset));
+  const hardware = selectTaskHardwareCohort(
+    corpus.tasks,
+    taskHardware,
+    Boolean(dataset)
+  );
+  const select = (tasks: readonly CorpusTask[]) => {
+    const eligible = new Set(
+      hardware.selectedTasks.map((task) => task.task_digest)
+    );
+    const selectedTasks = tasks.filter((task) =>
+      eligible.has(task.task_digest)
+    );
+    if (!selectedTasks.length)
+      throw new Error("Hardware policy selected no tasks");
+    const body = {
+      ...hardware.taskCohort,
+      selectedTaskCount: selectedTasks.length,
+      selectedTaskDigests: selectedTasks.map((task) => task.task_digest)
+    };
+    const { cohortHash: _previousHash, ...cohortBody } = body;
+    void _previousHash;
+    return {
+      selectedTasks,
+      taskCohort: deepFreeze({
+        ...cohortBody,
+        cohortHash: immutableHash(cohortBody)
+      })
+    };
+  };
 
   const uvLock = await readFile(
     path.join(EXPERIENCE_REPLAY_BENCHMARK_SOURCE_ROOT, "harbor/uv.lock"),
@@ -200,6 +323,31 @@ export const attestPinnedInputs = async (
       subsetHash: null,
       uvLockHash: sha256(uvLock),
       selectedTasks: []
+    };
+  }
+  if (executionKind === "cold_baseline") {
+    const requested = baselineTaskDigests ? new Set(baselineTaskDigests) : null;
+    if (
+      requested &&
+      (!requested.size ||
+        requested.size !== baselineTaskDigests!.length ||
+        [...requested].some(
+          (digest) =>
+            !hardware.selectedTasks.some((task) => task.task_digest === digest)
+        ))
+    )
+      throw new Error(
+        "Cold baseline task selection contains unknown, duplicate, or hardware-excluded tasks"
+      );
+    return {
+      corpusHash: sha256(corpusText),
+      subsetHash: requested ? immutableHash([...requested].sort()) : null,
+      uvLockHash: sha256(uvLock),
+      ...select(
+        requested
+          ? corpus.tasks.filter((task) => requested.has(task.task_digest))
+          : hardware.selectedTasks
+      )
     };
   }
   if (
@@ -239,11 +387,22 @@ export const attestPinnedInputs = async (
           "Oracle campaign shard contains a task outside the universe"
         );
     }
+    const eligible = new Set(
+      hardware.selectedTasks.map((task) => task.task_digest)
+    );
+    if (
+      [...requested, ...(campaignTaskUniverseDigests ?? [])].some(
+        (digest) => !eligible.has(digest)
+      )
+    )
+      throw new Error(
+        "CPU-only policy excludes tasks in the pinned shard or evidence universe; regenerate a CPU-only campaign and its evidence manifests, or explicitly select task_hardware=all on a GPU-capable host"
+      );
     return {
       corpusHash: sha256(corpusText),
       subsetHash: immutableHash([...campaignTaskDigests].sort()),
       uvLockHash: sha256(uvLock),
-      selectedTasks
+      ...select(selectedTasks)
     };
   }
   if (
@@ -284,11 +443,12 @@ export const attestPinnedInputs = async (
       corpusHash: sha256(corpusText),
       subsetHash: immutableHash(proof),
       uvLockHash: sha256(uvLock),
-      selectedTasks:
+      ...select(
         executionKind === "oracle_seeded_product_proof" ||
-        executionKind === "oracle_seeded_repeated_study"
+          executionKind === "oracle_seeded_repeated_study"
           ? [proof.tasks[0]!]
           : proof.tasks
+      )
     };
   }
   let selectedTasks = corpus.tasks;
@@ -324,7 +484,7 @@ export const attestPinnedInputs = async (
     corpusHash: sha256(corpusText),
     subsetHash,
     uvLockHash: sha256(uvLock),
-    selectedTasks
+    ...select(selectedTasks)
   };
 };
 
@@ -353,8 +513,10 @@ export interface PreflightResult {
 
 export interface RecordedRunAttestation {
   taskImages: readonly TaskImageAttestation[];
-  hostCodex: CodexToolchainAttestation;
-  containerCodex: CodexToolchainAttestation;
+  hostCodex?: CodexToolchainAttestation;
+  containerCodex?: CodexToolchainAttestation;
+  hostClaude?: ClaudeToolchainAttestation;
+  containerClaude?: ClaudeToolchainAttestation;
 }
 
 export interface RecordedRunPreflightAdapters {
@@ -364,6 +526,10 @@ export interface RecordedRunPreflightAdapters {
   ) => Promise<readonly TaskImageAttestation[]>;
   attestHostCodex: () => Promise<CodexToolchainAttestation>;
   attestContainerCodex: () => Promise<CodexToolchainAttestation>;
+  attestClaude?: () => Promise<{
+    hostClaude: ClaudeToolchainAttestation;
+    containerClaude: ClaudeToolchainAttestation;
+  }>;
 }
 
 export interface RecordedCodexAuthContext {
@@ -376,6 +542,7 @@ export interface RecordedCodexAuthContext {
 
 export interface RecordedRunPreflightFactoryOptions {
   config: ResolvedExperienceReplayConfig;
+  executionKind?: ExperienceReplayExecutionKind;
   /**
    * Provision one selected task image and return evidence measured from that
    * build. The factory freezes and independently reinspects its OCI identity.
@@ -386,12 +553,15 @@ export interface RecordedRunPreflightFactoryOptions {
    * these exact images instead of rebuilding nominally equivalent ones.
    */
   persistedTaskImages?: readonly TaskImageAttestation[];
-  hostCodex: RecordedCodexAuthContext;
-  containerCodex: RecordedCodexAuthContext;
+  hostCodex?: RecordedCodexAuthContext;
+  containerCodex?: RecordedCodexAuthContext;
+  hostClaude?: RecordedCodexAuthContext;
+  containerClaude?: RecordedCodexAuthContext;
   dockerExecutable?: string;
   executor?: BoundedCommandExecutor;
   operations?: {
     attestCodex?: typeof attestCodexToolchain;
+    attestClaude?: typeof attestClaudeToolchain;
     inspectImage?: typeof inspectImmutableOciImage;
   };
 }
@@ -433,9 +603,19 @@ const assertRecordedCodexContext = (
 export const createRecordedRunPreflightAdapters = (
   options: RecordedRunPreflightFactoryOptions
 ): RecordedRunPreflightAdapters => {
-  assertRecordedCodexContext("host", options.hostCodex);
-  assertRecordedCodexContext("container", options.containerCodex);
-  if (options.hostCodex.environment === options.containerCodex.environment) {
+  const coldBaseline = options.executionKind === "cold_baseline";
+  if (!coldBaseline && !options.hostCodex)
+    throw new Error("Host Codex context is required");
+  if (options.hostCodex) assertRecordedCodexContext("host", options.hostCodex);
+  const claude = options.config.coding_agent.harness === "claude";
+  if (!claude && !options.containerCodex)
+    throw new Error("Container Codex context is required");
+  if (options.containerCodex)
+    assertRecordedCodexContext("container", options.containerCodex);
+  if (
+    options.hostCodex &&
+    options.hostCodex.environment === options.containerCodex?.environment
+  ) {
     throw new Error(
       "Host and container Codex attestations require separate auth-context environments"
     );
@@ -516,6 +696,34 @@ export const createRecordedRunPreflightAdapters = (
           })()
         : await freezeTaskImages(requested, options.provisionTaskImage);
       for (const image of frozen) {
+        const task = tasks.find(
+          (candidate) => candidate.name === image.taskName
+        );
+        if (task?.package) {
+          if (
+            image.immutableReference !== task.environment_image ||
+            !task.verifier_image
+          )
+            throw new Error(
+              `Published task image differs from the pinned package: ${image.taskName}`
+            );
+          const verifier = await inspectImage({
+            immutableReference: task.verifier_image,
+            ...(options.dockerExecutable
+              ? { dockerExecutable: options.dockerExecutable }
+              : {}),
+            executor
+          });
+          if (
+            verifier.immutableReference !== task.verifier_image ||
+            verifier.contentDigest !==
+              assertImmutableImageReference(task.verifier_image) ||
+            !/^sha256:[a-f0-9]{64}$/u.test(verifier.imageId)
+          )
+            throw new Error(
+              `Published verifier image differs from its pinned reference: ${image.taskName}`
+            );
+        }
         const inspected = await inspectImage({
           immutableReference: image.immutableReference,
           ...(options.dockerExecutable
@@ -539,7 +747,7 @@ export const createRecordedRunPreflightAdapters = (
     },
     attestHostCodex: () =>
       contextAttestation(
-        options.hostCodex,
+        options.hostCodex!,
         options.config.codex_cli.host_sha256,
         [
           options.config.memory_answer.model.id,
@@ -548,12 +756,45 @@ export const createRecordedRunPreflightAdapters = (
           options.config.trajectory_judge.model.id
         ]
       ),
-    attestContainerCodex: () =>
-      contextAttestation(
+    attestContainerCodex: () => {
+      if (!options.containerCodex)
+        throw new Error("Container Codex context is required");
+      return contextAttestation(
         options.containerCodex,
         options.config.codex_cli.container_sha256,
         [options.config.coding_agent.id]
-      )
+      );
+    },
+    ...(claude
+      ? {
+          attestClaude: async () => {
+            const pins = options.config.claude_cli;
+            if (!pins || !options.hostClaude || !options.containerClaude)
+              throw new Error(
+                "Pinned host/container Claude contexts are required"
+              );
+            await assertClean();
+            const attest =
+              options.operations?.attestClaude ?? attestClaudeToolchain;
+            const hostClaude = await attest({
+              binary: options.hostClaude.binary,
+              expectedSha256: pins.host_sha256,
+              expectedVersion: pins.version,
+              requestedModel: options.config.coding_agent.id,
+              executor
+            });
+            const containerClaude = await attest({
+              binary: options.containerClaude.binary,
+              expectedSha256: pins.container_sha256,
+              expectedVersion: pins.version,
+              requestedModel: options.config.coding_agent.id,
+              executor
+            });
+            await assertClean();
+            return { hostClaude, containerClaude };
+          }
+        }
+      : {})
   };
   return Object.freeze(adapters);
 };
@@ -561,7 +802,8 @@ export const createRecordedRunPreflightAdapters = (
 const assertRecordedAttestation = (
   config: ResolvedExperienceReplayConfig,
   tasks: readonly CorpusTask[],
-  attestation: RecordedRunAttestation
+  attestation: RecordedRunAttestation,
+  coldBaseline = false
 ): void => {
   if (attestation.taskImages.length !== tasks.length) {
     throw new Error(
@@ -579,6 +821,10 @@ const assertRecordedAttestation = (
     if (!image || image.taskDigest !== task.task_digest) {
       throw new Error(`Recorded task image attestation mismatch: ${task.name}`);
     }
+    if (task.package && image.immutableReference !== task.environment_image)
+      throw new Error(
+        `Published image attestation differs from task package: ${task.name}`
+      );
   }
   const assertToolchain = (
     context: "host" | "container",
@@ -598,12 +844,36 @@ const assertRecordedAttestation = (
         throw new Error(`${context} Codex model/list lacks exact model ${id}`);
     }
   };
-  assertToolchain(
-    "container",
-    attestation.containerCodex,
-    config.codex_cli.container_sha256,
-    [config.coding_agent.id]
-  );
+  if (config.coding_agent.harness === "claude") {
+    const pins = config.claude_cli;
+    for (const [value, expected] of [
+      [attestation.hostClaude, pins?.host_sha256],
+      [attestation.containerClaude, pins?.container_sha256]
+    ] as const) {
+      if (
+        !value ||
+        value.executable.sha256 !== expected ||
+        value.executable.version !== pins?.version ||
+        value.requestedModel !== config.coding_agent.id ||
+        value.modelVerification !== "requested_only"
+      )
+        throw new Error("Claude toolchain attestation differs from config");
+    }
+    if (attestation.containerCodex)
+      throw new Error("Claude coding cannot use a container Codex attestation");
+  } else {
+    if (!attestation.containerCodex)
+      throw new Error("Container Codex attestation is required");
+    assertToolchain(
+      "container",
+      attestation.containerCodex,
+      config.codex_cli.container_sha256,
+      [config.coding_agent.id]
+    );
+  }
+  if (coldBaseline) return;
+  if (!attestation.hostCodex)
+    throw new Error("Host Codex attestation is required");
   assertToolchain("host", attestation.hostCodex, config.codex_cli.host_sha256, [
     config.memory_answer.model.id,
     config.lcm_summary.model.id,
@@ -613,10 +883,11 @@ const assertRecordedAttestation = (
 };
 
 export const loadExperienceReplayConfig = async (
-  configPath: string
+  configPath: string,
+  options: { coldBaseline?: boolean } = {}
 ): Promise<ResolvedExperienceReplayConfig> => {
   const parsed = JSON.parse(await readFile(configPath, "utf8")) as unknown;
-  return resolveExperienceReplayConfig(parsed);
+  return resolveExperienceReplayConfig(parsed, options);
 };
 
 export const preflightExperienceReplay = async ({
@@ -633,6 +904,8 @@ export const preflightExperienceReplay = async ({
   oracleCampaignDefinitionSha256,
   oracleQualificationMaximumAttempts,
   oracleRepeats,
+  baselineRepeats,
+  baselineTaskDigests,
   campaignTaskDigests,
   campaignTaskUniverseDigests,
   campaignId,
@@ -653,6 +926,8 @@ export const preflightExperienceReplay = async ({
   oracleCampaignDefinitionSha256?: string;
   oracleQualificationMaximumAttempts?: number;
   oracleRepeats?: number;
+  baselineRepeats?: number;
+  baselineTaskDigests?: readonly string[];
   campaignTaskDigests?: readonly string[];
   campaignTaskUniverseDigests?: readonly string[];
   campaignId?: string;
@@ -671,7 +946,10 @@ export const preflightExperienceReplay = async ({
     executionKind,
     campaignTaskDigests,
     campaignTaskUniverseDigests ??
-      persistedCampaignProtocol?.taskUniverseDigests
+      persistedCampaignProtocol?.taskUniverseDigests,
+    config.dataset,
+    effectiveTaskHardware(config),
+    baselineTaskDigests
   );
   const selectedTaskDigests =
     config.profile === "smoke"
@@ -690,7 +968,9 @@ export const preflightExperienceReplay = async ({
           concurrency: config.concurrency,
           pins: {
             harborCommit: HARBOR_COMMIT,
-            terminalBenchCommit: TERMINAL_BENCH_COMMIT,
+            terminalBenchCommit: config.dataset
+              ? TERMINAL_BENCH_4_COMMIT
+              : TERMINAL_BENCH_COMMIT,
             corpusHash: pins.corpusHash,
             uvLockHash: pins.uvLockHash
           },
@@ -708,7 +988,9 @@ export const preflightExperienceReplay = async ({
       concurrency: config.concurrency,
       pins: {
         harborCommit: HARBOR_COMMIT,
-        terminalBenchCommit: TERMINAL_BENCH_COMMIT,
+        terminalBenchCommit: config.dataset
+          ? TERMINAL_BENCH_4_COMMIT
+          : TERMINAL_BENCH_COMMIT,
         corpusHash: pins.corpusHash,
         uvLockHash: pins.uvLockHash
       },
@@ -721,53 +1003,76 @@ export const preflightExperienceReplay = async ({
     if (!campaignShardId)
       throw new Error("Oracle campaign shard identity is required");
   }
-  const runPlan =
-    executionKind === "product_path_proof"
-      ? createProductPathProofRunPlan(
+  if (
+    executionKind === "cold_baseline" &&
+    (oracleBriefSha256 ||
+      oracleCorpusManifestSha256 ||
+      oracleCorpusCollectionManifestSha256 ||
+      oracleCampaignDefinitionSha256 ||
+      campaignTaskDigests ||
+      campaignTaskUniverseDigests)
+  )
+    throw new Error(
+      "Cold baseline does not accept source, guidance, or campaign artifacts"
+    );
+  const unboundRunPlan =
+    executionKind === "cold_baseline"
+      ? createColdBaselineRunPlan(
           config,
-          {
-            targetTaskDigest: selectedTaskDigests[0] ?? "",
-            donorTaskDigest: selectedTaskDigests[1] ?? ""
-          },
+          selectedTaskDigests,
+          baselineRepeats,
           codexAuthMode
         )
-      : executionKind === "oracle_seeded_product_proof"
-        ? createOracleSeededProductProofRunPlan(
+      : executionKind === "product_path_proof"
+        ? createProductPathProofRunPlan(
             config,
-            selectedTaskDigests[0] ?? "",
-            oracleBriefSha256 ?? "",
+            {
+              targetTaskDigest: selectedTaskDigests[0] ?? "",
+              donorTaskDigest: selectedTaskDigests[1] ?? ""
+            },
             codexAuthMode
           )
-        : executionKind === "oracle_seeded_repeated_study"
-          ? createOracleSeededRepeatedStudyRunPlan(
+        : executionKind === "oracle_seeded_product_proof"
+          ? createOracleSeededProductProofRunPlan(
               config,
               selectedTaskDigests[0] ?? "",
-              oracleCorpusManifestSha256 ?? "",
-              oracleRepeats ?? 10,
+              oracleBriefSha256 ?? "",
               codexAuthMode
             )
-          : executionKind === "oracle_seeded_campaign"
-            ? createOracleSeededCampaignRunPlan(
+          : executionKind === "oracle_seeded_repeated_study"
+            ? createOracleSeededRepeatedStudyRunPlan(
                 config,
-                selectedTaskDigests,
-                oracleCorpusCollectionManifestSha256 ?? "",
-                oracleCampaignDefinitionSha256 ?? "",
-                campaignProtocol?.protocolHash ?? "",
+                selectedTaskDigests[0] ?? "",
+                oracleCorpusManifestSha256 ?? "",
+                oracleRepeats ?? 10,
                 codexAuthMode
               )
-            : executionKind === "oracle_corpus_qualification"
-              ? createOracleCorpusQualificationRunPlan(
+            : executionKind === "oracle_seeded_campaign"
+              ? createOracleSeededCampaignRunPlan(
                   config,
                   selectedTaskDigests,
-                  oracleCorpusManifestSha256 ?? "",
-                  oracleQualificationMaximumAttempts ?? 0,
+                  oracleCorpusCollectionManifestSha256 ?? "",
+                  oracleCampaignDefinitionSha256 ?? "",
+                  campaignProtocol?.protocolHash ?? "",
                   codexAuthMode
                 )
-              : createBenchmarkRunPlan(
-                  config,
-                  selectedTaskDigests,
-                  codexAuthMode
-                );
+              : executionKind === "oracle_corpus_qualification"
+                ? createOracleCorpusQualificationRunPlan(
+                    config,
+                    selectedTaskDigests,
+                    oracleCorpusManifestSha256 ?? "",
+                    oracleQualificationMaximumAttempts ?? 0,
+                    codexAuthMode
+                  )
+                : createBenchmarkRunPlan(
+                    config,
+                    selectedTaskDigests,
+                    codexAuthMode,
+                    pins.taskCohort
+                  );
+  const runPlan = pins.taskCohort
+    ? bindTaskHardwareCohort(unboundRunPlan, pins.taskCohort)
+    : unboundRunPlan;
   verifyExperienceReplayRunPlan(runPlan);
   if (config.profile !== "smoke" && !confirmPaidRun) {
     throw new ProductPathPrerequisiteError([
@@ -776,29 +1081,33 @@ export const preflightExperienceReplay = async ({
   }
   const estimatedCapacity = estimateRunCapacity({
     sourceAttempts:
-      executionKind === "oracle_corpus_qualification"
-        ? runPlan.codingAgentAttemptCount
-        : executionKind === "oracle_seeded_repeated_study" ||
-            executionKind === "oracle_seeded_campaign"
-          ? 0
-          : runPlan.sourceTaskDigests.length,
+      executionKind === "cold_baseline"
+        ? 0
+        : executionKind === "oracle_corpus_qualification"
+          ? runPlan.codingAgentAttemptCount
+          : executionKind === "oracle_seeded_repeated_study" ||
+              executionKind === "oracle_seeded_campaign"
+            ? 0
+            : runPlan.sourceTaskDigests.length,
     replayAttempts:
-      runPlan.replayTargetTaskDigests.length *
-      (executionKind === "oracle_seeded_product_proof"
-        ? 6
-        : executionKind === "oracle_seeded_repeated_study"
-          ? 4
-          : executionKind === "oracle_seeded_campaign"
-            ? 1
-            : 4) *
-      runPlan.replayAttemptsPerCondition,
+      executionKind === "cold_baseline"
+        ? runPlan.codingAgentAttemptCount
+        : runPlan.replayTargetTaskDigests.length *
+          (executionKind === "oracle_seeded_product_proof"
+            ? 6
+            : executionKind === "oracle_seeded_repeated_study"
+              ? 4
+              : executionKind === "oracle_seeded_campaign"
+                ? 1
+                : 4) *
+          runPlan.replayAttemptsPerCondition,
     maximumTrajectoryBytes: config.admission.maximum_trajectory_bytes,
     estimatedAttemptArtifactBytes:
       config.admission.estimated_attempt_artifact_bytes,
     estimatedImageBytes:
       config.profile === "smoke"
         ? 0
-        : runPlan.sourceTaskDigests.length *
+        : pins.selectedTasks.length *
           config.admission.estimated_image_bytes_per_task,
     scratchMultiplier: config.admission.scratch_multiplier,
     reserveBytes: config.admission.minimum_free_space_reserve_bytes,
@@ -851,7 +1160,7 @@ export const preflightExperienceReplay = async ({
             "recorded-run image and host/container Codex attestation adapters are required"
           ]
         : []),
-      ...(!productPathReady
+      ...(!productPathReady && executionKind !== "cold_baseline"
         ? [
             "canonical Koed ingestion, semantic readiness, database templates, and isolated Harbor replay execution require a concrete runtime adapter"
           ]
@@ -865,13 +1174,24 @@ export const preflightExperienceReplay = async ({
         taskImages: await recordedRunAdapters.attestTaskImages(
           pins.selectedTasks
         ),
-        hostCodex: await recordedRunAdapters.attestHostCodex(),
-        containerCodex: await recordedRunAdapters.attestContainerCodex()
+        ...(executionKind !== "cold_baseline"
+          ? { hostCodex: await recordedRunAdapters.attestHostCodex() }
+          : {}),
+        ...(config.coding_agent.harness === "claude"
+          ? await (() => {
+              if (!recordedRunAdapters.attestClaude)
+                throw new Error("Claude attestation adapter is required");
+              return recordedRunAdapters.attestClaude();
+            })()
+          : {
+              containerCodex: await recordedRunAdapters.attestContainerCodex()
+            })
       };
       assertRecordedAttestation(
         config,
         pins.selectedTasks,
-        recordedRunAttestation
+        recordedRunAttestation,
+        executionKind === "cold_baseline"
       );
     }
     return {

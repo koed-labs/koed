@@ -15,9 +15,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { MemoryApiClient, MemoryApiError } from "../src/index.js";
 import {
+  piHistoryLookup,
+  piSourceFingerprint,
   processPiTranscriptSignal,
   startPiTranscriptWatcher
 } from "../src/pi-transcript-watcher.js";
+import { createPiHistoricalProviderAdapter } from "../src/pi-historical-import.js";
 import { startLocalAiRuntime } from "../src/local-runtime-server.js";
 import { readLocalRuntimeRegistration } from "../src/local-runtime-protocol.js";
 import { resolveCaptureFolderObservation } from "../src/capture-repository-context.js";
@@ -54,11 +57,18 @@ describe("Pi transcript watcher", () => {
     { checkout: "non-git", futureOnly: false },
     { checkout: "unavailable", futureOnly: false },
     { checkout: "root", futureOnly: true },
+    { checkout: "root", futureOnly: false, first: "history" },
+    { checkout: "root", futureOnly: false, first: "restored" },
+    { checkout: "root", futureOnly: false, first: "registered copy" },
+    { checkout: "root", futureOnly: false, first: "recovering journal" },
+    { checkout: "root", futureOnly: false, first: "not selected" },
+    { checkout: "root", futureOnly: false, first: "live" },
+    { checkout: "root", futureOnly: false, first: "skipped duplicate" },
     { checkout: "root", futureOnly: false, newOnly: true },
     { checkout: "root", futureOnly: false, pendingFork: true }
   ])(
     "preserves shared assignments and durable replay (%j)",
-    async ({ checkout, futureOnly, pendingFork, newOnly }) => {
+    async ({ checkout, futureOnly, pendingFork, newOnly, first }) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-watch-"));
       temporaryDirectories.push(root);
       const sessions = path.join(root, "sessions");
@@ -277,6 +287,365 @@ describe("Pi transcript watcher", () => {
             : {}
       };
       const signal = { sourceSessionId, transcriptPath, cwd };
+      if (first) {
+        state.activatedAt = new Date(
+          fs.statSync(transcriptPath).birthtimeMs + 1000
+        ).toISOString();
+        const frontierOffset = Buffer.byteLength(preconsent);
+        const selectionFor = () => ({
+          candidateId: sourceSessionId,
+          aiClient: "pi",
+          adapterState: { projectId: cwd },
+          latestActivityAt: state.activatedAt,
+          frontierOffset,
+          frontierLine: 1
+        });
+        const [selected] = createPiHistoricalProviderAdapter({
+          client,
+          env
+        }).selectCandidates(
+          [
+            {
+              sourceSessionId,
+              transcriptPath: fs.realpathSync(transcriptPath),
+              cwd,
+              latestActivityAt: state.activatedAt,
+              frontierOffset,
+              frontierLine: 1
+            }
+          ],
+          new Date(state.activatedAt)
+        );
+        expect(selected).toBeDefined();
+        let liveSelection = selected;
+        if (first === "live" || first === "skipped duplicate") {
+          // A copy under the second root has the same Session header, but
+          // must not claim the selected transcript's immutable artifact.
+          const duplicate = path.join(
+            env.PI_CODING_AGENT_DIR,
+            "sessions",
+            "copy.jsonl"
+          );
+          fs.mkdirSync(path.dirname(duplicate), { recursive: true });
+          fs.writeFileSync(
+            duplicate,
+            fs.readFileSync(transcriptPath, "utf8").replace("user-1", "copy-1")
+          );
+          // A duplicate created after activation still belongs to the frozen Session.
+          const laterCopy = {
+            ...state,
+            activatedAt: "1970-01-01T00:00:00.000Z",
+            baselines: {}
+          };
+          await processPiTranscriptSignal(
+            client,
+            laterCopy,
+            { ...signal, transcriptPath: duplicate },
+            env,
+            () => selected,
+            true
+          );
+          expect(laterCopy.baselines).toEqual({});
+          expect(registrations).toEqual([]);
+          expect(createdExternalItemIds).toEqual([]);
+          state.activatedAt = new Date(
+            fs.statSync(duplicate).birthtimeMs + 1000
+          ).toISOString();
+          await expect(
+            processPiTranscriptSignal(
+              client,
+              state,
+              signal,
+              env,
+              selectionFor,
+              true
+            )
+          ).rejects.toThrow("pi_session_ambiguous_history_source");
+          await processPiTranscriptSignal(
+            client,
+            state,
+            { ...signal, transcriptPath: duplicate },
+            env,
+            () => selected,
+            true
+          );
+          const skipped = await createPiHistoricalProviderAdapter({
+            client,
+            env
+          }).processNextBatch({
+            candidate: {
+              sourceSessionId,
+              transcriptPath: fs.realpathSync(duplicate),
+              cwd,
+              latestActivityAt: state.activatedAt,
+              frontierOffset,
+              frontierLine: 1
+            },
+            selection: selected!
+          });
+          expect(skipped).toMatchObject({
+            state: "skipped",
+            diagnosticCode: "pi_historical_source_identity_changed"
+          });
+          if (first === "skipped duplicate") {
+            liveSelection = {
+              ...skipped.selection,
+              terminalState: "skipped",
+              terminalReason: skipped.diagnosticCode
+            };
+            await processPiTranscriptSignal(
+              client,
+              state,
+              { ...signal, transcriptPath: duplicate },
+              env,
+              () => liveSelection,
+              true
+            );
+            expect(state.baselines[fs.realpathSync(duplicate)]).toBeUndefined();
+          }
+          const replacement = structuredClone(state);
+          await processPiTranscriptSignal(
+            client,
+            replacement,
+            { ...signal, transcriptPath: duplicate },
+            env,
+            () => selected
+          );
+          expect(replacement.baselines[fs.realpathSync(duplicate)]).toBe(
+            fs.statSync(duplicate).size
+          );
+          expect(registrations).toEqual([]);
+          expect(createdExternalItemIds).toEqual([]);
+          await expect(
+            processPiTranscriptSignal(client, state, signal, env, () => ({
+              ...selected!,
+              frontierOffset: frontierOffset - 1
+            }))
+          ).rejects.toThrow("pi_session_invalid_history_boundary");
+          expect(
+            state.baselines[fs.realpathSync(transcriptPath)]
+          ).toBeUndefined();
+          for (const override of [
+            { KOED_HEADLESS_FUTURE_CAPTURE_ONLY: "1" },
+            { MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: "none" }
+          ]) {
+            await processPiTranscriptSignal(
+              client,
+              structuredClone(state),
+              signal,
+              { ...env, ...override },
+              selectionFor
+            );
+          }
+          await processPiTranscriptSignal(
+            client,
+            structuredClone(state),
+            signal,
+            env,
+            () => ({ ...selectionFor(), adapterState: { projectId: "/other" } })
+          );
+          await processPiTranscriptSignal(
+            client,
+            {
+              ...state,
+              baselines: {
+                [fs.realpathSync(transcriptPath)]:
+                  fs.statSync(transcriptPath).size
+              }
+            },
+            signal,
+            env,
+            selectionFor
+          );
+          expect(registrations).toEqual([]);
+          expect(createdExternalItemIds).toEqual([]);
+        }
+        let frozen = false;
+        const recovering = piHistoryLookup({
+          selectionFor: () =>
+            frozen && first === "restored" ? selected : undefined,
+          snapshot: () => ({ selectionFrozen: frozen })
+        });
+        if (first === "restored" || first === "not selected") {
+          const content = fs.readFileSync(transcriptPath);
+          const paused = {
+            ...structuredClone(state),
+            excludedThrough: {} as Record<string, number>
+          };
+          captureEnabled = false;
+          await processPiTranscriptSignal(
+            client,
+            paused,
+            signal,
+            env,
+            recovering
+          );
+          captureEnabled = true;
+          expect(paused.excludedThrough[fs.realpathSync(transcriptPath)]).toBe(
+            content.length
+          );
+          if (first === "not selected")
+            fs.writeFileSync(transcriptPath, preconsent);
+          await processPiTranscriptSignal(
+            client,
+            state,
+            signal,
+            env,
+            recovering
+          );
+          expect(
+            state.baselines[fs.realpathSync(transcriptPath)]
+          ).toBeUndefined();
+          expect(registrations).toEqual([]);
+          if (first === "not selected")
+            fs.appendFileSync(transcriptPath, content.subarray(frontierOffset));
+          frozen = true;
+        }
+        if (
+          first === "history" ||
+          first === "registered copy" ||
+          first === "recovering journal"
+        ) {
+          artifact = {
+            ...(first === "registered copy" || first === "recovering journal"
+              ? {
+                  sourceFingerprint: piSourceFingerprint(
+                    sourceSessionId,
+                    fs.realpathSync(transcriptPath)
+                  )
+                }
+              : {}),
+            id: randomUUID(),
+            sessionId: randomUUID(),
+            providerCursorOffset: 0,
+            providerCursorLine: 0,
+            journalStartOffset: 0,
+            journalStartLine: 0,
+            liveStartOffset: frontierOffset,
+            liveStartLine: 1
+          };
+        }
+        if (first === "recovering journal") {
+          const matchingFingerprint = artifact!.sourceFingerprint;
+          for (const fingerprint of [
+            undefined,
+            piSourceFingerprint(sourceSessionId, "other.jsonl")
+          ]) {
+            artifact!.sourceFingerprint = fingerprint;
+            const waiting = structuredClone(state);
+            await processPiTranscriptSignal(
+              client,
+              waiting,
+              signal,
+              env,
+              recovering,
+              true
+            );
+            expect(waiting.baselines).toEqual({});
+            expect(registrations).toEqual([]);
+          }
+          artifact!.sourceFingerprint = matchingFingerprint;
+          artifact!.liveStartOffset = frontierOffset - 1;
+          await expect(
+            processPiTranscriptSignal(
+              client,
+              structuredClone(state),
+              signal,
+              env,
+              recovering
+            )
+          ).rejects.toThrow("pi_session_invalid_history_boundary");
+          artifact!.liveStartOffset = frontierOffset;
+          const paused = {
+            ...structuredClone(state),
+            excludedThrough: {} as Record<string, number>
+          };
+          captureEnabled = false;
+          await processPiTranscriptSignal(
+            client,
+            paused,
+            signal,
+            env,
+            recovering,
+            true
+          );
+          captureEnabled = true;
+          expect(paused.excludedThrough[fs.realpathSync(transcriptPath)]).toBe(
+            fs.statSync(transcriptPath).size
+          );
+          expect(registrations).toEqual([]);
+          Object.assign(state, {
+            pendingHistory: {
+              [fs.realpathSync(transcriptPath)]: {
+                sessionId: sourceSessionId,
+                offset: fs.statSync(transcriptPath).size
+              }
+            }
+          });
+        }
+        await processPiTranscriptSignal(
+          client,
+          state,
+          signal,
+          env,
+          first === "registered copy"
+            ? () => ({
+                ...selectionFor(),
+                adapterState: {
+                  projectId: cwd,
+                  sourceFingerprint: piSourceFingerprint(
+                    sourceSessionId,
+                    "other.jsonl"
+                  )
+                },
+                frontierOffset: fs.statSync(transcriptPath).size
+              })
+            : first === "live" || first === "skipped duplicate"
+              ? () => liveSelection
+              : first === "history"
+                ? selectionFor
+                : recovering,
+          first === "recovering journal"
+        );
+        expect(createdExternalItemIds).toEqual(["user-1:0"]);
+        expect(registrations[0]).toMatchObject({
+          liveStartOffset: frontierOffset,
+          liveStartLine: 1
+        });
+        await processPiTranscriptSignal(
+          client,
+          structuredClone(state),
+          signal,
+          env,
+          selectionFor
+        );
+        expect(createdExternalItemIds).toEqual(["user-1:0"]);
+        if (first === "recovering journal") {
+          fs.appendFileSync(
+            transcriptPath,
+            line({
+              type: "message",
+              id: "user-2",
+              parentId: "user-1",
+              timestamp: "2026-04-01T00:00:01.000Z",
+              message: {
+                role: "user",
+                content: "Capture while recovery is blocked"
+              }
+            })
+          );
+          await processPiTranscriptSignal(
+            client,
+            state,
+            signal,
+            env,
+            recovering,
+            true
+          );
+          expect(createdExternalItemIds).toEqual(["user-1:0", "user-2:0"]);
+        }
+        return;
+      }
       const paths = resolveKoedServerPaths(env);
       await ensureDeviceIdentity(paths, { environment: env });
       if (pendingFork) {

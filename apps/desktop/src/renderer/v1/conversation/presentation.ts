@@ -12,6 +12,12 @@ export function conversationClient(
     return { id: "antigravity" as const, label: "Antigravity" };
   if (source === "antigravity-app")
     return { id: "antigravity" as const, label: "Antigravity" };
+  if (source === "grok-build-cli" || source === "grok-build-desktop")
+    return {
+      id: "grok-build" as const,
+      label:
+        source === "grok-build-cli" ? "Grok Build CLI" : "Grok Build Desktop"
+    };
   return { id: null, label: "AI Client" };
 }
 export type ConversationClient = ReturnType<typeof conversationClient>;

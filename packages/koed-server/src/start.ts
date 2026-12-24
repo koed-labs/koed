@@ -2,6 +2,7 @@ import { maintainUpstreamCapabilities } from "./upstream-capability-maintenance.
 import { startDeviceRequestService } from "./personal-device-request.js";
 import { redeemPairingLink } from "./personal-sync.js";
 import { createPdsApplicationSecretStore } from "@koed-labs/shared";
+import { supervisedEmbeddingEnvKeys } from "@koed-labs/shared/env-file";
 import {
   historicalImportEnabledByEnvironment,
   parseHistoryPreference
@@ -13,6 +14,7 @@ import {
   type SpawnSyncReturns
 } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -98,6 +100,7 @@ import {
 
 import { maintainSupervisorLog } from "./supervisor-log.js";
 import { monitorSupervisorExitRequest } from "./supervisor-exit-request.js";
+import { getMacDesktopRuntimeUpdateGate } from "./desktop-runtime-update.js";
 import type {
   KoedServerRuntimeState,
   KoedServerStartupStatus
@@ -182,6 +185,8 @@ export interface KoedServerStartOptions {
   provisionLocalApiToken?: typeof provisionLocalApiToken;
   signal?: AbortSignal;
   desktopRuntimeCapability?: DesktopRuntimeCapability;
+  desktopUpdateId?: string;
+  onExplicitStopRequest?: () => void;
   /** Private supervisor status readers may use the effective service credentials. */
   onReady?: (serviceEnvironment: NodeJS.ProcessEnv) => void;
 }
@@ -227,13 +232,16 @@ const spawnManagedProcess = (
   args: string[],
   environment: NodeJS.ProcessEnv,
   spawn: SpawnLike,
-  cwd = paths.repoRoot
+  cwd = paths.repoRoot,
+  readiness?: "worker"
 ): ChildProcess => {
   console.log(`> Start ${label}`);
   const child = spawn(command, args, {
     cwd,
-    env: environment,
-    stdio: "inherit"
+    env: readiness
+      ? { ...environment, KOED_WORKER_READY_IPC: "1" }
+      : environment,
+    stdio: readiness ? ["inherit", "inherit", "inherit", "ipc"] : "inherit"
   });
   child.on("exit", (code) => {
     console.log(`${label} exited with code ${code ?? "signal"}.`);
@@ -393,6 +401,15 @@ const localServiceEnv = (
     "embedding",
     modelEnvironment
   );
+  // A profile can leave the model key blank to follow the installed engine.
+  // Keep the worker and embedding service on the same default after an MLX switch.
+  const modelKey = environment.EMBEDDING_MODEL_KEY?.trim();
+  const embeddingModelKey = embeddingModel.bundle
+    ? embeddingModel.key
+    : modelKey ||
+      environment.EMBEDDING_MODEL?.trim() ||
+      repoEnv.EMBEDDING_MODEL_KEY?.trim() ||
+      embeddingModel.key;
   const installedModelPaths = [embeddingModel.modelPath].filter((modelPath) =>
     existsSync(modelPath)
   );
@@ -657,17 +674,10 @@ const localServiceEnv = (
           repoEnv.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           process.env.PRIVACY_RUNTIME_CONTROL_TOKEN ??
           createOpaqueSecret("privacy-control")),
-    EMBEDDING_MODEL:
-      environment.EMBEDDING_MODEL_KEY ??
-      environment.EMBEDDING_MODEL ??
-      repoEnv.EMBEDDING_MODEL_KEY ??
-      embeddingModel.key,
-    MODEL_KEY:
-      environment.EMBEDDING_MODEL_KEY ??
-      environment.MODEL_KEY ??
-      environment.EMBEDDING_MODEL ??
-      repoEnv.EMBEDDING_MODEL_KEY ??
-      embeddingModel.key,
+    EMBEDDING_MODEL: embeddingModelKey,
+    MODEL_KEY: embeddingModel.bundle
+      ? embeddingModel.key
+      : modelKey || environment.MODEL_KEY?.trim() || embeddingModelKey,
     EMBEDDING_MODEL_PATH:
       serverConfig.dependencyMode === "bundled-local"
         ? localEmbeddingModelPath
@@ -936,6 +946,8 @@ export const startKoedServer = async ({
     provisionLocalApiTokenDependency = provisionLocalApiToken,
   signal,
   desktopRuntimeCapability,
+  desktopUpdateId,
+  onExplicitStopRequest,
   onReady
 }: KoedServerStartOptions = {}): Promise<void> => {
   if (
@@ -996,12 +1008,22 @@ export const startKoedServer = async ({
   assertObservedOwner(observeRuntimeLifecycle(paths));
 
   ensureKoedHome(paths);
-  const supervisorLock = acquireKoedServerSupervisorLock(paths, {
-    ...(execution === "source"
-      ? { sourceOwner: resolveKoedRuntimeOwner() }
-      : {}),
-    exclusive: (action) => withLifecycleLock(paths, action)
-  });
+  const claimSupervisor = () =>
+    acquireKoedServerSupervisorLock(paths, {
+      ...(execution === "source"
+        ? { sourceOwner: resolveKoedRuntimeOwner() }
+        : {}),
+      exclusive: (action) => withLifecycleLock(paths, action)
+    });
+  const supervisorLock =
+    process.platform === "darwin"
+      ? getMacDesktopRuntimeUpdateGate().claim(
+          paths,
+          desktopRuntimeCapability,
+          desktopUpdateId,
+          claimSupervisor
+        )
+      : claimSupervisor();
   if (!supervisorLock.acquired) {
     assertObservedOwner(observeRuntimeLifecycle(paths));
     console.log(
@@ -1214,6 +1236,8 @@ export const startKoedServer = async ({
       paths
     );
     refreshedEnv.WORK_QUEUE_BACKEND = requiredRuntime.queue;
+    // Never take local provenance or a mixed-index rule from launch settings.
+    for (const key of supervisedEmbeddingEnvKeys) delete refreshedEnv[key];
     const apiUrlEnvironment = { ...environment };
     if (
       requestedEnvironment.API_HOST_PORT?.trim() &&
@@ -1322,15 +1346,8 @@ export const startKoedServer = async ({
     const shutdownRequested = new Promise<void>((resolveShutdown) => {
       requestShutdown = resolveShutdown;
     });
-    const waitForStartupReadiness = async (
-      isReady?: (
-        status: Awaited<ReturnType<typeof collectKoedServerStartupStatus>>
-      ) => boolean
-    ) => {
-      const controller = new AbortController();
-      // A failed essential child cannot become healthy through more polling.
-      // Interrupt in-flight probes as well as delays before releasing its pin.
-      const interrupted = Promise.race([
+    const startupInterrupted = () =>
+      Promise.race([
         managedProcessOutcome.then(({ error }) => {
           throw error ?? new Error("Managed processes stopped during startup.");
         }),
@@ -1338,9 +1355,16 @@ export const startKoedServer = async ({
           throw new Error("Koed startup was stopped before readiness.");
         })
       ]);
+    const waitForStartupReadiness = async (
+      isReady?: (
+        status: Awaited<ReturnType<typeof collectKoedServerStartupStatus>>
+      ) => boolean
+    ) => {
+      const controller = new AbortController();
+      // Interrupt in-flight probes as well as delays before releasing the pin.
       try {
         return await Promise.race([
-          interrupted,
+          startupInterrupted(),
           waitForHealthyOrReady({
             environment: refreshedEnv,
             timeoutMs,
@@ -1402,6 +1426,7 @@ export const startKoedServer = async ({
         );
         assertKoedAppRuntimeAvailable(appRuntime, paths);
       }
+      let migrationDatabase: string | undefined;
       if (
         useBundledLocalDependencies &&
         hasReleaseRuntime(paths) &&
@@ -1412,16 +1437,77 @@ export const startKoedServer = async ({
       ) {
         const { resolveSelectedCoreForStart } =
           await import("./runtime-release.js");
+        const { canonicalProcessing, standardMigrationDatabase } =
+          await import("./mlx-migration.js");
+        const { localGgufEpoch, localMlxEpoch, mlxModelKey } =
+          await import("@koed-labs/shared");
+        let verifySource = false;
         const admitSelection = () =>
           resolveSelectedCoreForStart(
             paths,
             refreshedEnv,
-            !nativeLlamaServerOverride(refreshedEnv)
+            !nativeLlamaServerOverride(refreshedEnv),
+            ({ id, pin, localRetrieval }) => {
+              if (localRetrieval) {
+                if (
+                  !canonicalProcessing(refreshedEnv) ||
+                  !standardMigrationDatabase(refreshedEnv)
+                )
+                  throw new Error(
+                    "The migrated index requires its verified local model, processing settings and database."
+                  );
+                migrationDatabase = localRetrieval.database;
+                if (localRetrieval.version === 1)
+                  refreshedEnv.KOED_LOCAL_MLX_SELECTION = id;
+                else refreshedEnv.KOED_LOCAL_EMBEDDING_SELECTION = id;
+              }
+              if (
+                pin.target.platform === "macos" &&
+                "swiftMlx" in pin.components &&
+                canonicalProcessing(refreshedEnv) &&
+                refreshedEnv.EMBEDDING_MODEL === mlxModelKey &&
+                refreshedEnv.MODEL_KEY === mlxModelKey
+              ) {
+                refreshedEnv.KOED_LOCAL_MLX_EPOCH = localMlxEpoch;
+              } else if (
+                pin.target.platform === "macos" &&
+                "llamaCpp" in pin.components &&
+                pin.components.llamaCpp.version === "b10514" &&
+                canonicalProcessing(refreshedEnv) &&
+                refreshedEnv.EMBEDDING_MODEL === "qwen3-0.6b" &&
+                refreshedEnv.MODEL_KEY === "qwen3-0.6b"
+              ) {
+                verifySource = true;
+              }
+            }
           );
         const selected = generationPin
           ? admitSelection()
           : withSourceNativeStartLock(paths, admitSelection);
-        if (selected) paths.nativeSelectionRoot = selected;
+        if (selected) {
+          paths.nativeSelectionRoot = selected;
+          if (verifySource) {
+            const { collectLocalModelStatus } =
+              await import("./local-models-runtime.js");
+            const status = await collectLocalModelStatus(
+              paths,
+              "embedding",
+              refreshedEnv
+            );
+            if (
+              status.state === "installed" &&
+              status.sha256 === status.manifest.defaultSha256
+            )
+              refreshedEnv.KOED_LOCAL_GGUF_EPOCH = localGgufEpoch;
+          }
+          if (
+            resolveLocalModelManifest(paths, "embedding", refreshedEnv).bundle
+          ) {
+            const { mlxLayoutIssue } = await import("./mlx-model-bundle.js");
+            const issue = await mlxLayoutIssue(paths.modelsDir);
+            if (issue) throw new Error(issue.message + " " + issue.action);
+          }
+        }
       }
       if (appRuntime.kind === "source") {
         runCommand(
@@ -1494,6 +1580,7 @@ export const startKoedServer = async ({
 
       if (useBundledLocalDependencies) {
         const result = startLocalPostgresRuntime(paths, refreshedEnv, {
+          ...(migrationDatabase ? { migrationDatabase } : {}),
           spawnSync
         });
         Object.assign(refreshedEnv, result.env);
@@ -1609,7 +1696,10 @@ export const startKoedServer = async ({
           startedAt: supervisorStartedAt
         },
         {
-          onExit: requestShutdown
+          onExit: (restart) => {
+            if (!restart) onExplicitStopRequest?.();
+            requestShutdown();
+          }
         }
       );
 
@@ -1707,28 +1797,31 @@ export const startKoedServer = async ({
         emitStartupMilestone("local_ai_runtime_process_spawned");
       }
 
-      const worker =
+      const worker = spawnManagedProcess(
+        paths,
+        "Worker",
+        process.execPath,
+        [appRuntime.workerEntry],
+        appProcessEnvironment(refreshedEnv),
+        spawn,
         appRuntime.kind === "packaged"
-          ? spawnManagedProcess(
-              paths,
-              "Worker",
-              process.execPath,
-              [appRuntime.workerEntry],
-              appProcessEnvironment(refreshedEnv),
-              spawn,
-              resolve(appRuntime.root, "worker")
-            )
-          : spawnManagedProcess(
-              paths,
-              "Worker",
-              process.execPath,
-              [resolve(paths.repoRoot, "apps/worker/dist/index.js")],
-              appProcessEnvironment(refreshedEnv),
-              spawn,
-              resolve(paths.repoRoot, "apps/worker")
-            );
+          ? resolve(appRuntime.root, "worker")
+          : resolve(paths.repoRoot, "apps/worker"),
+        "worker"
+      );
       manageChild("worker", worker);
       emitStartupMilestone("worker_process_spawned");
+      // Status uses the recorded PID as proof of worker health. Publish it
+      // only after the worker has validated its configuration and opened queues.
+      if (worker.connected) {
+        const response: unknown[] = await Promise.race([
+          startupInterrupted(),
+          once(worker, "message", { signal: AbortSignal.timeout(timeoutMs) })
+        ]);
+        if (response[0] !== "koed.worker.ready")
+          throw new Error("Unexpected worker startup response.");
+        worker.disconnect();
+      }
       if (config.runtimeMode === "local-personal") {
         deviceRequestService = await startDeviceRequestService({
           paths,

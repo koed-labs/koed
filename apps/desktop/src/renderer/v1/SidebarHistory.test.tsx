@@ -531,6 +531,50 @@ describe("Sidebar history", () => {
     await click(popup()!.querySelector(".history-more")!);
     expect(onOpen).toHaveBeenCalledWith(undefined, button());
   });
+  it("groups connected clients without import progress under Idle in new-only mode", async () => {
+    vi.stubGlobal("koedDesktop", {
+      history: {
+        inspect: async () => ({
+          snapshot: { enabled: true, lookbackDays: "none" }
+        })
+      }
+    });
+    const current = homeStatus({
+      codex: {
+        state: "needs_attention",
+        configured: true,
+        details: { captureConnected: false }
+      },
+      claudeCode: {
+        state: "healthy",
+        configured: true,
+        details: { captureConnected: true }
+      },
+      pi: { state: "healthy", configured: true },
+      historicalIngestion: {
+        codex: reading,
+        pi: { ...reading, lifecycle: "unknown" }
+      }
+    });
+    await render(current);
+    await click(button());
+    const idle = () =>
+      popup()?.querySelector(".history-idle")?.getAttribute("aria-label");
+    expect(idle()).toBe("2 Idle · Claude Code, Pi");
+    expect(popup()?.textContent).not.toContain("Codex");
+    await render({
+      ...current,
+      embeddingState: {
+        projection: { liveRows: 1, liveClients: ["claude"] }
+      } as KoedServerStatus["embeddingState"]
+    });
+    expect(idle()).toBe("1 Idle · Pi");
+    expect(popup()?.querySelector('[data-live="true"]')?.textContent).toBe(
+      "Claude CodeLive"
+    );
+    await render(current);
+    expect(idle()).toBe("2 Idle · Claude Code, Pi");
+  });
   it("hides stale imports in new-only mode and still identifies live capture", async () => {
     vi.stubGlobal("koedDesktop", {
       history: {

@@ -78,11 +78,13 @@ const equal = (a: PerformancePreference, b: PerformancePreference) =>
   fields.every(({ key }) => a.overrides[key] === b.overrides[key]);
 
 export function PerformanceSettings({
+  installingUpdate = false,
   onBack,
   api,
   onApplied
 }: {
   onBack: () => void;
+  installingUpdate?: boolean;
   api?: DesktopPerformanceApi;
   onApplied?: () => void;
 }) {
@@ -103,6 +105,7 @@ export function PerformanceSettings({
     !!snapshot && !!draft && !equal(draft.preference, snapshot.preference);
   const stale = changed && draft?.revision !== snapshot?.revision;
   const disabled =
+    installingUpdate ||
     busy ||
     !!error ||
     !snapshot ||
@@ -401,7 +404,7 @@ export function PerformanceSettings({
             size="sm"
             disabled={disabled || !changed || stale}
             onClick={() => {
-              if (draft)
+              if (draft && !disabled && changed && !stale)
                 void apply({
                   ...draft.preference,
                   expectedRevision: draft.revision

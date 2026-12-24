@@ -54,22 +54,29 @@
     {
       "idx": 7,
       "version": "7",
-      "when": 1797436837445,
-      "tag": "0007_recommendation_pilot",
+      "when": 1797354381052,
+      "tag": "0007_grok_build_sources",
       "breakpoints": true
     },
     {
       "idx": 8,
       "version": "7",
-      "when": 1797443671442,
-      "tag": "0008_recommendation_preferences",
+      "when": 1797606194695,
+      "tag": "0008_local_embedding_contract",
       "breakpoints": true
     },
     {
       "idx": 9,
       "version": "7",
-      "when": 1797452872032,
-      "tag": "0009_recommendation_review_usage",
+      "when": 1797737936255,
+      "tag": "0009_projection_and_recall",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798118874588,
+      "tag": "0010_recommendation_pilot",
       "breakpoints": true
     }
   ]

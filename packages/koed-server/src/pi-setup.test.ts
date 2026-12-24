@@ -11,18 +11,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { platformExecutableSearchDirectories } from "./ai-client-registry.js";
+import { hasStalePiPackages, reconcilePiPackages } from "./pi-profile.js";
+import * as shared from "@koed-labs/shared";
 import {
   parsePiModelListOutput,
   piPackageIsListed,
   removePi,
+  piSetupEnvironment,
   resolvePiSetupExecutable,
   resolvePiSetupLauncher,
   setupPi
 } from "./pi-setup.js";
-
-vi.mock("./ai-client-registry.js", { spy: true });
 
 const temporaryDirectories: string[] = [];
 const spawnResult = (stdout = "", status = 0) =>
@@ -157,6 +158,30 @@ describe("Pi setup", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps colon-containing homes intact during Pi lookup",
+    () => {
+      const root = mkdtempSync(resolve(tmpdir(), "koed-pi-colon-"));
+      temporaryDirectories.push(root);
+      const HOME = resolve(root, "pi:work");
+      const launcher = resolve(HOME, ".local/bin/pi");
+      mkdirSync(resolve(launcher, ".."), { recursive: true });
+      writeFileSync(launcher, "#!/bin/sh\n", { mode: 0o700 });
+      expect(resolvePiSetupLauncher({ HOME, PATH: "/bin" }, "darwin")).toBe(
+        launcher
+      );
+    }
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves explicit relative CLI dependency directories but skips empty entries",
+    () => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      const env = piSetupEnvironment({ PATH: "tools::/bin" }, "/koed");
+      expect(env.PATH?.split(":").slice(0, 2)).toEqual(["tools", "/bin"]);
+    }
+  );
+
   it.each([".local/bin", ".pi/agent/bin"])(
     "finds and stores Pi from the macOS fallback directory %s",
     async (directory) => {
@@ -171,13 +196,13 @@ describe("Pi setup", () => {
       writeFileSync(executable, "#!/bin/sh\nexit 0\n");
       chmodSync(executable, 0o700);
       vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-      const homeDirectories = platformExecutableSearchDirectories({
-        HOME: root
-      }).filter((path) => path.startsWith(root + "/"));
+      const homeDirectories = shared
+        .piExecutableSearchDirectories({ HOME: root }, "darwin")
+        .filter((path) => path.startsWith(root + "/"));
       // Ignore any Pi installed in Homebrew or another system directory.
-      vi.mocked(platformExecutableSearchDirectories)
-        .mockReturnValueOnce(homeDirectories)
-        .mockReturnValueOnce(homeDirectories);
+      vi.spyOn(shared, "piExecutableSearchDirectories").mockReturnValue(
+        homeDirectories
+      );
 
       const result = await setupPi(
         {
@@ -215,6 +240,71 @@ describe("Pi setup", () => {
           }
         ]
       });
+    }
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "runs a Pi launcher that needs a macOS fallback directory on PATH",
+    async () => {
+      const root = mkdtempSync(resolve(tmpdir(), "koed-pi-finder-"));
+      temporaryDirectories.push(root);
+      const source = resolve(root, "packages/mcp-server/integrations/pi");
+      const bin = resolve(root, ".local/bin");
+      const launcher = resolve(root, "pi");
+      mkdirSync(resolve(source, "extensions"), { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(resolve(source, "package.json"), "{}\n");
+      writeFileSync(resolve(source, "extensions/koed.mjs"), "export {};\n");
+      writeFileSync(launcher, '#!/bin/sh\nexec koed-test-pi "$@"\n', {
+        mode: 0o700
+      });
+      writeFileSync(
+        resolve(bin, "koed-test-pi"),
+        `#!/bin/sh
+case "$1" in
+  --version) echo 1.10.0 ;;
+  --list-models) echo 'No models available.' ;;
+  install) ;;
+  list) printf '%s\\n' "$KOED_HOME/integrations/pi" ;;
+esac
+`,
+        { mode: 0o700 }
+      );
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      expect(
+        await setupPi({
+          HOME: root,
+          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+          KOED_HOME: resolve(root, "koed"),
+          KOED_REPO_ROOT: root,
+          KOED_PI_EXECUTABLE: launcher
+        })
+      ).toMatchObject({ ok: true });
+    }
+  );
+
+  it.each([
+    ["", 127, /Pi version check failed/],
+    ["0.84.1", 0, /requires Pi 0\.84\.2 or newer/]
+  ])(
+    "reports a Pi version probe (%j, exit %i) accurately",
+    async (stdout, status, error) => {
+      const root = mkdtempSync(resolve(tmpdir(), "koed-pi-version-"));
+      temporaryDirectories.push(root);
+      const source = resolve(root, "packages/mcp-server/integrations/pi");
+      mkdirSync(source, { recursive: true });
+      writeFileSync(resolve(source, "package.json"), "{}\n");
+      const result = await setupPi(
+        {
+          HOME: root,
+          KOED_HOME: resolve(root, "koed"),
+          KOED_REPO_ROOT: root,
+          KOED_PI_EXECUTABLE: process.execPath
+        },
+        (() => spawnResult(stdout, status)) as never
+      );
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(error);
     }
   );
 
@@ -703,3 +793,132 @@ describe("Pi setup", () => {
     );
   });
 });
+
+it("onboarding prunes only old Koed packages after Pi verifies the active registration", async () => {
+  const root = mkdtempSync(resolve(tmpdir(), "koed-pi-replace-"));
+  temporaryDirectories.push(root);
+  const profile = resolve(root, "custom");
+  const file = resolve(profile, "settings.json");
+  const home = resolve(root, "current");
+  const target = resolve(home, "integrations/pi");
+  const old = resolve(root, "old/integrations/pi");
+  const user = resolve(root, ".koed-dev-user/integrations/pi");
+  const source = resolve(root, "packages/mcp-server/integrations/pi");
+  const environment: NodeJS.ProcessEnv = {
+    HOME: root,
+    KOED_REPO_ROOT: root,
+    KOED_HOME: home,
+    PI_CODING_AGENT_DIR: profile,
+    KOED_PI_EXECUTABLE: process.execPath
+  };
+  mkdirSync(profile);
+  for (const dir of [source, old, user]) {
+    mkdirSync(join(dir, "extensions"), { recursive: true });
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: dir === user ? "other" : "@koed-labs/pi-integration",
+        pi: { extensions: ["./extensions/koed.mjs"] }
+      })
+    );
+    writeFileSync(join(dir, "extensions/koed.mjs"), "export {};");
+  }
+  const unrelated = [
+    "npm:koed-theme",
+    { source: "./local", extensions: ["keep"] },
+    user,
+    "../other/integrations/pi"
+  ];
+  const settings = {
+    theme: "dark",
+    packages: [
+      ...unrelated,
+      old,
+      "../.koed-dev-567/integrations/pi",
+      target,
+      "../current/integrations/pi"
+    ]
+  };
+  const before = JSON.stringify(settings);
+  writeFileSync(file, before);
+  let listed = target;
+  const run = () =>
+    setupPi(environment, ((_cmd: string, args: string[]) =>
+      spawnResult(
+        args[0] === "--version" ? "1.1.0" : args[0] === "list" ? listed : ""
+      )) as never);
+  expect(hasStalePiPackages(environment, target)).toBe(true);
+  expect((await run()).ok).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  environment.KOED_ONBOARDING_DEFER_HISTORY = "1";
+  listed = "";
+  expect((await run()).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  listed = target;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await run()).ok).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      theme: "dark",
+      packages: [...unrelated, target]
+    });
+    expect(hasStalePiPackages(environment, target)).toBe(false);
+  }
+  expect(existsSync(join(old, "extensions/koed.mjs"))).toBe(true);
+});
+
+it.each(["relative", "absolute", "file URL", "home"])(
+  "resolves Pi's bare relative registration with a %s old package",
+  (oldPath) => {
+    const profile = mkdtempSync(resolve(tmpdir(), "koed-pi-relative-"));
+    temporaryDirectories.push(profile);
+    const environment = { HOME: profile, PI_CODING_AGENT_DIR: profile };
+    const file = join(profile, "settings.json");
+    const old = "old/integrations/pi";
+    const current = "new/integrations/pi";
+    const target = resolve(profile, current);
+    for (const dir of [old, current]) {
+      mkdirSync(resolve(profile, dir), { recursive: true });
+      writeFileSync(
+        resolve(profile, dir, "package.json"),
+        JSON.stringify({
+          name: "@koed-labs/pi-integration",
+          pi: { extensions: ["./extensions/koed.mjs"] }
+        })
+      );
+    }
+    const keep = [
+      "other/integrations/pi",
+      "npm:theme",
+      "file://remote-host/.koed/integrations/pi",
+      pathToFileURL(resolve(profile, "other/integrations/pi")).href,
+      "~/other/integrations/pi",
+      "git:github.com/user/.koed-dev/integrations/pi",
+      {
+        source: "https://example.com/.koed/integrations/pi",
+        extensions: ["keep"]
+      },
+      oldPath === "relative"
+        ? current
+        : { source: current, extensions: ["./extensions/koed.mjs"] }
+    ];
+    const previous = {
+      relative: old,
+      absolute: resolve(profile, old),
+      "file URL": pathToFileURL(resolve(profile, old)).href,
+      home: `~/${old}`
+    }[oldPath];
+    writeFileSync(
+      file,
+      JSON.stringify({ theme: "dark", packages: [previous, ...keep] })
+    );
+    expect(hasStalePiPackages(environment, target)).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      reconcilePiPackages(environment, target);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        theme: "dark",
+        packages: keep
+      });
+      expect(hasStalePiPackages(environment, target)).toBe(false);
+    }
+  }
+);

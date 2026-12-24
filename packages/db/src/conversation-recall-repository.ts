@@ -1,3 +1,4 @@
+import { localEmbeddingMatchSql } from "./embedding-provenance-sql.js";
 import { LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION } from "@koed-labs/core";
 import {
   authorizedPersonalSelectionSnapshot,
@@ -130,7 +131,7 @@ const currentVectors = (
   join ${embedding.table} vector on vector.memory_embedding_id=e.id
   where ${source} and e.owner_user_id=$1 and e.visibility='personal'
     and e.invalidated_at is null and e.personal_deleted_at is null
-    and e.embedding_model=$4 and e.embedding_dimensions=$5 and e.embedding_version=$6
+    and ${localEmbeddingMatchSql("e", 4, "recall", "vector")}
 )`;
 // A sealed Memory Event can retain more than each searchable representation
 // used. Its source manifest tells us which raw items actually contributed.

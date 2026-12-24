@@ -200,6 +200,7 @@ describe("raw projection service", () => {
         "listen koed_projection_work"
       );
       const sessionId = "00000000-0000-4000-8000-000000000001";
+      vi.mocked(repository.listSourcesNeedingEmbeddings).mockClear();
       connected.emit("notification", {
         channel: "koed_projection_work",
         payload: `history-session:${sessionId}`
@@ -211,6 +212,10 @@ describe("raw projection service", () => {
         sessionIds: [sessionId],
         recoveryAfterSourceId: undefined
       });
+      expect(repository.listSourcesNeedingEmbeddings).not.toHaveBeenCalled();
+      connected.emit("notification", { channel: "koed_projection_work" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(repository.listSourcesNeedingEmbeddings).toHaveBeenCalledOnce();
     } finally {
       await service.stop();
       vi.useRealTimers();
@@ -559,6 +564,390 @@ const createHistoricalService = (
 };
 
 describe("raw Projection historical priority", () => {
+  const automaticHistory = () => {
+    const setup = createHistoricalService();
+    const { repository } = setup;
+    repository.listConversationProjectionActors.mockImplementation(
+      async ({ workClass }) =>
+        workClass === "historical_import_backfill"
+          ? [{ userId: "historical-user" }]
+          : []
+    );
+    for (const session of ["first", "second", "third"]) {
+      repository.projectPendingConversationItems.mockResolvedValueOnce({
+        ...historicalProjectionResult("historical_import_backfill"),
+        progressedSessionIds: [session]
+      });
+    }
+    repository.projectPendingConversationItems.mockResolvedValue(
+      projectionResult([])
+    );
+    return setup;
+  };
+
+  it("waits for dispatch completion before continuing an explicit run", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    options.enqueueProjectedMemoryEventProcessing.mockReturnValueOnce(blocked);
+    const completed = vi.fn();
+    const running = service.run().then(completed);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledOnce();
+      expect(completed).not.toHaveBeenCalled();
+      expect(repository.listSemanticMemoryRebuildActors).not.toHaveBeenCalled();
+      expect(
+        repository.reconcileHistoricalImportProgress
+      ).not.toHaveBeenCalled();
+      release();
+      await running;
+      expect(repository.listSemanticMemoryRebuildActors).toHaveBeenCalledOnce();
+      expect(repository.reconcileHistoricalImportProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionIds: ["first"] })
+      );
+    } finally {
+      release();
+      await running;
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off repeated failures even when updates wake the worker", async () => {
+    vi.useFakeTimers();
+    const { service, options } = automaticHistory();
+    const client = Object.assign(new EventEmitter(), {
+      query: vi.fn().mockResolvedValue({}),
+      release: vi.fn()
+    });
+    options.wakePool = { connect: async () => client };
+    const wake = () =>
+      client.emit("notification", { channel: "koed_projection_work" });
+    options.enqueueProjectedMemoryEventProcessing.mockImplementation(
+      async () => {
+        throw new Error("offline");
+      }
+    );
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(1);
+      wake();
+      await vi.advanceTimersByTimeAsync(248);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      wake();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(2);
+      options.enqueueProjectedMemoryEventProcessing.mockResolvedValue({});
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(4);
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles new live work before waiting on the previous historical dispatch", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockImplementationOnce(() => {
+        repository.listConversationProjectionActors.mockResolvedValueOnce([
+          { userId: "live-user" }
+        ]);
+        return blocked;
+      });
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        repository.projectPendingConversationItems
+      ).toHaveBeenLastCalledWith(
+        { userId: "live-user" },
+        expect.objectContaining({ workClass: "live_capture_projection" })
+      );
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenLastCalledWith({ userId: "live-user" }, expect.any(Array));
+      expect(
+        repository.tryAcquireHistoricalProjectionLease
+      ).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("projects one page ahead, drains dispatch in order and waits on stop", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(blocked);
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(repository.projectPendingConversationItems).toHaveBeenCalledTimes(
+        3
+      );
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(2);
+      expect(options.getHistoricalAdmissionHealth).toHaveBeenCalledTimes(3);
+      expect(
+        repository.reconcileHistoricalImportProgress
+      ).toHaveBeenCalledOnce();
+      expect(
+        repository.tryAcquireHistoricalProjectionLease
+      ).toHaveBeenCalledTimes(3);
+      const stopped = vi.fn();
+      const stopping = service.stop().then(stopped);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).not.toHaveBeenCalled();
+      release();
+      await stopping;
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(3);
+      for (const [index, session] of ["first", "second", "third"].entries()) {
+        expect(
+          repository.reconcileHistoricalImportProgress
+        ).toHaveBeenNthCalledWith(
+          index + 1,
+          expect.objectContaining({ sessionIds: [session] })
+        );
+      }
+    } finally {
+      release();
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("joins overlapping dispatch before processing semantic rebuilds", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(blocked);
+    repository.listSemanticMemoryRebuildActors
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([{ userId: "historical-user" }]);
+    repository.processDueSemanticMemoryRebuilds.mockResolvedValue(
+      semanticRebuildResult([])
+    );
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(repository.listSemanticMemoryRebuildActors).toHaveBeenCalledTimes(
+        2
+      );
+      expect(
+        repository.processDueSemanticMemoryRebuilds
+      ).not.toHaveBeenCalled();
+      expect(
+        repository.reconcileHistoricalImportProgress
+      ).toHaveBeenCalledOnce();
+      const stopping = service.stop();
+      release();
+      await stopping;
+      expect(
+        repository.processDueSemanticMemoryRebuilds
+      ).toHaveBeenCalledOnce();
+      expect(repository.reconcileHistoricalImportProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionIds: ["second"] })
+      );
+    } finally {
+      release();
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for sibling finalization writes after an enqueue fails", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    repository.reconcileHistoricalImportProgress
+      .mockResolvedValueOnce({ finalizations: [], nextRecoverySourceId: null })
+      .mockResolvedValueOnce({
+        finalizations: ["a", "b"].map((sourceId) => ({
+          sourceId,
+          ownerUserId: "historical-user",
+          sessionId: "second"
+        })),
+        nextRecoverySourceId: null
+      });
+    options.enqueueLcmCompaction
+      .mockRejectedValueOnce(new Error("queue unavailable"))
+      .mockReturnValueOnce(blocked);
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(options.enqueueLcmCompaction).toHaveBeenCalledTimes(2);
+      const stopped = vi.fn();
+      const stopping = service.stop().then(stopped);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).not.toHaveBeenCalled();
+      release();
+      await stopping;
+      expect(options.logger.warn).toHaveBeenCalled();
+    } finally {
+      release();
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the pass and the outstanding dispatch when both fail", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    const dispatchError = new Error("dispatch failed");
+    const passError = new Error("rebuild scan failed");
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(dispatchError);
+    repository.listSemanticMemoryRebuildActors
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(passError);
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const err of [dispatchError, passError]) {
+        expect(options.logger.warn).toHaveBeenCalledWith(
+          expect.objectContaining({ err }),
+          expect.any(String)
+        );
+      }
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("increases backoff when consecutive overlapping dispatches fail", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    repository.projectPendingConversationItems.mockResolvedValue(
+      historicalProjectionResult("historical_import_backfill")
+    );
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockRejectedValue(new Error("queue unavailable"));
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(4);
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs a late dispatch failure without rejecting shutdown", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let reject!: (error: Error) => void;
+    const pending = new Promise<void>((_, fail) => {
+      reject = fail;
+    });
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(pending);
+    let stopping: Promise<void> | undefined;
+    repository.listSemanticMemoryRebuildActors
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(async () => {
+        stopping = service.stop();
+        void stopping.catch(() => undefined);
+        return [];
+      });
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopping).toBeDefined();
+      const failure = new Error("dispatch interrupted");
+      reject(failure);
+      await expect(stopping).resolves.toBeUndefined();
+      expect(options.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: failure }),
+        expect.any(String)
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers a failed background dispatch after backoff without dropping progress", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("dispatch failed"));
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(249);
+      expect(repository.projectPendingConversationItems).toHaveBeenCalledTimes(
+        3
+      );
+      expect(options.logger.warn).toHaveBeenCalled();
+      expect(
+        options.recoverProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        options.recoverProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(3);
+      expect(repository.reconcileHistoricalImportProgress).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionIds: expect.arrayContaining(["second", "third"])
+        })
+      );
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("wakes a quiet Worker at the first pending agent seal deadline", async () => {
     vi.useFakeTimers();
     const { service, repository, options } = createHistoricalService();

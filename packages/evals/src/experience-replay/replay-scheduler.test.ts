@@ -4,6 +4,7 @@ import {
   type ReplaySchedulerJob
 } from "./replay-scheduler.js";
 import { CostAdmissionController } from "./cost-admission.js";
+import { SubscriptionQuotaExhaustedError } from "./subscription-pause.js";
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
@@ -18,6 +19,150 @@ const deferred = <T>() => {
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("experience replay scheduler", () => {
+  it("closes quota admission while retaining completed active peers", async () => {
+    const error = new SubscriptionQuotaExhaustedError({
+      provider: "codex",
+      source: "native_error",
+      kind: "subscription_exhausted",
+      scope: null,
+      status: "exhausted",
+      usedPercent: null,
+      resetsAt: null,
+      windowMinutes: null,
+      observedAt: new Date().toISOString()
+    });
+    let queuedStarted = false;
+    const result = await scheduleReplayJobs({
+      mode: "subscription",
+      concurrency: 2,
+      jobs: [
+        {
+          id: "quota",
+          maximumCostUsd: 1,
+          run: async ({ reportError }) => {
+            await Promise.resolve();
+            reportError(error);
+            throw error;
+          }
+        },
+        {
+          id: "active",
+          maximumCostUsd: 1,
+          run: async () => ({ value: 7, observedCostUsd: 0 })
+        },
+        {
+          id: "queued",
+          maximumCostUsd: 1,
+          run: async () => {
+            queuedStarted = true;
+            return { value: 0, observedCostUsd: 0 };
+          }
+        }
+      ]
+    });
+    expect(result.snapshot.stopReason).toBe("subscription_exhausted");
+    expect(queuedStarted).toBe(false);
+    expect(result.results[0]?.status).toBe("failed");
+    expect(result.results[1]?.status).toBe("completed");
+    expect(result.results[2]?.status).toBe("not_started");
+  });
+  it("aborts active peers, waits for cleanup and records queued cleanup stops", async () => {
+    const fatal = deferred<never>();
+    const cleanup = deferred<void>();
+    const fatalCleanup = deferred<void>();
+    let peerAborted = false;
+    let queuedStarted = false;
+    let settled = false;
+    const scheduled = scheduleReplayJobs({
+      mode: "paid",
+      concurrency: 2,
+      paidCostStopUsd: 20,
+      providerSpendingLimitUsd: 20,
+      jobs: [
+        {
+          id: "fatal",
+          maximumCostUsd: 3,
+          run: async ({ observeCost, reportError }) => {
+            observeCost(1);
+            try {
+              return await fatal.promise;
+            } catch (error) {
+              reportError(error);
+              await fatalCleanup.promise;
+              throw error;
+            }
+          }
+        },
+        {
+          id: "peer",
+          maximumCostUsd: 4,
+          run: async ({ signal, observeCost }) => {
+            observeCost(2);
+            await new Promise<void>((resolve) => {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  peerAborted = true;
+                  resolve();
+                },
+                { once: true }
+              );
+            });
+            await cleanup.promise;
+            throw new Error("Peer cancelled after cleanup");
+          }
+        },
+        {
+          id: "queued",
+          maximumCostUsd: 2,
+          run: async () => {
+            queuedStarted = true;
+            return { value: undefined, observedCostUsd: 0 };
+          }
+        }
+      ]
+    }).then((result) => {
+      settled = true;
+      return result;
+    });
+    const failure = new AggregateError(
+      [
+        new Error("Execution failed", {
+          cause: Object.assign(new Error("Stop unconfirmed"), {
+            category: "cleanup-unconfirmed"
+          })
+        })
+      ],
+      "Execution and cleanup failed"
+    );
+    fatal.reject(failure);
+    await flush();
+    expect(peerAborted).toBe(true);
+    expect(queuedStarted).toBe(false);
+    expect(settled).toBe(false);
+    cleanup.resolve();
+    await flush();
+    expect(settled).toBe(false);
+    fatalCleanup.resolve();
+    const result = await scheduled;
+    expect(result.results.map((job) => job.status)).toEqual([
+      "failed",
+      "cancelled",
+      "not_started"
+    ]);
+    expect(result.results[2]).toMatchObject({ reason: "cleanup_unconfirmed" });
+    expect(result.results[0]).toMatchObject({
+      error: failure,
+      observedCostUsd: 3
+    });
+    expect(result.results[1]).toMatchObject({ observedCostUsd: 4 });
+    expect(result.snapshot).toMatchObject({
+      stopReason: "cleanup_unconfirmed",
+      activeJobs: 0,
+      costAdmission: { observedCostUsd: 7, activeAttempts: 0 }
+    });
+  });
+
   it("bounds concurrency and returns input order, not completion order", async () => {
     const pending = [
       deferred<number>(),

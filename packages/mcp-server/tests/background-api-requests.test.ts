@@ -80,6 +80,130 @@ describe("background Memory API requests", () => {
     background.closeBackgroundRequests();
   });
 
+  it.each([
+    ["http://127.0.0.1:3300", 0],
+    ["https://api.example.org", 100]
+  ] as const)(
+    "serialises local runtime work and honours cooldowns on %s",
+    async (apiUrl, spacing) => {
+      vi.useFakeTimers();
+      let finishFirst!: (response: Response) => void;
+      const first = new Promise<Response>((resolve) => {
+        finishFirst = resolve;
+      });
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockReturnValueOnce(first)
+        .mockResolvedValueOnce(
+          new Response("{}", { status: 429, headers: { "retry-after": "2" } })
+        )
+        .mockResolvedValueOnce(new Response("{}"));
+      vi.stubGlobal("fetch", fetch);
+      const client = new MemoryApiClient({
+        apiUrl,
+        apiToken: "test",
+        requestClass: "background",
+        localBackgroundQueue: true
+      });
+      const one = client.historicalImportAdmission();
+      const two = expect(
+        client.historicalImportAdmission()
+      ).rejects.toMatchObject({
+        status: 429
+      });
+      const three = client.historicalImportAdmission();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      finishFirst(new Response("{}"));
+      await one;
+      if (spacing) {
+        await vi.advanceTimersByTimeAsync(spacing - 1);
+        expect(fetch).toHaveBeenCalledTimes(1);
+      }
+      await vi.advanceTimersByTimeAsync(spacing ? 1 : 0);
+      await two;
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await three;
+      expect(fetch).toHaveBeenCalledTimes(3);
+      client.closeBackgroundRequests();
+    }
+  );
+
+  it("keeps ordinary local background requests paced", async () => {
+    vi.useFakeTimers();
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    const client = new MemoryApiClient({
+      apiUrl: "http://127.0.0.1:3300",
+      apiToken: "test",
+      requestClass: "background",
+      localBackgroundQueue: true
+    });
+    await client.accessCheck();
+    const next = client.accessCheck();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await next;
+    expect(fetch).toHaveBeenCalledTimes(2);
+    client.closeBackgroundRequests();
+  });
+
+  it("paces the journal quota and keeps its cooldown independent of memory reads", async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    const journalTimes: number[] = [];
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async (url) => {
+        if (String(url).includes("/v1/conversation-source-artifacts")) {
+          journalTimes.push(Date.now() - startedAt);
+          if (journalTimes.length === 5)
+            return new Response("{}", {
+              status: 429,
+              headers: { "retry-after": "1" }
+            });
+        }
+        return new Response("{}");
+      });
+    vi.stubGlobal("fetch", fetch);
+    const client = new MemoryApiClient({
+      apiUrl: "http://127.0.0.1:3300",
+      apiToken: "test",
+      requestClass: "background",
+      localBackgroundQueue: true
+    });
+    const journal = () =>
+      client.lookupConversationSourceArtifact({
+        sourceKind: "pi",
+        externalSessionId: "session"
+      });
+    const burst = [journal(), journal(), journal(), journal()];
+    for (const [index, request] of burst.entries()) {
+      await vi.advanceTimersByTimeAsync(index === 0 ? 0 : 100);
+      await request;
+    }
+    expect(journalTimes).toEqual([0, 100, 200, 300]);
+    const throttled = expect(journal()).rejects.toMatchObject({ status: 429 });
+    await vi.advanceTimersByTimeAsync(100);
+    await throttled;
+    const resumed = journal();
+    const unrelatedRead = client.getEffectiveCapturePolicy({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(6);
+    await unrelatedRead;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(journalTimes).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(1);
+    await resumed;
+    expect(journalTimes.at(-1)).toBe(1400);
+    client.closeBackgroundRequests();
+  });
+
   it("uses a shared 60-second fallback when retry advice is invalid and cancels on shutdown", async () => {
     vi.useFakeTimers();
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(

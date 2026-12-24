@@ -1,8 +1,27 @@
+import { mlxModelKey, mlxCheckpointHash } from "@koed-labs/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import { createMemorySourceRepository } from "../src/index.js";
 
 describe("local embedding status", () => {
+  it("checks the entire MLX bundle fingerprint before advertising readiness", async () => {
+    vi.stubEnv("EMBEDDING_MODEL", mlxModelKey);
+    vi.stubEnv("EMBEDDING_SERVICE_URL", "http://embedding.test");
+    const repo = createMemorySourceRepository({} as pg.Pool);
+    for (const artifactHash of [undefined, "0".repeat(64), mlxCheckpointHash]) {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        Response.json({
+          status: "ok",
+          model: mlxModelKey,
+          dimensions: 1024,
+          artifactHash
+        })
+      );
+      expect((await repo.getLocalEmbeddingStatus()).healthy).toBe(
+        artifactHash === mlxCheckpointHash
+      );
+    }
+  });
   const originalEmbeddingServiceUrl = process.env.EMBEDDING_SERVICE_URL;
   const originalEmbeddingServiceToken = process.env.EMBEDDING_SERVICE_TOKEN;
   const originalEmbeddingServiceHealthTimeoutMs =
@@ -11,6 +30,7 @@ describe("local embedding status", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     if (originalEmbeddingServiceUrl === undefined) {
       delete process.env.EMBEDDING_SERVICE_URL;
     } else {

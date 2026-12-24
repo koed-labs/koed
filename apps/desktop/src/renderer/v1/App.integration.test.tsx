@@ -2,10 +2,15 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  DesktopUpdateApi,
+  DesktopUpdateState
+} from "@koed-labs/shared/desktop-update-contract";
 import { homeStatus } from "./home/home-status.fixture.js";
 import { memoryModelFixture } from "./onboarding/memory-model.fixture.js";
 import {
   PERSONAL_DESKTOP_CONTRACT_VERSION,
+  personalInventoryConversationKey,
   type PersonalDesktopApi,
   type PersonalDesktopChange,
   type PersonalDesktopConversationEvent,
@@ -460,6 +465,7 @@ describe("V1App launch integration", () => {
     const loadRecallActivity = vi.fn(async () => {
       throw new Error("No detail in this fixture");
     });
+    const changes = new Set<(change: PersonalDesktopChange) => void>();
     const api = {
       loadConversationRecall,
       loadRecallActivity,
@@ -468,7 +474,10 @@ describe("V1App launch integration", () => {
         throw new Error("No source context in this fixture");
       }),
       createProject: vi.fn(),
-      subscribe: () => () => undefined
+      subscribe: (listener: (change: PersonalDesktopChange) => void) => {
+        changes.add(listener);
+        return () => changes.delete(listener);
+      }
     } as unknown as PersonalDesktopApi;
     container = document.createElement("div");
     document.body.append(container);
@@ -660,6 +669,51 @@ describe("V1App launch integration", () => {
     expect(
       container.querySelector(".v1-conversation-summary.is-row")?.textContent
     ).toContain("Keep both Anchor membership reasons.");
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Koed, home"]')!
+        .click()
+    );
+    loadConversationRecall.mockResolvedValue({
+      indexAvailable: true,
+      conversations: []
+    });
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(".v1-home-project-coin")!
+        .click()
+    );
+    const previewTitle = container.querySelector<HTMLButtonElement>(
+      ".v1-home-inspector h3 button"
+    )!;
+    loadConversationRecall.mockClear();
+    await act(async () => {
+      for (const listener of changes)
+        listener({
+          type: "ask_questions_changed",
+          questionIds: [questionId],
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION
+        });
+    });
+    expect(loadConversationRecall).toHaveBeenCalledWith({
+      sessionIds: [sessionId]
+    });
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Full summary"]')!
+        .click()
+    );
+    const opener = document.querySelector<HTMLButtonElement>(
+      '.v1-quick-read-popup [aria-label="Summary settings"]'
+    )!;
+    await act(async () => opener.click());
+    expect(opener.isConnected).toBe(false);
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!
+        .click()
+    );
+    await vi.waitFor(() => expect(document.activeElement).toBe(previewTitle));
     localStorage.removeItem(cadenceKey);
   });
 
@@ -668,7 +722,7 @@ describe("V1App launch integration", () => {
     "signed out with saved model",
     "missing registration"
   ])(
-    "opens AI models from a Claude square and restores focus (%s)",
+    "previews Claude, opens AI models and restores focus (%s)",
     async (scenario) => {
       const saved = scenario !== "signed out";
       const missingRegistration = scenario === "missing registration";
@@ -770,6 +824,18 @@ describe("V1App launch integration", () => {
         square.focus();
         square.click();
       });
+      expect(square.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector(".v1-settings-popup")).toBeNull();
+      const settings = container.querySelector<HTMLButtonElement>(
+        ".v1-home-overview button"
+      )!;
+      expect(settings.textContent).toBe(saved ? "Client settings" : "");
+      expect(settings.getAttribute("aria-label")).toBe("Claude Code settings");
+      expect(settings.querySelector("svg")).not.toBeNull();
+      await act(async () => {
+        settings.focus();
+        settings.click();
+      });
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
       });
@@ -814,7 +880,7 @@ describe("V1App launch integration", () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
       });
-      expect(document.activeElement).toBe(square);
+      expect(document.activeElement).toBe(settings);
     }
   );
 
@@ -830,7 +896,7 @@ describe("V1App launch integration", () => {
   );
 
   async function checkNamedPreview(outcome: (typeof previewCases)[number]) {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: Date.parse("2026-07-24T12:00:00Z") });
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     let ready = false;
     const listeners = new Set<() => void>();
@@ -1023,11 +1089,34 @@ describe("V1App launch integration", () => {
     await act(async () => changed(change));
     expect(listProjects).toHaveBeenCalledTimes(2);
     await act(async () => finishFirst([]));
-    expect(container.querySelector("[data-coin-conversation]")).toBeNull();
+    expect(
+      container.querySelector(".v1-home-floor [data-coin-conversation]")
+    ).toBeNull();
     await act(async () => finishBackground([named, loose]));
     const coin = () =>
-      container!.querySelector<HTMLElement>("[data-coin-conversation]");
+      container!.querySelector<HTMLElement>(
+        ".v1-home-floor [data-coin-conversation]"
+      );
     expect(coin()?.dataset.motion).toBe("rest");
+    const assigned = container.querySelector<HTMLButtonElement>(
+      ".v1-home-project-coin"
+    )!;
+    await act(async () => assigned.click());
+    expect(
+      container.querySelector(".v1-home-inspector h3")?.textContent
+    ).toContain("Project Conversation");
+    await act(async () => assigned.click());
+    expect(container.querySelector(".v1-home-today")?.textContent).toContain(
+      "1 recent conversation loose"
+    );
+    const projectKin = container.querySelector<HTMLButtonElement>(
+      ".v1-home-kin[data-coin-project]"
+    )!;
+    await act(async () => projectKin.click());
+    expect(container.querySelector(".v1-home-overview")?.textContent).toContain(
+      "Latest · Project Conversation"
+    );
+    await act(async () => projectKin.click());
 
     const newer = {
       ...loose,
@@ -1152,7 +1241,7 @@ describe("V1App launch integration", () => {
     expect(container.textContent).not.toContain("Services are stopped");
     expect(container.textContent).toContain("Making room for your Projects");
     expect(container.textContent).not.toContain("needs a hand");
-    expect(container.textContent).not.toContain("No conversations yet");
+    expect(container.textContent).not.toContain("No projects yet");
     expect(container.querySelector(".v1-nav-projects")).not.toBeNull();
     expect(inventoryLoad.calls).toBe(0);
 
@@ -1165,8 +1254,10 @@ describe("V1App launch integration", () => {
     await act(async () => {
       for (const listener of listeners) listener();
     });
-    expect(container.textContent).toContain("Services starting…");
-    expect(container.textContent).not.toContain("No conversations yet");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
+    expect(container.textContent).not.toContain("No projects yet");
     expect(container.querySelector(".v1-nav-projects")).not.toBeNull();
     expect(inventoryLoad.calls).toBe(0);
 
@@ -1176,7 +1267,9 @@ describe("V1App launch integration", () => {
     await act(async () => {
       for (const listener of listeners) listener();
     });
-    expect(container.textContent).toContain("Services starting…");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
     status = {
       ...status,
       state: "healthy",
@@ -1185,7 +1278,9 @@ describe("V1App launch integration", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    expect(container.textContent).not.toContain("Services starting…");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
     expect(container.textContent).toContain("External captured Conversation");
     expect(inventoryLoad.calls).toBeGreaterThan(0);
     const readyProbes = invoke.mock.calls.length;
@@ -1202,8 +1297,12 @@ describe("V1App launch integration", () => {
     await act(async () => {
       for (const listener of listeners) listener();
     });
-    expect(container.textContent).not.toContain("Services starting…");
-    expect(container.textContent).toContain("Services are unavailable");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services starting…");
+    expect(
+      container.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Services are unavailable");
     expect(container.textContent).toContain("External captured Conversation");
     await act(async () => root!.unmount());
     root = undefined;
@@ -1216,11 +1315,13 @@ describe("V1App launch integration", () => {
     },
     previewSidebarTour = false,
     writeProfile?: (profile: V1Profile) => Promise<V1Profile>,
-    refresh = async () => undefined
+    refresh = async () => undefined,
+    updates?: DesktopUpdateApi
   ) => {
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
       value: {
+        updates,
         previewSidebarTour,
         status: { subscribe: () => () => {} },
         v1State: {
@@ -1262,7 +1363,10 @@ describe("V1App launch integration", () => {
   };
 
   it("lets slow inventory finish while history status keeps refreshing", async () => {
-    const { groups } = createProjectSourceFixture();
+    const { groups, threads } = createProjectSourceFixture();
+    const key = personalInventoryConversationKey(threads.unresolved);
+    const coin = () =>
+      container!.querySelector(`[data-coin-conversation="${key}"]`);
     const slow = deferred<PersonalDesktopProject[]>();
     const listProjects = vi.fn(() => slow.promise);
     inventoryLoad.realApi = {
@@ -1292,7 +1396,10 @@ describe("V1App launch integration", () => {
       });
     desktopStatus.status = history(0);
     const render = await renderOwner();
-    expect(container!.textContent).toContain("Loading conversations…");
+    expect(
+      container!.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Loading conversations…");
+    expect(coin()).toBeNull();
     // A replacement read would still be pending when the initial one resolves.
     const next = deferred<PersonalDesktopProject[]>();
     listProjects.mockReturnValue(next.promise);
@@ -1302,7 +1409,10 @@ describe("V1App launch integration", () => {
       await render();
     }
     await act(async () => slow.resolve(groups));
-    expect(container!.textContent).not.toContain("Loading conversations…");
+    expect(coin()).not.toBeNull();
+    expect(
+      container!.querySelector(".v1-nav-scroll")!.textContent
+    ).not.toContain("Loading conversations…");
     expect(listProjects).not.toHaveBeenCalled();
     desktopStatus.status = history(4);
     await render();
@@ -1476,7 +1586,9 @@ describe("V1App launch integration", () => {
       expect(quietStart()?.textContent).toContain(
         "Making conversations searchable"
       );
-      expect(container!.textContent).toContain("Loading conversations…");
+      expect(
+        container!.querySelector(".v1-nav-scroll")!.textContent
+      ).not.toContain("Loading conversations…");
       expect(tour()).toBeNull();
 
       const importedProject =
@@ -1649,11 +1761,13 @@ describe("V1App launch integration", () => {
     );
     expect(stepOne()).not.toBeNull();
     expect(next().disabled).toBe(true);
-    inventoryLoad.load = () => snapshot;
+    const retryLoad = vi.fn(() => snapshot);
+    inventoryLoad.load = retryLoad;
     const retry = [...container!.querySelectorAll("button")].find(
       (button) => button.textContent === "Retry"
     )!;
     await act(async () => retry.click());
+    expect(retryLoad).toHaveBeenCalledWith(undefined);
     expect(next().disabled).toBe(false);
     await act(async () => next().click());
     expect(document.querySelector('[data-home-tour="2"]')).not.toBeNull();
@@ -1723,7 +1837,15 @@ describe("V1App launch integration", () => {
       const conversation = () =>
         container!.querySelector<HTMLButtonElement>("[data-coin-conversation]");
       await vi.waitFor(() => expect(conversation()).not.toBeNull());
-      await act(async () => conversation()!.click());
+      const openCoin = async () => {
+        await act(async () => conversation()!.click());
+        const preview = container!.querySelector<HTMLButtonElement>(
+          ".v1-home-inspector h3 button"
+        );
+        expect(preview?.textContent).toBe(initialThread.name);
+        await act(async () => preview!.click());
+      };
+      await openCoin();
       expect(container!.textContent).toContain(first.content);
       expect(loadEventPage).toHaveBeenCalledOnce();
 
@@ -1741,7 +1863,7 @@ describe("V1App launch integration", () => {
       await act(async () => window.dispatchEvent(new Event("focus")));
       if (trigger === "on selection") {
         expect(loadEventPage).toHaveBeenCalledOnce();
-        await act(async () => conversation()!.click());
+        await openCoin();
       }
       expect(inventoryLoad.conversationProps?.thread).toMatchObject({
         eventCount: 2
@@ -1756,6 +1878,72 @@ describe("V1App launch integration", () => {
       );
     }
   );
+
+  it.each(["blocked", "failed"] as const)(
+    "replaces Home recovery during installation and restores it when %s",
+    async (phase) => {
+      vi.useFakeTimers();
+      const available: DesktopUpdateState = {
+        status: "available",
+        checkedAt: null,
+        installedVersion: "1.0.0",
+        release: { version: "1.1.0", summary: "", inApp: true }
+      };
+      let publish!: (state: DesktopUpdateState) => void;
+      const render = await renderOwner(undefined, false, undefined, undefined, {
+        getState: async () => available,
+        checkForUpdates: vi.fn(),
+        openReleasePage: vi.fn(),
+        downloadUpdate: vi.fn(),
+        installUpdate: vi.fn(),
+        subscribe(listener) {
+          publish = listener;
+          return () => {};
+        }
+      });
+      await act(async () =>
+        publish({
+          ...available,
+          transfer: { phase: "installing", percent: 100 }
+        })
+      );
+      desktopStatus.status = homeStatus({
+        lifecycle: { state: "stopped", message: "Stopped" }
+      });
+      await render();
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(container!.textContent).toContain("Restarting Koed…");
+      expect(container!.textContent).not.toContain("Start them in Settings");
+      expect(container!.textContent).not.toContain("Services stopped");
+      expect(container!.textContent).not.toContain("needs a hand");
+      expect(container!.textContent).not.toContain("Start Koed");
+      await act(async () =>
+        publish({ ...available, transfer: { phase, percent: 100 } })
+      );
+      expect(container!.textContent).toContain("Ada needs a hand");
+      expect(container!.textContent).toContain("Start Koed");
+    }
+  );
+
+  it("waits for the replacement to restore services without offering a competing start", async () => {
+    vi.useFakeTimers();
+    desktopStatus.status = homeStatus({
+      api: { state: "starting", url: "" },
+      updateRecoveryPending: true,
+      lifecycle: { state: "starting", message: "Restoring services" }
+    });
+    const render = await renderOwner();
+    await act(async () => vi.advanceTimersByTime(30_000));
+    expect(container!.textContent).toContain("Making room for your Projects");
+    expect(container!.textContent).not.toContain("needs a hand");
+    expect(container!.textContent).not.toContain("Start Koed");
+
+    desktopStatus.status = homeStatus({
+      lifecycle: { state: "stopped", message: "Stopped" }
+    });
+    await render();
+    expect(container!.textContent).toContain("Start Koed");
+  });
 
   it("reveals recovery after the initial grace and does not hide it on returning Home", async () => {
     vi.useFakeTimers();

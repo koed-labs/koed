@@ -1,3 +1,4 @@
+import { GrokBuildRow } from "./GrokBuildRow.js";
 import { useRef, useState, type Ref } from "react";
 import {
   Badge,
@@ -17,6 +18,8 @@ import {
 } from "./onboarding/model.js";
 import {
   aiClientHealth,
+  clientConnectionAction,
+  type ClientConnectionAction,
   clientConnectionLabels,
   clientConnectionReasons,
   clientModelLimitation,
@@ -27,8 +30,11 @@ import { AntigravityProfileDialog } from "./onboarding/AntigravityProfileDialog.
 import { SummarySettings } from "./project-page/SummarySettings.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { useMemoryModel } from "./use-memory-model.js";
-import { AiClientLogo } from "../views/personal/AiClientLogo.js";
-import { integrationConsentDescription } from "../views/preferences/integration-consent.js";
+import { ClientIcon } from "./ClientIcon.js";
+import {
+  integrationConsentArgs,
+  integrationConsentDescription
+} from "../views/preferences/integration-consent.js";
 import {
   ConfirmAction,
   ConnectionDetailsPopup,
@@ -47,7 +53,7 @@ import type {
   StatusSnapshot
 } from "../services/desktop-commands.js";
 
-type Mutation = "Connect" | "Repair" | "Disconnect";
+type Mutation = ClientConnectionAction | "Disconnect";
 const mutationCommands = {
   Connect: "setup",
   Repair: "repair",
@@ -119,7 +125,7 @@ export function SettingsModels({
   } | null>(null);
   const [pending, setPending] = useState<{
     action: Mutation;
-    id: ClientId;
+    id: Exclude<ClientId, "grok-build">;
     label: string;
     conflictingMcpName?: string | null;
   } | null>(null);
@@ -160,9 +166,18 @@ export function SettingsModels({
             return saved.map((issue) => ({
               ...issue,
               repairable:
-                health.configured && issue.registration?.repairable === true
+                id !== "grok-build" &&
+                health.configured &&
+                issue.registration?.repairable === true
             }));
           if (!health.configured && !health.installed) return [];
+          if (
+            id === "grok-build" &&
+            !status?.grokBuild?.installations.some(
+              (e) => e.installation === "cli" && e.configured
+            )
+          )
+            return [];
           if (id === "antigravity" && !status?.antigravity?.configured)
             return [];
           const signedOut = clientSignedOut(id, picker.confirmedRead, status);
@@ -217,7 +232,7 @@ export function SettingsModels({
         ActionResult & {
           capabilityRefresh?: { refreshed?: boolean; refreshError?: string };
         }
-      >(`check_${id}`);
+      >(id === "grok-build" ? "check_grok_build" : `check_${id}`);
       const discovery = result?.capabilityRefresh?.refreshed;
       if (
         discovery === false ||
@@ -231,7 +246,8 @@ export function SettingsModels({
           "status"
         );
       }
-      if (discovery !== false) picker.reread();
+      if (id === "grok-build") picker.retry();
+      else if (discovery !== false) picker.reread();
     } catch (cause) {
       showActionError("Couldn’t check model availability.", errorText(cause));
     }
@@ -242,9 +258,11 @@ export function SettingsModels({
     setActionError(null);
     setNotice(null);
     try {
+      const command =
+        `${mutationCommands[pending.action]}_${pending.id}` as const;
       const result = await statusStore.run<ActionResult>(
-        `${mutationCommands[pending.action]}_${pending.id}`,
-        { operatorConsented: true }
+        command,
+        integrationConsentArgs(command, pending.conflictingMcpName)
       );
       if (result?.ok === false) {
         showActionError(message, result.message ?? result.error);
@@ -293,6 +311,21 @@ export function SettingsModels({
     <>
       <Group title="AI Clients">
         {rows.map(({ id, label, health }) => {
+          if (id === "grok-build")
+            return status?.grokBuild ? (
+              <GrokBuildRow
+                key={id}
+                report={status.grokBuild}
+                health={health}
+                ref={id === focusClient ? focusRef : undefined}
+                disabled={disabled}
+                portal={portal}
+                statusStore={statusStore}
+                refreshModels={picker.retry}
+                onError={showActionError}
+                onCheck={() => void runConnectionCheck(id, label)}
+              />
+            ) : null;
           const grants =
             id === "antigravity"
               ? antigravityIntegrationStatus(status)?.details
@@ -305,12 +338,7 @@ export function SettingsModels({
               label,
               conflictingMcpName: health.conflictingMcpName
             });
-          const primaryAction =
-            health.state === "not_connected"
-              ? "Connect"
-              : health.repairable
-                ? "Repair"
-                : null;
+          const primaryAction = clientConnectionAction(health);
           const check = () => void runConnectionCheck(id, label);
           const showCheck =
             health.state === "unavailable" ||
@@ -345,9 +373,7 @@ export function SettingsModels({
               tabIndex={-1}
               ref={id === focusClient ? focusRef : undefined}
             >
-              <span className={"client-icon " + id}>
-                <AiClientLogo id={id} />
-              </span>
+              <ClientIcon id={id} />
               <div className="row-copy">
                 <strong>{label}</strong>
                 {subline && <small>{subline}</small>}
@@ -364,6 +390,7 @@ export function SettingsModels({
                     className="client-action"
                     size="sm"
                     variant="outline"
+                    data-connection-action={primaryAction}
                     aria-label={`${primaryAction} ${label}`}
                     disabled={disabled}
                     onClick={() => change(primaryAction)}
@@ -454,6 +481,7 @@ export function SettingsModels({
           );
         })}
       </Group>
+
       <Group title="Model settings">
         <MemoryModelLink
           read={picker.read}
@@ -485,7 +513,11 @@ export function SettingsModels({
           busy={disabled || picker.refreshing}
           onCheck={(id) => void runCheck(id)}
           onCopyCommand={(command) => void copyLogin(command)}
-          onRepair={(id, label) => setPending({ action: "Repair", id, label })}
+          onRepair={(id, label) =>
+            id === "grok-build"
+              ? void runCheck(id)
+              : setPending({ action: "Repair", id, label })
+          }
           onPrivateProfileRequired={() => setProfileDialog("open")}
           profileOpen={profileDialog === "open"}
         >
@@ -536,7 +568,11 @@ export function SettingsModels({
       {pending && (
         <ConfirmAction
           title={`${pending.action} ${pending.label}?`}
-          label={pending.action}
+          label={
+            pending.action === "Repair" && pending.conflictingMcpName
+              ? "Replace and repair"
+              : pending.action
+          }
           destructive={pending.action === "Disconnect"}
           description={integrationConsentDescription(
             `${mutationCommands[pending.action]}_${pending.id}`,

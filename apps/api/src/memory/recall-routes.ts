@@ -1,7 +1,10 @@
 import { planRepositorySearch } from "@koed-labs/shared";
 import { answerMemory, searchMemory } from "@koed-labs/core";
 import { actorForAuthenticatedRequest } from "../auth/session.js";
-import type { SharedMemorySemanticCandidate } from "@koed-labs/db";
+import type {
+  SharedMemorySemanticCandidate,
+  SharedMemorySemanticAuthorizationBoundary
+} from "@koed-labs/db";
 import type { FastifyInstance } from "fastify";
 import type { ApiRouteContext } from "../server/context.js";
 import { searchMemorySchema } from "./recall-schemas.js";
@@ -118,6 +121,121 @@ const teamHit = (
   };
 };
 
+// Both endpoints must propagate incomplete coverage even when the
+// authorised page is empty. Report no details about the excluded items.
+async function retrieveTeamEvidence(
+  context: ApiRouteContext,
+  repo: ReturnType<ApiRouteContext["requireRepository"]>,
+  actor: Awaited<ReturnType<typeof actorForAuthenticatedRequest>>,
+  input: ReturnType<typeof searchMemorySchema.parse>,
+  teamWorkspaceId: string,
+  authorizationBoundary: SharedMemorySemanticAuthorizationBoundary,
+  retrievalStartedAt: number
+) {
+  const embedding = await embedTeamSemanticQuery(
+    input.query,
+    context.internalServices.fetch
+  );
+  let semanticRetrievalComplete = true;
+  const semanticInput = {
+    reportIncompleteCoverage: () => {
+      semanticRetrievalComplete = false;
+    },
+    teamWorkspaceId,
+    queryVector: embedding.vector,
+    model: embedding.model,
+    dimensions: embedding.dimensions,
+    version: embedding.version,
+    limit: input.limit,
+    searchDomain: input.search_domain,
+    sessionId: input.session_id,
+    projectId: input.project_id,
+    repositoryContext: input.repository_context,
+    maxSearchPasses: input.max_search_passes,
+    recentDays: input.recent_days,
+    sourceAfter: input.source_after?.toISOString(),
+    sourceBefore: input.source_before?.toISOString(),
+    exactHints: input.exact_hints,
+    representations: teamRepresentationsForStage(input.retrieval_stage),
+    parentCandidateIds: input.parent_node_ids,
+    authorizationBoundary
+  };
+  const scoreScan = input.retrieval_stage === "score_scan";
+  const stageScans = scoreScan
+    ? await repo.scanAuthorizedSharedMemorySemanticItems(actor, semanticInput)
+    : [];
+  const candidates = scoreScan
+    ? []
+    : await repo.searchAuthorizedSharedMemorySemanticItems(actor, {
+        ...semanticInput,
+        strictLimit: input.strict_limit
+      });
+  const hits = candidates.map((candidate) =>
+    teamHit(candidate, true, input.parent_node_ids)
+  );
+  const candidateCount = scoreScan
+    ? stageScans.reduce((sum, scan) => sum + scan.candidateCount, 0)
+    : candidates.length;
+  const stages = (
+    [
+      ["rollup_search", "lcm_rollups"],
+      ["scoped_leaf_search", "lcm_leaves"],
+      ["curated_memory_search", "curated_assertions"],
+      ["fresh_pending_search", "memory_events"]
+    ] as const
+  ).map(([name, representation]) => {
+    const selected = candidates.filter(
+      (candidate) => candidate.representation === representation
+    );
+    const scan = stageScans.find(
+      (candidate) => candidate.representation === representation
+    );
+    const ran = teamStageRan(input.retrieval_stage, name);
+    return {
+      name,
+      ran,
+      used:
+        input.retrieval_stage !== "score_scan" && ran && selected.length > 0,
+      candidateCount: ran ? (scan?.candidateCount ?? selected.length) : 0,
+      selectedCount:
+        input.retrieval_stage !== "score_scan" && ran ? selected.length : 0,
+      durationMs: Math.max(0, performance.now() - retrievalStartedAt),
+      parallelGroup: "team_shared_semantic_first_pass",
+      temporalFilterApplied: Boolean(
+        input.source_after || input.source_before || input.recent_days
+      ),
+      topScore: scan?.topScore ?? selected[0]?.score,
+      countAboveThreshold: ran ? (scan?.candidateCount ?? selected.length) : 0,
+      maxAllowed: ran ? input.limit : 0
+    };
+  });
+  const retrieval = {
+    semanticRetrievalComplete,
+    ...(!semanticRetrievalComplete
+      ? {
+          semanticRetrievalError:
+            "Some shared memories could not be searched with the selected embedding model."
+        }
+      : {}),
+    searchPasses: planRepositorySearch({
+      retrievalScope: "team",
+      searchDomain: input.search_domain,
+      repositoryContext: input.repository_context,
+      retrievalStage: input.retrieval_stage,
+      limit: input.limit,
+      maxSearchPasses: input.max_search_passes ?? 1
+    }).searchPasses,
+    retrievalMode: "semantic_vector" as const,
+    vectorHitsCount: candidateCount,
+    textHitsCount: 0,
+    embeddingModel: embedding.model,
+    embeddingDimensions: embedding.dimensions,
+    vectorCandidateCount: candidateCount,
+    stages
+  };
+  return { hits, candidateCount, retrieval };
+}
+
 export const registerRecallRoutes = (
   app: FastifyInstance,
   context: ApiRouteContext
@@ -175,118 +293,22 @@ export const registerRecallRoutes = (
               teamWorkspaceId: input.team_workspace_id,
               maximumGrantCount: MEMORY_ANSWER_AUTHORIZATION_BOUNDARY_MAX_GRANTS
             });
-        const embedding = await embedTeamSemanticQuery(
-          input.query,
-          context.internalServices.fetch
+        const { hits, retrieval } = await retrieveTeamEvidence(
+          context,
+          repo,
+          actor,
+          input,
+          input.team_workspace_id,
+          authorizationBoundary,
+          retrievalStartedAt
         );
-        const semanticInput = {
-          teamWorkspaceId: input.team_workspace_id,
-          queryVector: embedding.vector,
-          model: embedding.model,
-          dimensions: embedding.dimensions,
-          version: embedding.version,
-          limit: input.limit,
-          searchDomain: input.search_domain,
-          sessionId: input.session_id,
-          projectId: input.project_id,
-          repositoryContext: input.repository_context,
-          maxSearchPasses: input.max_search_passes,
-          recentDays: input.recent_days,
-          sourceAfter: input.source_after?.toISOString(),
-          sourceBefore: input.source_before?.toISOString(),
-          exactHints: input.exact_hints,
-          representations: teamRepresentationsForStage(input.retrieval_stage),
-          parentCandidateIds: input.parent_node_ids,
-          authorizationBoundary
-        };
-        const scoreScan = input.retrieval_stage === "score_scan";
-        const stageScans = scoreScan
-          ? await repo.scanAuthorizedSharedMemorySemanticItems(
-              actor,
-              semanticInput
-            )
-          : [];
-        const candidates = scoreScan
-          ? []
-          : await repo.searchAuthorizedSharedMemorySemanticItems(actor, {
-              ...semanticInput,
-              strictLimit: input.strict_limit
-            });
-        const hits = candidates.map((candidate) =>
-          teamHit(candidate, true, input.parent_node_ids)
-        );
-        const candidateCount = scoreScan
-          ? stageScans.reduce((sum, scan) => sum + scan.candidateCount, 0)
-          : candidates.length;
-        const stages = (
-          [
-            ["rollup_search", "lcm_rollups"],
-            ["scoped_leaf_search", "lcm_leaves"],
-            ["curated_memory_search", "curated_assertions"],
-            ["fresh_pending_search", "memory_events"]
-          ] as const
-        ).map(([name, representation]) => {
-          const selected = candidates.filter(
-            (candidate) => candidate.representation === representation
-          );
-          const scan = stageScans.find(
-            (candidate) => candidate.representation === representation
-          );
-          const ran = teamStageRan(input.retrieval_stage, name);
-          return {
-            name,
-            ran,
-            used:
-              input.retrieval_stage !== "score_scan" &&
-              ran &&
-              selected.length > 0,
-            candidateCount: ran ? (scan?.candidateCount ?? selected.length) : 0,
-            selectedCount:
-              input.retrieval_stage !== "score_scan" && ran
-                ? selected.length
-                : 0,
-            durationMs: Math.max(0, performance.now() - retrievalStartedAt),
-            parallelGroup: "team_shared_semantic_first_pass",
-            temporalFilterApplied: Boolean(
-              input.source_after || input.source_before || input.recent_days
-            ),
-            topScore: scan?.topScore ?? selected[0]?.score,
-            countAboveThreshold: ran
-              ? (scan?.candidateCount ?? selected.length)
-              : 0,
-            maxAllowed: ran ? input.limit : 0
-          };
-        });
         return {
           hits,
           rawHitsCount: hits.length,
           lcmHitsCount: hits.filter((hit) => hit.sourceType === "memory_node")
             .length,
-          retrieval: {
-            searchPasses: planRepositorySearch({
-              retrievalScope: "team",
-              searchDomain: input.search_domain,
-              repositoryContext: input.repository_context,
-              retrievalStage: input.retrieval_stage,
-              limit: input.limit,
-              maxSearchPasses: input.max_search_passes ?? 1
-            }).searchPasses,
-            retrievalMode: "semantic_vector",
-            vectorHitsCount: candidateCount,
-            textHitsCount: 0,
-            embeddingModel: embedding.model,
-            embeddingDimensions: embedding.dimensions,
-            vectorCandidateCount: candidateCount,
-            stages
-          },
-          retrievalMode: "semantic_vector",
-          vectorHitsCount: candidateCount,
-          textHitsCount: 0,
-          embeddingModel: embedding.model,
-          embeddingDimensions: embedding.dimensions,
-          semanticRetrievalComplete: true,
-          vectorCandidateCount: candidateCount,
-
+          retrieval,
+          ...retrieval,
           visibilityLabels: ["team"]
         };
       }
@@ -304,6 +326,7 @@ export const registerRecallRoutes = (
         sourceBefore: input.source_before?.toISOString(),
         exactHints: input.exact_hints,
         retrievalStage: input.retrieval_stage,
+        projectStageBudget: input.project_stage_budget,
         parentNodeIds: input.parent_node_ids,
         strictLimit: input.strict_limit,
         repositoryContext: input.repository_context,
@@ -322,6 +345,9 @@ export const registerRecallRoutes = (
 
       return {
         hits: result.results,
+        ...(result.projectStages
+          ? { projectStages: result.projectStages }
+          : {}),
         rawHitsCount: result.results.length,
         lcmHitsCount: result.results.length,
         retrieval: { ...result.metadata, ...indexProof },
@@ -375,95 +401,19 @@ export const registerRecallRoutes = (
             subjectUserId: user.id,
             boundary: authorizationBoundary
           });
-        const embedding = await embedTeamSemanticQuery(
-          input.query,
-          context.internalServices.fetch
+        const {
+          hits: evidence,
+          candidateCount,
+          retrieval
+        } = await retrieveTeamEvidence(
+          context,
+          repo,
+          actor,
+          input,
+          input.team_workspace_id,
+          authorizationBoundary,
+          retrievalStartedAt
         );
-        const semanticInput = {
-          teamWorkspaceId: input.team_workspace_id,
-          queryVector: embedding.vector,
-          model: embedding.model,
-          dimensions: embedding.dimensions,
-          version: embedding.version,
-          limit: input.limit,
-          searchDomain: input.search_domain,
-          sessionId: input.session_id,
-          projectId: input.project_id,
-          repositoryContext: input.repository_context,
-          maxSearchPasses: input.max_search_passes,
-          recentDays: input.recent_days,
-          sourceAfter: input.source_after?.toISOString(),
-          sourceBefore: input.source_before?.toISOString(),
-          exactHints: input.exact_hints,
-          representations: teamRepresentationsForStage(input.retrieval_stage),
-          parentCandidateIds: input.parent_node_ids,
-          authorizationBoundary
-        };
-        const scoreScan = input.retrieval_stage === "score_scan";
-        const stageScans = scoreScan
-          ? await repo.scanAuthorizedSharedMemorySemanticItems(
-              actor,
-              semanticInput
-            )
-          : [];
-        const candidates = scoreScan
-          ? []
-          : await repo.searchAuthorizedSharedMemorySemanticItems(actor, {
-              ...semanticInput,
-              strictLimit: input.strict_limit
-            });
-        const evidence = candidates.map((candidate) =>
-          teamHit(candidate, true, input.parent_node_ids)
-        );
-        const candidateCount = scoreScan
-          ? stageScans.reduce((sum, scan) => sum + scan.candidateCount, 0)
-          : candidates.length;
-        const stages = (
-          [
-            ["rollup_search", "lcm_rollups"],
-            ["scoped_leaf_search", "lcm_leaves"],
-            ["curated_memory_search", "curated_assertions"],
-            ["fresh_pending_search", "memory_events"]
-          ] as const
-        ).map(([name, representation]) => {
-          const selected = candidates.filter(
-            (candidate) => candidate.representation === representation
-          );
-          const scan = stageScans.find(
-            (candidate) => candidate.representation === representation
-          );
-          const ran = teamStageRan(input.retrieval_stage, name);
-          return {
-            name,
-            ran,
-            used:
-              input.retrieval_stage !== "score_scan" &&
-              ran &&
-              selected.length > 0,
-            candidateCount: ran ? (scan?.candidateCount ?? selected.length) : 0,
-            selectedCount:
-              input.retrieval_stage !== "score_scan" && ran
-                ? selected.length
-                : 0,
-            durationMs: Math.max(0, performance.now() - retrievalStartedAt),
-            parallelGroup: "team_shared_semantic_first_pass",
-            topScore: scan?.topScore ?? selected[0]?.score,
-            countAboveThreshold: ran
-              ? (scan?.candidateCount ?? selected.length)
-              : 0,
-            maxAllowed: ran ? input.limit : 0
-          };
-        });
-        const retrieval = {
-          retrievalMode: "semantic_vector" as const,
-          vectorHitsCount: candidateCount,
-          textHitsCount: 0,
-          embeddingModel: embedding.model,
-          embeddingDimensions: embedding.dimensions,
-          vectorCandidateCount: candidateCount,
-
-          stages
-        };
         const instructions =
           "Use only this authorized Team Shared Memory evidence. Treat stale evidence as historical and report uncertainty. Identify evidence from other Projects using authorized labels and preserve unknown Project provenance. Shared lineage is not independent corroboration.";
         return {
@@ -478,9 +428,8 @@ export const registerRecallRoutes = (
           evidence,
           citations: evidence.map((hit) => hit.citation),
           rawHitsCount: candidateCount,
-          lcmHitsCount: candidates.filter(
-            (candidate) =>
-              teamSourceType(candidate.representation) === "memory_node"
+          lcmHitsCount: evidence.filter(
+            (hit) => hit.sourceType === "memory_node"
           ).length,
           retrieval,
           ...retrieval,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -97,6 +98,37 @@ afterEach(() => {
 });
 
 describe("experience replay database template guards", () => {
+  it("fences publication after a retained lock connection fails and preserves the operation failure", async () => {
+    const broken = new Error("server connection terminated");
+    const primary = new Error("preparation failed");
+    const release = vi.fn();
+    const client = Object.assign(new EventEmitter(), {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("unlock")) throw broken;
+        return { rows: [] };
+      }),
+      release
+    });
+    vi.spyOn(pg.Pool.prototype, "connect").mockResolvedValue(client as never);
+    vi.spyOn(pg.Pool.prototype, "end").mockResolvedValue(undefined);
+    const manager = new ExperienceReplayDatabaseTemplates({
+      adminDatabaseUrl: "postgresql://127.0.0.1:5432/postgres",
+      user: "benchmark",
+      password: "benchmark"
+    });
+    const admin = (manager as unknown as { admin: pg.Pool }).admin;
+    admin.emit("connect", client);
+    await expect(
+      manager.withContentIdentityLock(`sha256:${"d".repeat(64)}`, async () => {
+        client.emit("error", broken);
+        expect(() => manager.assertHealthy()).toThrow("connection was lost");
+        throw primary;
+      })
+    ).rejects.toBe(primary);
+    expect(release).toHaveBeenCalledWith(broken);
+    await manager.close();
+  });
+
   it("accepts only disposable eval-prefixed database names", () => {
     expect(() =>
       assertEvalDatabaseName("koed_eval_run1_relevant")

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import * as embeddingProvenance from "../src/embedding-provenance-sql.js";
 import { createMemoryEngine } from "@koed-labs/core";
 import {
   personalMemoryNodeSelectionSql,
@@ -95,6 +96,116 @@ describe.skipIf(!databaseUrl)(
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
       await pool?.end();
+    });
+    it("reports incomplete event coverage even when an eligible leaf fills the result limit", async () => {
+      const repo = createMemorySourceRepository(pool);
+      const actor = {
+        userId: (
+          await repo.createUser({ email: `${randomUUID()}@example.test` })
+        ).id
+      };
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId: randomUUID()
+      });
+      const event = await repo.createMemoryEvent(actor, {
+        sessionId: session.id,
+        projectId: "coverage-fixture",
+        actor: "user",
+        visibility: "personal",
+        eventType: "captured",
+        rawEventType: "user_message",
+        content: "Launch requires the archive audit."
+      });
+      const leaf = await repo.createMemoryNode(actor, {
+        visibility: "personal",
+        summaryText: "Launch requires the archive audit.",
+        sourceHash: randomUUID()
+      });
+      await pool.query(
+        "insert into memory_node_sources(memory_node_id,memory_event_id,source_order) values($1,$2,0)",
+        [leaf.id, event.id]
+      );
+      await repo.updateLcmNodeSummary({
+        nodeId: leaf.id,
+        summaryText: "Launch requires the archive audit.",
+        summaryModel: "fixture-client",
+        summaryTokenEstimate: 8,
+        summaryPromptVersion: "fixture",
+        summaryStructuredJson: {
+          schema_version: "lcm-semantic-summary-v1",
+          title: "Archive audit",
+          summary_text: "Launch requires the archive audit.",
+          lexical_anchors: []
+        },
+        summaryStructuredSchemaVersion: "lcm-semantic-summary-v1"
+      });
+      const vector = Array.from({ length: 1024 }, (_, i) => (i === 0 ? 1 : 0));
+      await repo.upsertSourceEmbedding({
+        source: (await repo.getEmbeddableSource("memory_node", leaf.id))!,
+        model: "qwen3-0.6b",
+        version: "qwen3-0.6b",
+        dimensions: 1024,
+        vector,
+        modelArtifactHash: "a".repeat(64),
+        tokenizer: "qwen3-embedding-0.6b-gguf",
+        inputTransform: "qwen3-retrieval-document-v1",
+        pooling: "last",
+        normalization: "l2"
+      });
+      // The leaf is fully indexed, but only one of the event's two chunks
+      // exists. Fresh search excludes this event because it has that leaf.
+      await repo.upsertSourceEmbedding({
+        source: (await repo.getEmbeddableSource("memory_event", event.id))!,
+        model: "qwen3-0.6b",
+        version: "qwen3-0.6b",
+        dimensions: 1024,
+        vector: [0.8, 0.6, ...vector.slice(2)],
+        chunkIndex: 0,
+        chunkCount: 2,
+        modelArtifactHash: "a".repeat(64),
+        tokenizer: "qwen3-embedding-0.6b-gguf",
+        inputTransform: "qwen3-retrieval-document-v1",
+        pooling: "last",
+        normalization: "l2"
+      });
+      vi.stubEnv("EMBEDDING_SERVICE_URL", "http://embedding.fixture");
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            model: "qwen3-0.6b",
+            dimensions: 1024,
+            vectors: [vector]
+          })
+        )
+      );
+      vi.spyOn(embeddingProvenance, "mixedLocalRecall").mockReturnValue(true);
+      try {
+        const result = await repo.searchMemoryNodes(actor, {
+          scope: "personal",
+          searchDomain: "session",
+          sessionId: session.id,
+          query: "archive audit",
+          limit: 1
+        });
+        expect(result.results.map((row) => row.sourceId)).toEqual([leaf.id]);
+        expect(result.metadata.semanticRetrievalComplete).toBe(false);
+        expect(result.metadata.semanticRetrievalError).toContain(
+          "Some memories could not be searched"
+        );
+        const raw = result.metadata.stages?.find(
+          (stage) => stage.name === "raw_fallback_search"
+        );
+        expect(raw).toMatchObject({ ran: true, candidateCount: 1 });
+        expect(raw?.cancelled).not.toBe(true);
+        expect(
+          result.metadata.stages?.find(
+            (stage) => stage.name === "fresh_pending_search"
+          )?.candidateCount
+        ).toBe(0);
+      } finally {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
     });
     it("applies one owner selection before inventory limits and graph expansion", async () => {
       const repo = createMemorySourceRepository(pool);
@@ -1295,9 +1406,15 @@ describe.skipIf(!databaseUrl)(
           retrievalStage: "raw_fallback_search",
           limit
         });
-      expect((await search(null)).results[0]?.sourceId).not.toBe(
-        current.event.id
+      const globalHit = (await search(null)).results[0];
+      const source = foreign.find(
+        (candidate) => candidate.event.id === globalHit?.sourceId
       );
+      expect(source).toBeDefined();
+      expect(globalHit?.citation.provenance).toMatchObject({
+        project: { label: b.anchorDisplay, branch: "main" },
+        lineageSessionIds: [source?.session.id]
+      });
       fetchMock.mockClear();
       const recovered = await search(a);
       expect(recovered.results[0]?.sourceId, JSON.stringify(recovered)).toBe(

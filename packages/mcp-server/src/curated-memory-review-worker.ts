@@ -11,6 +11,7 @@ import {
   type AiClientProvider
 } from "./ai-client-runner.js";
 import { resolveAntigravityMemoryConnection } from "./antigravity-memory-runner.js";
+import { resolveGrokBuildMemoryConnection } from "./grok-build-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -184,19 +185,24 @@ export const resolveCuratedMemoryReviewConfig = (
     provider !== "codex" &&
     provider !== "claude" &&
     provider !== "pi" &&
-    provider !== "antigravity"
+    provider !== "antigravity" &&
+    provider !== "grok-build"
   ) {
     throw new Error(`Unsupported Curated Memory review provider: ${provider}`);
   }
   if (
-    (provider === "pi" || provider === "antigravity") &&
+    (provider === "pi" ||
+      provider === "grok-build" ||
+      provider === "antigravity") &&
     !overrides.model &&
     !envValue(env, "MEMORY_CURATED_REVIEW_MODEL")
   ) {
     throw new Error(
       provider === "pi"
         ? "Pi Curated Memory review provider requires a full provider/model ID"
-        : "Antigravity Curated Memory review provider requires an exact native model ID"
+        : provider === "grok-build"
+          ? "Grok Build requires an exact native model ID"
+          : "Antigravity Curated Memory review provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -223,7 +229,9 @@ export const resolveCuratedMemoryReviewConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       envValue(env, "MEMORY_CURATED_REVIEW_REASONING_EFFORT") ??
-      (provider === "antigravity" ? "none" : "low"),
+      (provider === "antigravity" || provider === "grok-build"
+        ? "none"
+        : "low"),
     timeoutMs: Math.max(
       1_000,
       overrides.timeoutMs ??
@@ -249,16 +257,19 @@ export const resolveCuratedMemoryReviewConfig = (
         )
     ),
     executablePath:
-      provider === "antigravity"
-        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+      provider === "grok-build"
+        ? resolveGrokBuildMemoryConnection(instanceEnv, aiClientInstanceId)
             .executablePath
-        : (overrides.executablePath ??
-          instance?.executablePath ??
-          (provider === "claude"
-            ? resolveClaudeCodeExecutable(instanceEnv)
-            : provider === "pi"
-              ? resolvePiExecutable(instanceEnv)
-              : resolveCodexAppServerBinary(instanceEnv))),
+        : provider === "antigravity"
+          ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+              .executablePath
+          : (overrides.executablePath ??
+            instance?.executablePath ??
+            (provider === "claude"
+              ? resolveClaudeCodeExecutable(instanceEnv)
+              : provider === "pi"
+                ? resolvePiExecutable(instanceEnv)
+                : resolveCodexAppServerBinary(instanceEnv))),
     cwd: overrides.cwd ?? process.cwd(),
     env: instanceEnv
   };
@@ -351,7 +362,7 @@ export const runCuratedMemoryReview: CuratedMemoryReviewRunner = (
       clientName: "koed-curated-memory-review-worker",
       systemPrompt:
         "You are a private local Koed Curated Memory review worker. Return only the requested JSON object.",
-      ...(config.provider === "antigravity"
+      ...(config.provider === "antigravity" || config.provider === "grok-build"
         ? { outputSchema: nativeCuratedReviewOutputSchema }
         : {})
     },

@@ -1,3 +1,4 @@
+import { accelerationChoiceSchema } from "../ipc/acceleration-protocol.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
   AccelerationSnapshot,
@@ -126,6 +127,261 @@ const fixture = (running = false) => {
 };
 
 describe("Desktop processing lifecycle", () => {
+  it("pauses only the reviewed instance and restores it even on a blocked review", async () => {
+    const f = fixture(true);
+    f.value.snapshot.switchTargets = ["mlx-metal"];
+    f.deps.previewSwitch = vi.fn(async (target) => {
+      f.calls.push("review");
+      return {
+        allowed: false as const,
+        destination: target,
+        reason: "Historical sources"
+      };
+    });
+    const review = () =>
+      f.controller.previewSwitch!(
+        "mlx-metal",
+        choice.expectedRevision,
+        "runtime-1"
+      );
+    await f.controller.inspect(true);
+    expect(f.calls).toEqual([]);
+    await expect(
+      f.controller.previewSwitch!(
+        "mlx-metal",
+        choice.expectedRevision,
+        "stopped"
+      )
+    ).rejects.toThrow("changed");
+    expect(f.calls).toEqual([]);
+    expect(await review()).toMatchObject({ allowed: false });
+    expect(f.calls).toEqual(["stop", "review", "start"]);
+    f.deps.previewSwitch = async () => {
+      f.value.generation++;
+      throw new Error("cancelled");
+    };
+    await expect(review()).rejects.toThrow("cancelled");
+    expect(f.value.live).toBe("stopped");
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
+  it.each(["writes", "authority", "blocked"])(
+    "rechecks the running MLX installation after %s change during confirmation",
+    async (change) => {
+      const f = fixture(true);
+      const target = "gguf-metal";
+      f.value.snapshot.model.runtimeKind = "swift-mlx";
+      f.value.snapshot.switchTargets = [target];
+      const planId = "a".repeat(64);
+      const nextId = "b".repeat(64);
+      let checked = false;
+      f.deps.previewSwitch = async (destination) => {
+        expect(f.value.live).toBe("stopped");
+        const latest = checked;
+        checked = true;
+        f.calls.push("review");
+        if (latest && change === "blocked")
+          return { allowed: false, destination, reason: "Unsupported sources" };
+        return {
+          allowed: true,
+          current: "swift-mlx",
+          currentPolicy: "auto",
+          destination,
+          planId: latest ? nextId : planId,
+          reviewKey: (latest && change === "authority" ? "d" : "c").repeat(64),
+          coverage: {
+            verified: latest ? 3 : 2,
+            historical: 0,
+            invalid: 0,
+            unsupported: 0,
+            incomplete: 0,
+            team: 0,
+            claims: 0
+          },
+          availableFreeBytes: 1000,
+          requiredFreeBytes: 100,
+          downloadBytes: 0,
+          modelCached: true,
+          runtimeCached: true
+        };
+      };
+      f.deps.switchEmbedding = vi.fn(async (consent) => {
+        expect(consent).toEqual({ target, planId: nextId });
+        f.calls.push("switch");
+        f.value.snapshot.model.runtimeKind = "llama-server";
+        return {
+          changed: true,
+          validation: "inference" as const,
+          snapshot: f.value.snapshot
+        };
+      });
+      const start = f.deps.start;
+      f.deps.start = async () => {
+        await start();
+        Object.assign(f.value.snapshot.embedding, {
+          backend: "metal",
+          runtimeKind: f.value.snapshot.model.runtimeKind
+        });
+      };
+      await f.controller.previewSwitch!(
+        target,
+        choice.expectedRevision,
+        "runtime-1"
+      );
+      const { operation } = await f.run({
+        ...choice,
+        preference: "auto",
+        confirmEmbeddingSwitch: { target, planId }
+      });
+      expect(f.calls).toEqual([
+        "stop",
+        "review",
+        "start",
+        "stop",
+        "review",
+        ...(change === "writes" ? ["switch"] : []),
+        "start"
+      ]);
+      expect(operation?.state).toBe(
+        change === "writes" ? "complete" : "failed"
+      );
+      if (change !== "writes")
+        expect(f.deps.switchEmbedding).not.toHaveBeenCalled();
+    }
+  );
+  it.each(["mlx-metal", "gguf-metal", "gguf-cpu"] as const)(
+    "applies %s through the installer even when the preference already matches",
+    async (target) => {
+      const f = fixture(true);
+      const backend = target === "gguf-cpu" ? "cpu" : "metal";
+      const runtimeKind = target === "mlx-metal" ? "swift-mlx" : "llama-server";
+      f.value.snapshot.model.runtimeKind =
+        target === "mlx-metal" ? "llama-server" : "swift-mlx";
+      f.value.snapshot.switchTargets = [target];
+      const consent = { target, planId: "e".repeat(64) };
+      const request: AccelerationChoice = {
+        ...choice,
+        preference: backend === "cpu" ? "cpu" : "auto",
+        confirmEmbeddingSwitch: consent
+      };
+      expect(accelerationChoiceSchema.safeParse(request).success).toBe(true);
+      for (const extra of [
+        { confirmCpuSwitch: true },
+        { confirmMlxSwitch: consent.planId },
+        { installCuda: true },
+        { preference: backend === "cpu" ? "auto" : "cpu" },
+        { confirmEmbeddingSwitch: { ...consent, planId: "short" } }
+      ])
+        expect(
+          accelerationChoiceSchema.safeParse({ ...request, ...extra }).success
+        ).toBe(false);
+      f.deps.switchEmbedding = vi.fn(async (received) => {
+        expect(received).toEqual(consent);
+        f.calls.push("switch");
+        f.value.snapshot.model.runtimeKind = runtimeKind;
+        f.value.snapshot.preference = request.preference;
+        return {
+          validation: "inference" as const,
+          changed: true,
+          snapshot: f.value.snapshot
+        };
+      });
+      const start = f.deps.start;
+      f.deps.start = async () => {
+        await start();
+        Object.assign(f.value.snapshot.embedding, { backend, runtimeKind });
+      };
+      expect((await f.run(request)).operation?.state).toBe("complete");
+      expect(f.calls).toEqual(["stop", "switch", "start"]);
+      expect(f.deps.save).not.toHaveBeenCalled();
+    }
+  );
+  it("keeps the previous setup on a failed probe and rejects a withdrawn target before stopping", async () => {
+    const f = fixture(true);
+    f.value.snapshot.model.runtimeKind = "swift-mlx";
+    f.value.snapshot.switchTargets = ["gguf-metal"];
+    f.deps.switchEmbedding = vi.fn(async () => {
+      throw new Error("Probe failed");
+    });
+    const request: AccelerationChoice = {
+      ...choice,
+      preference: "auto",
+      confirmEmbeddingSwitch: { target: "gguf-metal", planId: "c".repeat(64) }
+    };
+    expect((await f.run(request)).operation?.message).toContain("Probe failed");
+    expect(f.value.snapshot.model.runtimeKind).toBe("swift-mlx");
+    f.value.snapshot.switchTargets = [];
+    await f.controller.applyForSetup(request);
+    expect((await f.controller.wait()).operation?.state).toBe("failed");
+    expect(f.calls).toEqual(["stop", "start"]);
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
+  it("binds a stopped setup switch to its reviewed MLX plan even when auto is already saved", async () => {
+    const f = fixture();
+    f.value.snapshot.model.runtimeKind = "llama-server";
+    const planId = "c".repeat(64);
+    f.value.snapshot.mlxTransition = {
+      allowed: true,
+      planId,
+      downloadBytes: 1,
+      requiredFreeBytes: 2
+    };
+    const request: AccelerationChoice = {
+      ...choice,
+      preference: "auto",
+      confirmMlxSwitch: planId
+    };
+    f.deps.switchMlx = vi.fn(async () => {
+      f.value.snapshot.model.runtimeKind = "swift-mlx";
+      return {
+        snapshot: f.value.snapshot,
+        validation: "inference" as const,
+        changed: true
+      };
+    });
+    expect((await f.run(request)).operation?.state).toBe("failed");
+    await f.controller.applyForSetup({
+      ...request,
+      confirmMlxSwitch: "d".repeat(64)
+    });
+    expect((await f.controller.wait()).operation?.state).toBe("failed");
+    expect(f.deps.switchMlx).not.toHaveBeenCalled();
+    await f.controller.applyForSetup(request);
+    expect((await f.controller.wait()).operation?.state).toBe("complete");
+    expect(f.deps.switchMlx).toHaveBeenCalledOnce();
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
+  it("blocks an unsafe CPU transition before stopping MLX", async () => {
+    const f = fixture(true);
+    f.value.snapshot.model.runtimeKind = "swift-mlx";
+    expect((await f.run()).operation?.state).toBe("failed");
+    expect(f.calls).toEqual([]);
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
+  it("requires explicit consent before staging a CPU switch and saves once", async () => {
+    const f = fixture();
+    f.value.snapshot.model.runtimeKind = "swift-mlx";
+    f.value.snapshot.cpuTransition = {
+      allowed: true,
+      downloadBytes: 1,
+      requiredFreeBytes: 2,
+      reason: "Empty"
+    };
+    f.deps.switchCpu = vi.fn(async () => {
+      f.value.snapshot = { ...initial(), preference: "cpu" };
+      return {
+        snapshot: f.value.snapshot,
+        validation: "unknown" as const,
+        changed: true
+      };
+    });
+    expect((await f.run()).operation?.state).toBe("failed");
+    expect(f.deps.switchCpu).not.toHaveBeenCalled();
+    expect(
+      (await f.run({ ...choice, confirmCpuSwitch: true })).operation?.state
+    ).toBe("complete");
+    expect(f.deps.switchCpu).toHaveBeenCalledOnce();
+    expect(f.deps.save).not.toHaveBeenCalled();
+  });
   it("ignores progress delivered after its operation has completed", async () => {
     const f = fixture();
     f.value.snapshot.preference = "cpu";

@@ -1,11 +1,10 @@
 .v1-project-page {
   --v1-project-wash: color-mix(in srgb, var(--v1-project-kin) 7%, var(--v1-bg));
-  --v1-project-link: light-dark(#386049, #a3c5ae);
+
   flex: 1;
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
   background: linear-gradient(
     155deg,
     var(--v1-project-wash),
@@ -17,11 +16,13 @@
   padding: var(--v1-detail-gutter) var(--v1-detail-inset);
 }
 
-.v1-project-page :is(h1, h2, h3, p, dl, dd, ul) {
+:is(.v1-project-page, .v1-project-coin-preview) :is(h1, h2, h3, p, dl, dd, ul) {
   margin: 0;
 }
 
-.v1-project-page ul {
+:is(.v1-project-page, .v1-project-coin-preview) ul,
+.v1-project-coin-preview {
+  margin: 0;
   list-style: none;
   padding: 0;
 }
@@ -84,7 +85,7 @@
   background: transparent;
   min-height: 1.5rem;
   text-align: left;
-  color: var(--v1-project-link);
+  color: light-dark(#386049, #a3c5ae);
   font-size: 0.8125rem;
 }
 
@@ -105,7 +106,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.v1-project-page time {
+:is(.v1-project-page, .v1-project-coin-preview) time {
   white-space: nowrap;
 }
 
@@ -113,7 +114,7 @@
   margin-block-start: var(--v1-detail-gap);
 }
 
-:is(.v1-project-conversation-rail, .v1-project-anchor-map) {
+:is(.v1-project-conversation-rail, .v1-project-coin-preview) {
   --v1-project-row-indent: 0.75rem;
   --v1-project-row-gap: 0.5rem;
   --v1-project-client-width: 0.9rem;

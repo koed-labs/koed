@@ -1,0 +1,99 @@
+name: Version Koed
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+# A delayed rerun must neither replace a waiting push nor rewind the PR.
+concurrency:
+  group: koed-version-pr
+  queue: max
+
+jobs:
+  version:
+    name: Prepare version pull request
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Skip obsolete pushes before setup
+        id: prepare
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.prepare.outputs.current == 'true'
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        if: steps.prepare.outputs.current == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+        with:
+          version: 11.1.2
+          run_install: false
+
+      - name: Setup Node
+        if: steps.prepare.outputs.current == 'true'
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24.13.1
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.prepare.outputs.current == 'true'
+        run: pnpm install --frozen-lockfile
+
+      # Changesets resets the version branch to the triggering SHA. Skip
+      # superseded pushes, including retries after a version PR has merged.
+      - name: Check current main
+        id: current
+        if: steps.prepare.outputs.current == 'true'
+        run: |
+          set -euo pipefail
+          head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create release pull request
+        id: changesets
+        if: steps.current.outputs.current == 'true'
+        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d
+        with:
+          version: pnpm release:version
+          title: Version Koed
+          commit: "ci: version koed"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # release:version refreshes only published native assets. The resulting
+          # checked-in pins are reviewed with the version bump, before promotion.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pull requests created or updated with GITHUB_TOKEN only produce
+      # approval-required pull_request runs (action_required, no jobs), so CI
+      # required never reports on the release pull request without a manual
+      # approval. Dispatch CI for the branch instead: checks from a dispatched run
+      # attach to the branch head commit and satisfy the required status.
+      # pullRequestNumber is set only when the action created or updated the
+      # version pull request; hasChangesets is also true when every changeset is
+      # empty, in which case no branch is pushed.
+      - name: Dispatch release-candidate CI for the version branch
+        if: steps.changesets.outputs.pullRequestNumber != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run ci.yml --ref changeset-release/main -f validation_level=full

@@ -12,6 +12,14 @@ import {
 } from "@koed-labs/shared";
 import { loadPrompt } from "./prompt-loader.js";
 import { assertCodexConversationProtocolCompatibility } from "./codex-app-server-protocol-compatibility.js";
+import { projectCodexAuthAuthority } from "./codex-auth-authority.js";
+import {
+  currentProcessExecutionBackend,
+  benchmarkNativeProcessEnvironment,
+  withProcessExecutionLease,
+  type ProcessExecutionBackend,
+  type ProcessExecutionHandle
+} from "./process-execution.js";
 
 export interface CodexTokenUsageBreakdown {
   totalTokens?: number;
@@ -22,6 +30,8 @@ export interface CodexTokenUsageBreakdown {
 }
 
 export interface CodexThreadTokenUsage {
+  /** Cumulative thread counters before this turn, captured before turn/start. */
+  totalBeforeTurn?: CodexTokenUsageBreakdown;
   total?: CodexTokenUsageBreakdown;
   last?: CodexTokenUsageBreakdown;
   modelContextWindow?: number | null;
@@ -121,6 +131,8 @@ export interface CodexAppServerAgentMessageDelta {
 }
 
 export interface CodexAppServerRunConfig {
+  signal?: AbortSignal;
+  processExecutionBackend?: ProcessExecutionBackend;
   appServerBinary: string;
   model: string;
   reasoningEffort?: string;
@@ -159,6 +171,8 @@ export interface CodexAppServerRunConfig {
 }
 
 export interface CodexAppServerJsonTaskConfig {
+  signal?: AbortSignal;
+  processExecutionBackend?: ProcessExecutionBackend;
   appServerBinary: string;
   model: string;
   reasoningEffort: string;
@@ -225,6 +239,7 @@ interface JsonRpcMessage {
 }
 
 export interface CodexAppServerClientOptions {
+  processExecutionBackend?: ProcessExecutionBackend;
   configOverrides?: string[];
   requestTimeoutMs?: number;
   initializeRequestTimeoutMs?: number;
@@ -369,6 +384,9 @@ const createIsolatedCodexHome = (
   env: NodeJS.ProcessEnv,
   model: string
 ): string => {
+  const controlledHome =
+    currentProcessExecutionBackend()?.isolation?.environment.CODEX_HOME;
+  if (controlledHome) return controlledHome;
   const sourceHome = resolveCodexHome(env);
   let isolatedHome: string;
   try {
@@ -383,7 +401,25 @@ const createIsolatedCodexHome = (
   }
   fs.chmodSync(isolatedHome, 0o700);
 
-  copyCodexCredentials(sourceHome, isolatedHome);
+  const authority =
+    env.KOED_BENCHMARK_CODEX_AUTHORITY ??
+    process.env.KOED_BENCHMARK_CODEX_AUTHORITY;
+  if (authority !== undefined) {
+    const policy =
+      env.KOED_BENCHMARK_CONTAINER_POLICY ??
+      process.env.KOED_BENCHMARK_CONTAINER_POLICY;
+    if (
+      policy !== "koed-clean-container-v1" ||
+      authority !== "/auth/codex.json"
+    )
+      throw new Error("Benchmark Codex authority projection is invalid");
+    // The trusted launcher leases and mounts only this independent benchmark
+    // authority. Native refresh writes through the role-local link; no snapshot
+    // or subsequent writeback to an Operator's primary credential is performed.
+    projectCodexAuthAuthority(authority, isolatedHome);
+  } else {
+    copyCodexCredentials(sourceHome, isolatedHome);
+  }
 
   fs.writeFileSync(
     path.join(isolatedHome, "config.toml"),
@@ -412,6 +448,11 @@ const createIsolatedCodexHome = (
 };
 
 const removeIsolatedCodexHome = (isolatedHome: string): void => {
+  if (
+    isolatedHome ===
+    currentProcessExecutionBackend()?.isolation?.environment.CODEX_HOME
+  )
+    return;
   try {
     fs.rmSync(isolatedHome, {
       recursive: true,
@@ -592,6 +633,7 @@ export class CodexAppServerClient {
     }
   >();
   private readonly child: ChildProcessWithoutNullStreams;
+  private readonly controlledProcess?: ProcessExecutionHandle;
   private readonly childClosed: Promise<void>;
   private stdoutBuffer = Buffer.alloc(0);
   private discardedResponse: { id: number; bytes: number } | null = null;
@@ -721,6 +763,13 @@ export class CodexAppServerClient {
       options.maxDiscardedLineBytes,
       DEFAULT_MAX_DISCARDED_LINE_BYTES
     );
+    const backend =
+      options.processExecutionBackend ?? currentProcessExecutionBackend();
+    if (backend?.isolation) {
+      binary = this.binary = backend.isolation.executable;
+      cwd = this.cwd = backend.isolation.cwd;
+      env = this.env = { ...backend.isolation.environment };
+    }
     const configArguments = (options.configOverrides ?? []).flatMap(
       (override) => ["--config", override]
     );
@@ -730,14 +779,26 @@ export class CodexAppServerClient {
       "--listen",
       "stdio://"
     ]);
-    this.child = spawn(invocation.command, invocation.args, {
-      cwd,
-      env: nodeCliProcessEnvironment(invocation, env, env),
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: process.platform === "win32",
-      windowsHide: true
-    });
-    if (options.captureProcessMetrics === true) {
+    if (backend) {
+      this.controlledProcess = backend.spawn({
+        executable: binary,
+        args: [...configArguments, "app-server", "--listen", "stdio://"],
+        cwd,
+        env
+      });
+      this.child = this.controlledProcess.child;
+    } else {
+      this.child = spawn(invocation.command, invocation.args, {
+        cwd,
+        env: benchmarkNativeProcessEnvironment(
+          nodeCliProcessEnvironment(invocation, env, env)
+        ),
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: process.platform === "win32",
+        windowsHide: true
+      });
+    }
+    if (options.captureProcessMetrics === true && !this.controlledProcess) {
       this.sampleProcessRss();
       this.processMetricsTimer = setInterval(
         () => this.sampleProcessRss(),
@@ -1129,6 +1190,15 @@ export class CodexAppServerClient {
     this.closeRequested = true;
     this.closed = true;
     this.failAll(this.terminalError ?? new Error("Codex app-server is closed"));
+    if (this.controlledProcess) {
+      void this.controlledProcess.close().catch((error: unknown) => {
+        this.terminalError =
+          error instanceof Error
+            ? error
+            : new Error("Controlled process cleanup failed");
+      });
+      return;
+    }
     if (this.child.exitCode === null && this.child.signalCode === null) {
       this.child.kill("SIGTERM");
     }
@@ -1142,6 +1212,7 @@ export class CodexAppServerClient {
       handlerError = error;
     } finally {
       this.close();
+      if (this.controlledProcess) await this.controlledProcess.close();
       const closedInGrace = await this.waitForChildClose(graceMs);
       if (
         !closedInGrace &&
@@ -2020,7 +2091,12 @@ export class CodexAppServerClient {
 }
 
 export class CodexAppServerThreadSession {
-  private readonly isolatedHome: string;
+  private cumulativeTokenUsage: CodexTokenUsageBreakdown | undefined = {
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0
+  };
+  private readonly isolatedHome?: string;
   private readonly env: NodeJS.ProcessEnv;
   private client: CodexAppServerClient;
   private initialized = false;
@@ -2029,11 +2105,39 @@ export class CodexAppServerThreadSession {
   private closed = false;
 
   constructor(private readonly config: CodexAppServerRunConfig) {
-    this.isolatedHome = createIsolatedCodexHome(config.env, config.model);
-    this.env = {
-      ...config.env,
-      CODEX_HOME: this.isolatedHome
-    };
+    const backend =
+      config.processExecutionBackend ?? currentProcessExecutionBackend();
+    if (backend) {
+      if (
+        !backend.isolation?.environment.HOME ||
+        !backend.isolation.environment.CODEX_HOME
+      )
+        throw new Error(
+          "Controlled Codex process requires an explicit isolated home"
+        );
+      config = this.config = {
+        ...config,
+        appServerBinary: backend.isolation.executable,
+        cwd: backend.isolation.cwd,
+        env: { ...backend.isolation.environment }
+      };
+      this.env = config.env;
+    } else {
+      this.isolatedHome = createIsolatedCodexHome(config.env, config.model);
+      this.env = { ...config.env, CODEX_HOME: this.isolatedHome };
+      const policy =
+        config.env.KOED_BENCHMARK_CONTAINER_POLICY ??
+        process.env.KOED_BENCHMARK_CONTAINER_POLICY;
+      if (policy === "koed-clean-container-v1") {
+        const cwd = path.join(this.isolatedHome, "workspace");
+        const home = path.join(this.isolatedHome, "home");
+        const temporary = path.join(this.isolatedHome, "tmp");
+        for (const directory of [cwd, home, temporary])
+          fs.mkdirSync(directory, { mode: 0o700 });
+        Object.assign(this.env, { HOME: home, TMPDIR: temporary });
+        config = this.config = { ...config, cwd };
+      }
+    }
     this.client = this.createClient();
   }
 
@@ -2056,7 +2160,9 @@ export class CodexAppServerThreadSession {
         : undefined,
       {
         captureProcessMetrics: config.captureProcessMetrics,
-        initializeRequestTimeoutMs: config.initializeRequestTimeoutMs
+        initializeRequestTimeoutMs: config.initializeRequestTimeoutMs,
+        processExecutionBackend:
+          config.processExecutionBackend ?? currentProcessExecutionBackend()
       }
     );
   }
@@ -2065,12 +2171,20 @@ export class CodexAppServerThreadSession {
     return this.threadId ?? undefined;
   }
 
+  contextWindowForTurn(
+    threadId: string,
+    turnId: string
+  ): number | null | undefined {
+    return this.client.turnTokenUsage(threadId, turnId)?.modelContextWindow;
+  }
+
   async runTurn(
     prompt: string,
-    timeoutMs: number
+    timeoutMs: number,
+    deadlineAt?: number
   ): Promise<CodexAppServerRunResult> {
     const operation = this.turnQueue.then(() =>
-      this.runTurnSerialized(prompt, timeoutMs)
+      this.runTurnSerialized(prompt, timeoutMs, deadlineAt)
     );
     this.turnQueue = operation.then(
       () => undefined,
@@ -2081,7 +2195,8 @@ export class CodexAppServerThreadSession {
 
   private async runTurnSerialized(
     prompt: string,
-    timeoutMs: number
+    timeoutMs: number,
+    deadlineAt?: number
   ): Promise<CodexAppServerRunResult> {
     if (this.closed) {
       throw new Error("Codex app-server thread session is closed");
@@ -2089,13 +2204,28 @@ export class CodexAppServerThreadSession {
 
     const initialClient = this.client;
     const initialEventCount = initialClient.rawEventCount();
-    const threadId = await this.ensureThread();
+    const threadId = await this.ensureThreadBeforeDeadline(deadlineAt);
     const rawEventStartIndex =
       this.client === initialClient ? initialEventCount : 0;
+    const totalBeforeTurn = this.cumulativeTokenUsage;
+    const withBaseline = (usage: CodexThreadTokenUsage | undefined) => {
+      this.cumulativeTokenUsage = usage?.total;
+      return usage ? { ...usage, totalBeforeTurn } : undefined;
+    };
     let turnId: string | null = null;
     let timedOut = false;
     let timeout: NodeJS.Timeout | undefined;
-    const effectiveTimeoutMs = positiveFiniteInteger(timeoutMs, 1);
+    // A delayed timer may not have fired when the thread/start response arrives.
+    const remaining =
+      deadlineAt === undefined ? Infinity : deadlineAt - Date.now();
+    if (remaining <= 0) {
+      this.close();
+      throw new Error("Codex app-server timed out before turn/start");
+    }
+    const effectiveTimeoutMs = Math.min(
+      positiveFiniteInteger(timeoutMs, 1),
+      remaining
+    );
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timeout = setTimeout(() => {
         timedOut = true;
@@ -2123,6 +2253,7 @@ export class CodexAppServerThreadSession {
       ]);
       return {
         ...result,
+        tokenUsage: withBaseline(result.tokenUsage),
         model: this.modelLabel(),
         threadId,
         turnId,
@@ -2138,9 +2269,9 @@ export class CodexAppServerThreadSession {
           `Codex app-server timed out after ${effectiveTimeoutMs}ms`,
           {
             model: this.modelLabel(),
-            tokenUsage: turnId
-              ? this.client.turnTokenUsage(threadId, turnId)
-              : undefined,
+            tokenUsage: withBaseline(
+              turnId ? this.client.turnTokenUsage(threadId, turnId) : undefined
+            ),
             threadId,
             turnId: turnId ?? undefined,
             rawEvents,
@@ -2155,7 +2286,7 @@ export class CodexAppServerThreadSession {
       if (error instanceof CodexAppServerTurnError) {
         throw new CodexAppServerTurnError(error.message, {
           model: this.modelLabel(),
-          tokenUsage: error.tokenUsage,
+          tokenUsage: withBaseline(error.tokenUsage),
           threadId: error.threadId ?? threadId,
           turnId: error.turnId ?? turnId ?? undefined,
           rawEvents,
@@ -2168,9 +2299,9 @@ export class CodexAppServerThreadSession {
         error instanceof Error ? error.message : String(error),
         {
           model: this.modelLabel(),
-          tokenUsage: turnId
-            ? this.client.turnTokenUsage(threadId, turnId)
-            : undefined,
+          tokenUsage: withBaseline(
+            turnId ? this.client.turnTokenUsage(threadId, turnId) : undefined
+          ),
           threadId,
           turnId: turnId ?? undefined,
           rawEvents,
@@ -2190,7 +2321,7 @@ export class CodexAppServerThreadSession {
     }
     this.closed = true;
     this.client.close();
-    removeIsolatedCodexHome(this.isolatedHome);
+    if (this.isolatedHome) removeIsolatedCodexHome(this.isolatedHome);
   }
 
   async closeAndWait(): Promise<void> {
@@ -2198,7 +2329,7 @@ export class CodexAppServerThreadSession {
     try {
       await this.client.closeAndWait();
     } finally {
-      removeIsolatedCodexHome(this.isolatedHome);
+      if (this.isolatedHome) removeIsolatedCodexHome(this.isolatedHome);
     }
   }
 
@@ -2251,6 +2382,34 @@ export class CodexAppServerThreadSession {
     ).id;
   }
 
+  private async ensureThreadBeforeDeadline(
+    deadlineAt?: number
+  ): Promise<string> {
+    if (deadlineAt === undefined) return this.ensureThread();
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) {
+      this.close();
+      throw new Error("Codex app-server timed out before thread setup");
+    }
+    // Closing rejects pending RPCs and prevents another initialization attempt.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      this.close();
+    }, remaining);
+    try {
+      return await this.ensureThread();
+    } catch (error) {
+      if (timedOut || Date.now() >= deadlineAt)
+        throw new Error("Codex app-server timed out during thread setup", {
+          cause: error
+        });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async ensureThread(): Promise<string> {
     if (!this.initialized) {
       await this.initializeClient();
@@ -2290,31 +2449,45 @@ export const runCodexAppServerTurn = async (
   prompt: string,
   config: CodexAppServerRunConfig,
   timeoutMs: number
-): Promise<CodexAppServerRunResult> => {
-  const session = new CodexAppServerThreadSession(config);
+): Promise<CodexAppServerRunResult> =>
+  withProcessExecutionLease(async () => {
+    config.signal?.throwIfAborted();
+    const session = new CodexAppServerThreadSession(config);
+    const abort = () => session.close();
+    config.signal?.addEventListener("abort", abort, { once: true });
 
-  let result: CodexAppServerRunResult | undefined;
-  let failure: unknown;
-  try {
-    result = await session.runTurn(prompt, timeoutMs);
-  } catch (error) {
-    failure = error;
-  } finally {
-    await session.closeAndWait();
-  }
-  const processMetrics = session.processMetrics();
-  if (failure instanceof CodexAppServerTurnError)
-    throw new CodexAppServerTurnError(failure.message, {
-      model: failure.model,
-      tokenUsage: failure.tokenUsage,
-      threadId: failure.threadId,
-      turnId: failure.turnId,
-      rawEvents: failure.rawEvents,
-      processMetrics
-    });
-  if (failure) throw failure;
-  return { ...result!, processMetrics };
-};
+    let result: CodexAppServerRunResult | undefined;
+    let failure: unknown;
+    try {
+      config.signal?.throwIfAborted();
+      result = await session.runTurn(prompt, timeoutMs);
+      if (config.signal?.aborted)
+        throw new CodexAppServerTurnError(
+          "Codex app-server task was cancelled",
+          result
+        );
+    } catch (error) {
+      failure = error;
+    } finally {
+      try {
+        await session.closeAndWait();
+      } finally {
+        config.signal?.removeEventListener("abort", abort);
+      }
+    }
+    const processMetrics = session.processMetrics();
+    if (failure instanceof CodexAppServerTurnError)
+      throw new CodexAppServerTurnError(failure.message, {
+        model: failure.model,
+        tokenUsage: failure.tokenUsage,
+        threadId: failure.threadId,
+        turnId: failure.turnId,
+        rawEvents: failure.rawEvents,
+        processMetrics
+      });
+    if (failure) throw failure;
+    return { ...result!, processMetrics };
+  }, config.processExecutionBackend ?? currentProcessExecutionBackend());
 
 export const runCodexAppServerJsonTask = (
   prompt: string,
@@ -2325,6 +2498,8 @@ export const runCodexAppServerJsonTask = (
     prompt,
     {
       appServerBinary: config.appServerBinary,
+      signal: config.signal,
+      processExecutionBackend: config.processExecutionBackend,
       model: config.model,
       reasoningEffort: config.reasoningEffort,
       cwd: config.cwd,

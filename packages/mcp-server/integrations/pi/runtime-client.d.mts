@@ -18,6 +18,13 @@ export declare const readRuntimeRegistration: (koedHome: string) => {
   pid: number;
   startedAt: string;
 };
+export declare const readRuntimeCapabilities: (
+  koedHome: string,
+  signal?: AbortSignal
+) => Promise<{
+  supportedTools?: string[];
+  memoryAnswerTeamBackendAvailable?: boolean;
+}>;
 export declare const createRuntimeTaskPort: (
   koedHome: string
 ) => MemoryAnswerExecutionPort<MemoryAnswerDeliveryTask> & { scope: string };

@@ -151,6 +151,7 @@ export interface TrajectoryJudgeResult {
     output: number | null;
     reasoning: number | null;
   };
+  admissionCostEstimateUsd?: number | null;
   costUsd: number | null;
   error: string | null;
 }
@@ -338,24 +339,30 @@ const defaultRunner: TrajectoryJudgeRunner = (prompt, config, timeoutMs) =>
 
 const usageFrom = (
   usage: CodexAppServerRunResult["tokenUsage"]
-): TrajectoryJudgeResult["tokenUsage"] => ({
-  uncachedInput:
-    usage?.total?.inputTokens === undefined
-      ? null
-      : Math.max(
-          0,
-          usage.total.inputTokens - (usage.total.cachedInputTokens ?? 0)
-        ),
-  cachedInput: usage?.total?.cachedInputTokens ?? null,
-  output: usage?.total?.outputTokens ?? null,
-  reasoning: usage?.total?.reasoningOutputTokens ?? null
-});
+): TrajectoryJudgeResult["tokenUsage"] => {
+  const count = (value: unknown): number | null =>
+    Number.isSafeInteger(value) && (value as number) >= 0
+      ? (value as number)
+      : null;
+  const input = count(usage?.total?.inputTokens);
+  const cached = count(usage?.total?.cachedInputTokens);
+  return {
+    uncachedInput:
+      input !== null && cached !== null && input >= cached
+        ? input - cached
+        : null,
+    cachedInput: cached,
+    output: count(usage?.total?.outputTokens),
+    reasoning: count(usage?.total?.reasoningOutputTokens)
+  };
+};
 
 export const runTrajectoryJudge = async (
   input: TrajectoryJudgeInput,
   options: {
     config: TrajectoryJudgeConfig;
     runner?: TrajectoryJudgeRunner;
+    deterministicFixture?: true;
     price?: {
       uncached_input_usd_per_million: number;
       cached_input_usd_per_million: number;
@@ -365,12 +372,14 @@ export const runTrajectoryJudge = async (
 ): Promise<TrajectoryJudgeResult> => {
   const started = performance.now();
   const { prompt, labels } = buildTrajectoryJudgePrompt(input);
+  let observedUsage: CodexAppServerRunResult["tokenUsage"];
   try {
     const raw = await (options.runner ?? defaultRunner)(
       prompt,
       options.config,
       options.config.timeoutMs
     );
+    observedUsage = raw.tokenUsage;
     if (
       raw.model !== options.config.model &&
       raw.model !==
@@ -412,7 +421,7 @@ export const runTrajectoryJudge = async (
               options.price.cached_input_usd_per_million +
             tokenUsage.output * options.price.output_usd_per_million) /
           1_000_000
-      : 0;
+      : null;
     return {
       schemaVersion: TRAJECTORY_JUDGE_SCHEMA_VERSION,
       taskDigest: input.taskDigest,
@@ -432,10 +441,14 @@ export const runTrajectoryJudge = async (
       latencyMs: Math.round(performance.now() - started),
       model: raw.model,
       tokenUsage,
-      costUsd,
+      // A caller's admission table has no dated model/tier/cache-write proof.
+      costUsd: options.deterministicFixture && options.runner ? 0 : null,
+      admissionCostEstimateUsd: costUsd,
       error: null
     };
   } catch (error) {
+    if (error && typeof error === "object" && "tokenUsage" in error)
+      observedUsage = error.tokenUsage as CodexAppServerRunResult["tokenUsage"];
     return {
       schemaVersion: TRAJECTORY_JUDGE_SCHEMA_VERSION,
       taskDigest: input.taskDigest,
@@ -448,12 +461,7 @@ export const runTrajectoryJudge = async (
       rationale: null,
       latencyMs: Math.round(performance.now() - started),
       model: options.config.model,
-      tokenUsage: {
-        uncachedInput: null,
-        cachedInput: null,
-        output: null,
-        reasoning: null
-      },
+      tokenUsage: usageFrom(observedUsage),
       costUsd: null,
       error: error instanceof Error ? error.message : String(error)
     };

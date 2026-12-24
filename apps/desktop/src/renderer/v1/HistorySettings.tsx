@@ -35,16 +35,13 @@ export function HistorySettings({
   const [dismissed, setDismissed] = useState<string>();
   const [selected, setSelected] = useState(initialClient);
   const countHelpId = useId();
-  const clients = historyClients(
-    status.status,
-    snapshot?.stoppedProgress ?? status.status?.historicalIngestion
-  );
+  const clients = historyClients(status.status, snapshot);
   const client = clients.find((item) => item.id === selected) ?? clients[0];
   // An unset preference inherits the range saved by each automatic import.
   const depths = new Set(
     clients
       .filter(
-        (item) => item.configured || item.progress?.lookbackDays !== undefined
+        (item) => item.connected || item.progress?.lookbackDays !== undefined
       )
       .map((item) => item.progress?.lookbackDays ?? "all")
   );

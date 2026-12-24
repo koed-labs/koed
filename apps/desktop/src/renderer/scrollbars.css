@@ -1,0 +1,59 @@
+/* Keep native scrollbars in forced colors. A non-auto scrollbar-width or
+   scrollbar-color prevents Chromium from using the custom thumb. */
+@media (forced-colors: none) {
+  @supports selector(::-webkit-scrollbar) {
+    .scrollbar-thin {
+      scrollbar-width: auto;
+    }
+
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    ::-webkit-scrollbar-track,
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    ::-webkit-scrollbar-button {
+      display: none;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      min-height: 32px;
+      min-width: 32px;
+    }
+  }
+
+  /* ScrollArea draws its own thumb and controls its length and visibility. */
+  [data-slot="scroll-area-scrollbar"] {
+    margin: 0;
+  }
+  [data-slot="scroll-area-scrollbar"][data-orientation="vertical"] {
+    width: 10px;
+  }
+  [data-slot="scroll-area-scrollbar"][data-orientation="horizontal"] {
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb,
+  [data-slot="scroll-area-thumb"] {
+    background: var(--border);
+    background-clip: padding-box;
+    border: 3px solid transparent;
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover,
+  [data-slot="scroll-area-thumb"]:hover {
+    background-color: var(--muted-foreground);
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    :where(*) {
+      scrollbar-color: var(--border) transparent;
+      scrollbar-width: thin;
+    }
+  }
+}

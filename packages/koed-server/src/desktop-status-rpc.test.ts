@@ -12,12 +12,16 @@ const setup = vi.hoisted(() => ({
   home: "",
   verified: true,
   doctorOk: true,
+  grokBuild: vi.fn(async () => ({ ok: true, client: "grok-build" })),
   claude: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
   pi: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
   antigravity: vi.fn(async () => ({ ok: true, koedHome: setup.home }))
 }));
 vi.mock("./claude-setup.js", () => ({ setupClaude: setup.claude }));
 vi.mock("./pi-setup.js", () => ({ setupPi: setup.pi }));
+vi.mock("./grok-build-product.js", () => ({
+  manageGrokBuild: setup.grokBuild
+}));
 vi.mock("./antigravity-integration.js", () => ({
   setupAntigravityProduct: setup.antigravity,
   configureAntigravityMemoryProfile: (_home: string, enabled: boolean) =>
@@ -51,7 +55,11 @@ afterEach(() => {
   setup.doctorOk = true;
 });
 
-const runSetup = async (action: string, deferHistory = false) => {
+const runSetup = async (
+  action: string,
+  deferHistory = false,
+  replaceMcpEntryNamed?: string
+) => {
   setup.home ||= mkdtempSync(join(tmpdir(), "koed-desktop-rpc-"));
   const capability = {} as never;
   const environment = {
@@ -70,16 +78,68 @@ const runSetup = async (action: string, deferHistory = false) => {
     nonce: "a".repeat(64),
     requestId: "11111111-1111-4111-8111-111111111111",
     action,
+    ...(replaceMcpEntryNamed ? { replaceMcpEntryNamed } : {}),
     ...(deferHistory ? { deferHistory: true } : {}),
     startup: false
   };
   expect(handler({ ...request, nonce: "foreign" })).toBe(false);
+  if (replaceMcpEntryNamed) {
+    expect(handler({ ...request, action: "setup-claude" })).toBe(false);
+    expect(handler({ ...request, replaceMcpEntryNamed: true })).toBe(false);
+  }
   expect(handler(request)).toBe(true);
   await vi.waitFor(() => expect(send).toHaveBeenCalled());
   return { send, capability, environment };
 };
 
 describe("private Desktop AI Client setup", () => {
+  it.each(["setup-pi", "repair-pi"])(
+    "forwards onboarding mode for %s",
+    async (action) => {
+      const { environment, capability } = await runSetup(action, true);
+      expect(setup.pi).toHaveBeenLastCalledWith(
+        { ...environment, KOED_ONBOARDING_DEFER_HISTORY: "1" },
+        undefined,
+        { desktopRuntimeCapability: capability }
+      );
+    }
+  );
+  it.each([
+    ["setup", "cli"],
+    ["repair", "cli"],
+    ["setup", "desktop"],
+    ["repair", "desktop"],
+    ["setup", "both"],
+    ["repair", "both"]
+  ])(
+    "runs Grok Build %s only for %s with Desktop authority",
+    async (operation, installation) => {
+      const { send, capability, environment } = await runSetup(
+        `${operation}-grok-build-${installation}`
+      );
+      expect(setup.grokBuild).toHaveBeenLastCalledWith(
+        operation,
+        installation === "both" ? ["cli", "desktop"] : [installation],
+        environment,
+        capability
+      );
+      expect(send.mock.calls[0]?.[0]).toMatchObject({
+        result: { ok: true, client: "grok-build" }
+      });
+    }
+  );
+  it("defers Grok Build history through the packaged onboarding path", async () => {
+    const { capability, environment } = await runSetup(
+      "setup-grok-build-desktop",
+      true
+    );
+    expect(setup.grokBuild).toHaveBeenLastCalledWith(
+      "setup",
+      ["desktop"],
+      { ...environment, KOED_ONBOARDING_DEFER_HISTORY: "1" },
+      capability
+    );
+  });
   it("holds history when onboarding connects Antigravity, including after a repair", async () => {
     await runSetup("setup-antigravity", true);
     expect(
@@ -208,6 +268,16 @@ describe("private Desktop AI Client setup", () => {
       });
     }
   );
+  it("passes named replacement consent only for Claude repair", async () => {
+    await runSetup("repair-claude", false, "custom-koed");
+    expect(setup.claude).toHaveBeenLastCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        desktopConsent: { replaceMcpEntryNamed: "custom-koed" }
+      })
+    );
+  });
   it.each(["setup-claude", "repair-claude", "setup-pi", "repair-pi"])(
     "passes supervisor environment and authority for %s and connects it",
     async (action) => {
@@ -221,6 +291,7 @@ describe("private Desktop AI Client setup", () => {
       expect(
         action.endsWith("claude") ? setup.claude : setup.pi
       ).toHaveBeenLastCalledWith(environment, undefined, {
+        ...(action.endsWith("claude") ? { desktopConsent: {} } : {}),
         desktopRuntimeCapability: capability
       });
       expect(

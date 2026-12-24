@@ -1,9 +1,12 @@
 import { createServer, type IncomingMessage } from "node:http";
-import { describe, expect, it } from "vitest";
-import type {
-  EmbeddableSourceRecord,
-  MemorySourceRepository
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createDbPool,
+  createMemorySourceRepository,
+  type EmbeddableSourceRecord
 } from "@koed-labs/db";
+import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
+import type { EmbeddedChunk } from "@koed-labs/worker/embedding-workflow";
 import { retrievalSuccessCases, type RetrievalSuccessCase } from "./cases.js";
 import {
   idealRetrievalSuccessRun,
@@ -14,6 +17,7 @@ import {
 } from "./benchmark.js";
 import {
   createServiceEmbeddingProvider,
+  createEmbeddingProvider,
   databaseUrlWithName,
   deterministicEmbeddingVector,
   embedPendingSources,
@@ -40,6 +44,87 @@ const readRequestBody = async (request: IncomingMessage): Promise<string> =>
     request.on("end", () => resolve(body));
     request.on("error", reject);
   });
+
+afterEach(() => vi.unstubAllGlobals());
+const embeddingModel = resolveSupportedEmbeddingModelConfig("qwen3-0.6b");
+const serviceHealth = {
+  status: "ok",
+  modelKey: embeddingModel.key,
+  dimensions: embeddingModel.dimensions,
+  artifactHash: embeddingModel.defaultArtifactSha256,
+  batchLimit: 2,
+  maxTextChars: 200_000,
+  maxRequestChars: 1_000_000
+};
+const embeddingSources: EmbeddableSourceRecord[] = ["alpha", "beta"].map(
+  (name, index) => ({
+    sourceType: "memory_event",
+    sourceId: `source-${index + 1}`,
+    ownerUserId: "user-1",
+    visibility: "personal",
+    text: `${name} benchmark source`,
+    sourceHash: `hash-${index + 1}`
+  })
+);
+const chunkedServiceResponse = (texts: string[]) => {
+  const chunks: EmbeddedChunk[] = texts.flatMap((text, inputIndex) => {
+    const middle = Math.floor(text.length / 2);
+    return [text.slice(0, middle), text.slice(middle)].map(
+      (part, chunkIndex) => ({
+        inputIndex,
+        chunkIndex,
+        chunkCount: 2,
+        tokenCount: chunkIndex + 3,
+        text: part,
+        vector: Array.from({ length: 1024 }, (_, dimension) =>
+          dimension === inputIndex * 2 + chunkIndex ? 1 : 0
+        )
+      })
+    );
+  });
+  return {
+    model: embeddingModel.key,
+    dimensions: 1024,
+    measuredTokens: null,
+    vectors: chunks.map((chunk) => chunk.vector),
+    chunks
+  };
+};
+const embeddingRepositoryFixture = (sources = embeddingSources) => {
+  const pool = createDbPool({
+    connectionString: "postgresql://fixture@127.0.0.1:1/koed_eval_no_connection"
+  });
+  vi.spyOn(pool, "connect").mockImplementation(() => {
+    throw new Error("Fixture must not open a database connection");
+  });
+  const repository = createMemorySourceRepository(pool);
+  const list = vi
+    .spyOn(repository, "listSourcesNeedingEmbeddings")
+    .mockResolvedValueOnce(sources)
+    .mockResolvedValue([]);
+  vi.spyOn(repository, "getEmbeddableSource").mockImplementation(
+    async (type, id) =>
+      sources.find(
+        (source) => source.sourceType === type && source.sourceId === id
+      ) ?? null
+  );
+  const current = vi
+    .spyOn(repository, "getCurrentSourceEmbeddingChunkCount")
+    .mockResolvedValue(null);
+  vi.spyOn(repository, "getPersonalSourceReplicationPolicy").mockResolvedValue(
+    null
+  );
+  vi.spyOn(repository, "getEmbeddingWorkFence").mockImplementation(
+    async (source) => `fixture:${source.sourceId}`
+  );
+  const replace = vi
+    .spyOn(repository, "replaceSourceEmbeddings")
+    .mockImplementation(async (input) => ({
+      ids: input.chunks.map((_, index) => `${input.source.sourceId}:${index}`),
+      inserted: true
+    }));
+  return { repository, list, current, replace, close: () => pool.end() };
+};
 
 describe("retrieval-success benchmark cases", () => {
   it("covers the retrieval behaviours KOE-167 is meant to protect", () => {
@@ -195,7 +280,7 @@ describe("retrieval-success benchmark scoring", () => {
   });
 
   it("does not count retrieval stages that ran but selected no evidence", () => {
-    const benchmarkCase = mustCase("rollup-to-scoped-leaf-decision");
+    const benchmarkCase = mustCase("rollup-to-scoped-leaf-decision-v2");
     const score = scoreRetrievalSuccessRun(benchmarkCase, {
       caseId: benchmarkCase.id,
       runIndex: 0,
@@ -307,19 +392,13 @@ describe("retrieval-success live benchmark helpers", () => {
     }
   });
 
-  it("can seed source embeddings through a configured embedding service", async () => {
+  it("stores every service chunk with its source association and production embedding metadata", async () => {
     const embedRequests: { token: string | undefined; texts: string[] }[] = [];
     const server = createServer((request, response) => {
       void (async () => {
         if (request.method === "GET" && request.url === "/health") {
           response.writeHead(200, { "content-type": "application/json" });
-          response.end(
-            JSON.stringify({
-              status: "ok",
-              modelKey: "qwen3-0.6b",
-              dimensions: 1024
-            })
-          );
+          response.end(JSON.stringify(serviceHealth));
           return;
         }
         if (request.method === "POST" && request.url === "/embed") {
@@ -332,17 +411,7 @@ describe("retrieval-success live benchmark helpers", () => {
             texts
           });
           response.writeHead(200, { "content-type": "application/json" });
-          response.end(
-            JSON.stringify({
-              model: "qwen3-0.6b",
-              dimensions: 1024,
-              vectors: texts.map((_, index) =>
-                Array.from({ length: 1024 }, (__, dimension) =>
-                  dimension === index ? 1 : 0
-                )
-              )
-            })
-          );
+          response.end(JSON.stringify(chunkedServiceResponse(texts)));
           return;
         }
         response.writeHead(404, { "content-type": "application/json" });
@@ -364,52 +433,13 @@ describe("retrieval-success live benchmark helpers", () => {
       throw new Error("Expected local test server address");
     }
 
+    const fixture = embeddingRepositoryFixture();
     try {
       const provider = await createServiceEmbeddingProvider({
         embeddingServiceUrl: `http://127.0.0.1:${address.port}`,
         embeddingServiceToken: "test-token"
       });
-      let listed = false;
-      const upserts: Parameters<
-        MemorySourceRepository["upsertSourceEmbedding"]
-      >[0][] = [];
-      const sources: EmbeddableSourceRecord[] = [
-        {
-          sourceType: "memory_event",
-          sourceId: "source-1",
-          ownerUserId: "user-1",
-          visibility: "personal",
-          text: "alpha benchmark source",
-          sourceHash: "hash-1"
-        },
-        {
-          sourceType: "memory_node",
-          sourceId: "source-2",
-          ownerUserId: "user-1",
-          visibility: "personal",
-          text: "beta benchmark source",
-          sourceHash: "hash-2"
-        }
-      ];
-      await embedPendingSources(
-        {
-          listSourcesNeedingEmbeddings: () => {
-            if (listed) {
-              return Promise.resolve([]);
-            }
-            listed = true;
-            return Promise.resolve(sources);
-          },
-          upsertSourceEmbedding: (input) => {
-            upserts.push(input);
-            return Promise.resolve({
-              id: input.source.sourceId,
-              inserted: true
-            });
-          }
-        },
-        provider
-      );
+      await embedPendingSources(fixture.repository, provider);
 
       expect(embedRequests).toEqual([
         {
@@ -417,19 +447,122 @@ describe("retrieval-success live benchmark helpers", () => {
           texts: ["alpha benchmark source", "beta benchmark source"]
         }
       ]);
-      expect(upserts.map((input) => input.model)).toEqual([
-        "qwen3-0.6b",
-        "qwen3-0.6b"
-      ]);
-      expect(upserts.map((input) => input.dimensions)).toEqual([1024, 1024]);
-      expect(upserts.map((input) => input.vector)).toEqual([
-        expect.arrayContaining([1]),
-        expect.arrayContaining([1])
-      ]);
+      expect(fixture.list).toHaveBeenCalledWith(serviceHealth.batchLimit);
+      const response = chunkedServiceResponse(
+        embeddingSources.map((source) => source.text)
+      );
+      expect(fixture.replace).toHaveBeenCalledTimes(2);
+      for (const [index, source] of embeddingSources.entries()) {
+        expect(fixture.replace).toHaveBeenCalledWith({
+          source,
+          workFence: `fixture:${source.sourceId}`,
+          model: embeddingModel.key,
+          modelArtifactHash: embeddingModel.defaultArtifactSha256,
+          dimensions: 1024,
+          version: embeddingModel.key,
+          tokenizer: embeddingModel.tokenizer,
+          inputTransform: embeddingModel.inputTransform,
+          pooling: embeddingModel.pooling,
+          normalization: embeddingModel.normalization,
+          chunks: response.chunks
+            .filter((chunk) => chunk.inputIndex === index)
+            .map((chunk) => ({
+              vector: chunk.vector,
+              chunkIndex: chunk.chunkIndex,
+              chunkCount: chunk.chunkCount,
+              inputTokenCount: chunk.tokenCount,
+              sourceText: chunk.text
+            }))
+        });
+      }
     } finally {
+      await fixture.close();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
       });
+    }
+  });
+
+  it.each(["vector-count", "input-index"] as const)(
+    "rejects malformed service %s before storing source embeddings",
+    async (invalid) => {
+      const response = chunkedServiceResponse(
+        embeddingSources.map((source) => source.text)
+      );
+      if (invalid === "vector-count")
+        response.vectors.push(response.vectors[0]!);
+      else response.chunks[0]!.inputIndex = embeddingSources.length;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL | Request) =>
+          Response.json(
+            String(input).endsWith("/health") ? serviceHealth : response
+          )
+        )
+      );
+      const fixture = embeddingRepositoryFixture();
+      try {
+        const provider = await createServiceEmbeddingProvider({
+          embeddingServiceUrl: "http://fixture.invalid",
+          embeddingServiceToken: "fixture-token"
+        });
+        await expect(
+          embedPendingSources(fixture.repository, provider)
+        ).rejects.toThrow(
+          "embedding service returned an invalid 1024-dim response"
+        );
+        expect(fixture.replace).not.toHaveBeenCalled();
+      } finally {
+        await fixture.close();
+      }
+    }
+  );
+
+  it("rejects inconsistent service-advertised source request limits", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          ...serviceHealth,
+          maxRequestChars: serviceHealth.maxTextChars - 1
+        })
+      )
+    );
+    await expect(
+      createServiceEmbeddingProvider({
+        embeddingServiceUrl: "http://fixture.invalid",
+        embeddingServiceToken: "fixture-token"
+      })
+    ).rejects.toThrow("invalid source request limits");
+  });
+
+  it("preserves explicit deterministic diagnostic source embeddings", async () => {
+    const fixture = embeddingRepositoryFixture();
+    const upsert = vi
+      .spyOn(fixture.repository, "upsertSourceEmbedding")
+      .mockImplementation(async (input) => ({
+        id: input.source.sourceId,
+        inserted: true
+      }));
+    const provider = await createEmbeddingProvider({
+      embeddingProvider: "deterministic"
+    });
+    try {
+      await embedPendingSources(fixture.repository, provider);
+      expect(provider.provider).toBe("deterministic-local-http");
+      expect(upsert).toHaveBeenCalledTimes(embeddingSources.length);
+      for (const source of embeddingSources)
+        expect(upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            source,
+            model: embeddingModel.key,
+            dimensions: 1024,
+            vector: deterministicEmbeddingVector(source.text)
+          })
+        );
+    } finally {
+      await provider.close();
+      await fixture.close();
     }
   });
 });

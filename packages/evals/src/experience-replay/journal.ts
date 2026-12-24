@@ -4,6 +4,7 @@ import {
   validateArtifactRelativePath
 } from "./artifacts.js";
 import type { SafeRunDirectory } from "./output-path.js";
+import { replayProgress } from "./native-progress.js";
 
 const MAX_JOURNAL_BYTES = 256 * 1024 * 1024;
 const SHA256 = /^sha256:[a-f0-9]{64}$/u;
@@ -243,7 +244,13 @@ const validateAttemptHistory = (entries: readonly RunJournalEntry[]): void => {
         results[0],
         started.length === 1
       );
-      if (results.length === 1 && !retryablePreAgentResult) {
+      const quotaInterrupted =
+        results[0]?.failureCategory === "subscription_quota_interrupted";
+      if (
+        results.length === 1 &&
+        !retryablePreAgentResult &&
+        !quotaInterrupted
+      ) {
         terminalGeneration = generation;
       }
       if (terminalGeneration !== undefined && generation > terminalGeneration) {
@@ -252,8 +259,9 @@ const validateAttemptHistory = (entries: readonly RunJournalEntry[]): void => {
         );
       }
       priorGenerationReachedAgent =
-        started.length === 1 ||
-        (results.length === 1 && !retryablePreAgentResult);
+        !quotaInterrupted &&
+        (started.length === 1 ||
+          (results.length === 1 && !retryablePreAgentResult));
     }
   }
 };
@@ -297,6 +305,11 @@ export const readRunJournal = async (
 export class RunJournal {
   private nextSequence: number;
   private appendTail: Promise<void> = Promise.resolve();
+  private progressTotals: Record<string, number> = {};
+
+  setProgressTotals(totals: Record<string, number>): void {
+    this.progressTotals = { ...totals };
+  }
 
   constructor(
     private readonly directory: SafeRunDirectory,
@@ -332,6 +345,16 @@ export class RunJournal {
       await this.directory.appendJsonLine("journal.jsonl", complete);
       this.priorAttemptEntries.push(complete);
       this.nextSequence += 1;
+      if (process.env.KOED_BENCHMARK_PROGRESS === "1") {
+        const progress = replayProgress(
+          this.priorAttemptEntries,
+          this.progressTotals
+        );
+        if (progress)
+          process.stdout.write(
+            `KOED_BENCHMARK_PROGRESS ${JSON.stringify(progress)}\n`
+          );
+      }
     });
     this.appendTail = operation;
     await operation;
@@ -401,6 +424,15 @@ export const planAttemptResume = (
       (entry) =>
         entry.type === "attempt_state" && entry.state === "agent_started"
     );
+    // Only attested subscription interruptions may cross the agent boundary again.
+    // The original generation and its null outcome remain immutable evidence.
+    if (terminal?.failureCategory === "subscription_quota_interrupted") {
+      return {
+        attemptId,
+        action: "rerun_before_agent",
+        nextExecutionGeneration: generation + 1
+      };
+    }
     if (terminal && !isRetryablePreAgentResult(terminal, agentStarted)) {
       return {
         attemptId,

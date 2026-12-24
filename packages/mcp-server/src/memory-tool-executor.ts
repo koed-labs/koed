@@ -1,6 +1,7 @@
 import {
   RECALL_CALLER_NAME_MAX_LENGTH,
   RECALL_CALLER_VERSION_MAX_LENGTH,
+  isSupportedMemoryModelDriverId,
   recallCallerLabel,
   recallMemoryStatusSchema,
   recallCallerSchema
@@ -96,6 +97,7 @@ const questionFromResponse = (response: Record<string, unknown>) => {
 };
 
 export interface MemoryToolExecutorServices {
+  teamRecallAvailable?: boolean;
   lcmSummaryService?: LcmSummaryServiceHandle | null;
   curatedMemoryReviewService?: LocalCuratedMemoryReviewServiceHandle | null;
   answerWithMemoryWorker?: typeof answerWithMemoryWorker;
@@ -359,6 +361,7 @@ export class MemoryToolExecutor {
         const input = memoryAccessCheckInputSchema.parse(rawInput);
         return (await memoryAccessCheck(this.client, input.include_notes, {
           includeLcmPendingCount: input.include_lcm_pending_count,
+          teamRecallAvailable: this.services.teamRecallAvailable,
           lcmSummaryService: this.services.lcmSummaryService ?? undefined,
           curatedMemoryReviewService:
             this.services.curatedMemoryReviewService ?? undefined
@@ -886,12 +889,7 @@ export class MemoryToolExecutor {
         const lastUsage = execution.tokenUsage?.last;
         const provider =
           execution.provider ?? answer.localMemoryWorker.provider;
-        if (
-          provider !== "codex" &&
-          provider !== "claude" &&
-          provider !== "pi" &&
-          provider !== "antigravity"
-        ) {
+        if (!isSupportedMemoryModelDriverId(provider)) {
           throw new Error(
             "Cannot attribute Memory Answer usage to an unknown worker"
           );

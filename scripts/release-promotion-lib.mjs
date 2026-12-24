@@ -45,7 +45,9 @@ const validateExpected = (expected) => {
 
 const blocked = (reasons) => ({ status: "blocked", reasons, actions: [] });
 export const compareVersions = (left, right) => {
-  const parse = (version) => {
+  const parse = (input) => {
+    // Build metadata has no SemVer precedence, even when it contains "-".
+    const [version] = input.split("+", 1);
     const separator = version.indexOf("-");
     const core = separator === -1 ? version : version.slice(0, separator);
     const prerelease =

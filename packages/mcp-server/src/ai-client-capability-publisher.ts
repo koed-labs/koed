@@ -74,7 +74,10 @@ export const localAiClientLaunchBinding = (
     driverId: instance.driverId,
     env: environment
   });
-  if (instance.driverId === "antigravity") {
+  if (
+    instance.driverId === "antigravity" ||
+    instance.driverId === "grok-build"
+  ) {
     return {
       executablePath: instance.executablePath,
       env,
@@ -194,7 +197,10 @@ const publishDiscovery = async (
     driver_id: instance.driverId,
     display_name: instance.displayName,
     config_identity_hash: identityHash,
-    ...(instance.driverId === "antigravity" ? { enabled: true } : {})
+    ...(instance.driverId === "antigravity" ||
+    instance.driverId === "grok-build"
+      ? { enabled: true }
+      : {})
   });
   await apiClient.recordAiClientCapabilitySnapshot(instance.instanceId, {
     installation_identity_hash: identityHash,
@@ -315,22 +321,27 @@ export const publishAiClientCapabilities = async (
   const instances = instancesFor(environment).filter(
     (instance) => !options.driverId || instance.driverId === options.driverId
   );
-  if (
-    (!options.driverId || options.driverId === "antigravity") &&
-    !instances.some(({ instanceId }) => instanceId === "antigravity.default")
-  ) {
+  for (const driver of ["antigravity", "grok-build"] as const) {
+    const instanceId = driver + ".default";
+    const displayName = driver === "grok-build" ? "Grok Build" : "Antigravity";
+    if (
+      (options.driverId && options.driverId !== driver) ||
+      instances.some((i) => i.instanceId === instanceId)
+    )
+      continue;
     const { koedHome } = resolveKoedServerPaths(environment);
-    const disconnected = () =>
-      readAiClientConnections(koedHome)?.clients.antigravity?.connected ===
-      false;
+    const disconnected = () => {
+      const clients = readAiClientConnections(koedHome)?.clients;
+      return driver === "grok-build"
+        ? Boolean(clients?.["grok-build"] && !clients["grok-build"].cli)
+        : clients?.antigravity?.connected === false;
+    };
     if (disconnected() && (!options.isActive || options.isActive())) {
       try {
         const { instances: saved } = await apiClient.listAiClientInstances();
         const previous = saved.find(
-          ({ instanceId, driverId, enabled }) =>
-            instanceId === "antigravity.default" &&
-            driverId === "antigravity" &&
-            enabled
+          ({ instanceId: id, driverId, enabled }) =>
+            id === instanceId && driverId === driver && enabled
         );
         if (
           previous &&
@@ -339,17 +350,18 @@ export const publishAiClientCapabilities = async (
         ) {
           await apiClient.upsertAiClientInstance(previous.instanceId, {
             driver_id: previous.driverId,
-            display_name: "Antigravity CLI",
+            display_name: displayName + " CLI",
             config_identity_hash: previous.configIdentityHash,
             enabled: false
           });
         }
       } catch {
         results.push({
-          instanceId: "antigravity.default",
-          driverId: "antigravity",
+          instanceId,
+          driverId: driver,
           published: false,
-          error: "Could not refresh disconnected Antigravity capabilities."
+          error:
+            "Could not refresh disconnected " + displayName + " capabilities."
         });
       }
     }

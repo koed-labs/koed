@@ -12,6 +12,7 @@ export const createSavepointPool = (
   scope:
     | "high_risk"
     | "curated_memory"
+    | "historical_projection"
     | "source_correction_fixture"
     | "team_source"
 ): pg.Pool => {

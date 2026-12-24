@@ -10,6 +10,7 @@ import { resolveKoedServerPaths } from "./paths.js";
 import { resolveNvidiaSmi } from "./nvidia-smi.js";
 import {
   checkCudaHost,
+  validateMacGguf,
   validateStagedCuda
 } from "./runtime-release-validation.js";
 
@@ -247,5 +248,60 @@ describe.each(toolPaths)("staged CUDA inference admission (%s)", (toolPath) => {
     expect(existsSync(vi.mocked(withNativeProbe).mock.calls[0]![2].cwd)).toBe(
       false
     );
+  });
+});
+
+describe("admitted macOS GGUF inference", () => {
+  const validate = (backend: "cpu" | "metal", device?: string) =>
+    validateMacGguf(
+      "/fixture",
+      "/fixture/model.gguf",
+      new AbortController().signal,
+      backend,
+      device
+    );
+  const report = (line: string) =>
+    vi
+      .mocked(withNativeProbe)
+      .mockImplementation(async (_binary, _args, context, action, observe) => {
+        observe?.(line);
+        return action({
+          closed: Promise.resolve(0),
+          lifetime: context.signal,
+          log: () => ""
+        });
+      });
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(nativeCommand).mockResolvedValue("MTL0: Apple GPU");
+    vi.mocked(requestProbeEmbeddings).mockResolvedValue({
+      data: [0, 1, 2].map((index) => ({
+        index,
+        embedding: Array(1024).fill(0.03125)
+      }))
+    });
+  });
+  it("requires a matching Metal device and complete layer offload", async () => {
+    await expect(validate("metal", "MTL1")).rejects.toThrow(/matching Metal/);
+    expect(withNativeProbe).not.toHaveBeenCalled();
+    report("offloaded 2/28 layers to GPU");
+    await expect(validate("metal")).rejects.toMatchObject({
+      reason: "metal_offload_unconfirmed"
+    });
+    report("offloaded 28/28 layers to GPU");
+    await validate("metal", "MTL0");
+    const [path, args, context] = vi.mocked(withNativeProbe).mock.calls.at(-1)!;
+    expect(path).toBe("/fixture/llama.cpp/llama-server");
+    expect(args).toContain("MTL0");
+    expect(context.env.KOED_LLAMA_SERVER_BACKEND).toBe("metal");
+    expect(existsSync(context.cwd)).toBe(false);
+  });
+  it("requires CPU execution without device discovery or offload", async () => {
+    report("offloaded 1/28 layers to GPU");
+    await expect(validate("cpu")).rejects.toThrow(/Unexpected macOS/);
+    report("");
+    await validate("cpu");
+    expect(nativeCommand).not.toHaveBeenCalled();
+    expect(vi.mocked(withNativeProbe).mock.calls.at(-1)![1]).toContain("none");
   });
 });

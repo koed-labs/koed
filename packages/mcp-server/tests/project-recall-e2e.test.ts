@@ -1,3 +1,24 @@
+import { DatabaseSync } from "node:sqlite";
+import { utimesSync, renameSync, appendFileSync } from "node:fs";
+import {
+  readAiClientConnections,
+  setGrokBuildHistory
+} from "@koed-labs/shared/ai-client-connections";
+import { registerHistoricalImportRoutes } from "../../../apps/api/src/memory/historical-import-routes.js";
+import { createGrokBuildHistoricalProvider } from "../src/grok-build-historical-import.js";
+import { execFileSync } from "node:child_process";
+import {
+  installGrokBuildRegistrations,
+  removeGrokBuildRegistrations
+} from "../../koed-server/src/grok-build-integration.js";
+import {
+  activeGrokBuildRegistration,
+  grokBuildSignals
+} from "../src/grok-build-signals.js";
+import { grokBuildExternalSessionId } from "../src/grok-build-events.js";
+import { grokBuildTranscriptPath } from "../src/grok-build-transcript.js";
+import { drainGrokBuildInbox } from "../src/grok-build-watcher.js";
+import { exampleTurn, localTurn } from "./grok-build-fixtures.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -13,7 +34,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   createLocalTestKeyEnvelopeEncryptionProvider,
-  personalSourceContextStateSchema
+  personalSourceContextStateSchema,
+  type MemoryAnswerTask
 } from "@koed-labs/shared";
 import {
   createDbPool,
@@ -50,7 +72,10 @@ import * as antigravitySessionList from "../src/antigravity-session-list.js";
 import { antigravityCaptureRegistrationContext } from "../src/capture-repository-context.js";
 import { MemoryApiClient } from "../src/index.js";
 import { LocalRecallMemoryApiClient } from "../src/local-recall-client.js";
-import { createKoedMcpServer } from "../src/mcp-server-factory.js";
+import {
+  createKoedMcpServer,
+  type KoedMcpRuntimeClient
+} from "../src/mcp-server-factory.js";
 import {
   MemoryToolExecutor,
   type MemoryToolExecutorServices
@@ -97,6 +122,37 @@ describe.skipIf(!databaseUrl)(
     const vector = Array<number>(1024).fill(0);
     vector[0] = 1;
 
+    async function embed(
+      repo: ReturnType<typeof createMemorySourceRepository>,
+      eventId: string,
+      content?: string
+    ) {
+      const embeddable = await repo.getEmbeddableSource(
+        "memory_event",
+        eventId
+      );
+      expect(embeddable).not.toBeNull();
+      await repo.replaceSourceEmbeddings({
+        source: embeddable!,
+        model: "qwen3-0.6b",
+        dimensions: 1024,
+        version: "qwen3-0.6b",
+        modelArtifactHash: "a".repeat(64),
+        tokenizer: "qwen3-embedding-0.6b-gguf",
+        inputTransform: "qwen3-retrieval-document-v1",
+        pooling: "last",
+        normalization: "l2",
+        chunks: [
+          {
+            vector,
+            chunkIndex: 0,
+            chunkCount: 1,
+            inputTokenCount: 8,
+            sourceText: content ?? embeddable!.text
+          }
+        ]
+      });
+    }
     beforeAll(async () => {
       scratchRoot = realpathSync(
         mkdtempSync(join(tmpdir(), "koed-project-recall-e2e-"))
@@ -173,6 +229,14 @@ describe.skipIf(!databaseUrl)(
             actor: { userId: string },
             input: Parameters<typeof repo.getEffectiveCapturePolicy>[1]
           ) => repository.getEffectiveCapturePolicy(actor, input),
+          scheduleProjectedMemoryEventProcessing: async (
+            _repo: unknown,
+            _actor: unknown,
+            scopes: Array<{ eventId: string; includeInEmbedding: boolean }>
+          ) => {
+            for (const scope of scopes)
+              if (scope.includeInEmbedding) await embed(repo, scope.eventId);
+          },
           rejectUnsupportedCapturePolicy: () => {}
         },
         internalServices: { fetch: globalThis.fetch },
@@ -190,6 +254,7 @@ describe.skipIf(!databaseUrl)(
       registerQuestionRoutes(app, context);
       registerCaptureRoutes(app, context);
       registerConversationSourceJournalRoutes(app, context);
+      registerHistoricalImportRoutes(app, context);
       app.get("/v1/memory/local-agent-settings", async (request) => {
         await context.auth.authenticateApiToken(request);
         return { settings: [] };
@@ -209,6 +274,804 @@ describe.skipIf(!databaseUrl)(
       if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
     });
 
+    function fixtureRuntime(
+      executor: MemoryToolExecutor,
+      hold: () => boolean = () => false
+    ): KoedMcpRuntimeClient {
+      const tasks = new Map<string, MemoryAnswerTask>();
+      return {
+        capabilities: async () => ({
+          protocolVersion: 1,
+          supportedTools: ["memory_answer"],
+          curatedMemoryIntakeAvailable: false
+        }),
+        callTool: (name, input, context, signal) =>
+          executor.execute(name, input, context, signal),
+        startMemoryAnswerTask: async (
+          input,
+          callerContext,
+          invocationKey,
+          signal
+        ) => {
+          const result = hold()
+            ? null
+            : await executor.execute(
+                "memory_answer",
+                input,
+                callerContext,
+                signal
+              );
+          const task = {
+            id: randomUUID(),
+            status: result ? "completed" : "accepted",
+            version: 1,
+            invocationKey: invocationKey ?? null,
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            result
+          } as MemoryAnswerTask;
+          tasks.set(task.id, task);
+          return task;
+        },
+        getMemoryAnswerTask: async (id) => {
+          const task = tasks.get(id);
+          if (!task) throw new Error("Unknown fixture task.");
+          return task;
+        },
+        cancelMemoryAnswerTask: async (id) => {
+          const task = tasks.get(id);
+          if (task?.status !== "accepted")
+            throw new Error("Expected a pending fixture task");
+          const cancelled = {
+            ...task,
+            status: "cancelled" as const,
+            version: task.version + 1
+          };
+          tasks.set(id, cancelled);
+          return cancelled;
+        }
+      };
+    }
+
+    function testSynthesis(observed: Hit[][]) {
+      // Replace only AI Client synthesis. Retrieval, selection and persistence use HTTP.
+      const synthesize: NonNullable<
+        MemoryToolExecutorServices["answerWithMemoryWorker"]
+      > = async (payload, options) => {
+        if (!options?.client)
+          throw new Error("Expected production retrieval client");
+        const result = await options.client.search({
+          query: "decision",
+          search_domain: "project",
+          retrieval_stage: "raw_fallback_search",
+          include_event_context: true,
+          limit: 20
+        });
+        const hits = result.hits as Hit[];
+        observed.push(hits);
+        return {
+          ...payload,
+          markdown: hits.map((hit) => hit.summaryText).join("\n"),
+          evidenceBundle: {
+            ...payload.evidenceBundle,
+            evidence: hits,
+            retrieval: { evidenceCount: hits.length }
+          },
+          citations: [],
+          retrieval: { evidenceCount: hits.length },
+          localMemoryWorker: {
+            jobId: randomUUID(),
+            model: "deterministic-fixture",
+            provider: "codex",
+            promptVersion: "fixture",
+            usedFallback: false
+          }
+        };
+      };
+      return synthesize;
+    }
+
+    // Exercise the actual journal and the same restricted review as Desktop.
+    // The Desktop tests cover local checkout age and remote selection.
+    async function verifyGrokHistoryMembership(
+      repo: ReturnType<typeof createMemorySourceRepository>,
+      actor: { userId: string },
+      sessionId: string,
+      folder: string,
+      artifactId: string
+    ) {
+      const evidence = async () =>
+        (
+          await repo.getPersonalFolderHintEvidence(actor, {
+            sessionIds: [sessionId]
+          })
+        ).evidence[0]!;
+      const original = (await repo.getPersonalSourceContext(actor, sessionId))
+        .context;
+      const first = await evidence();
+      expect(first).toMatchObject({
+        gitInferenceEligibility: true,
+        firstConversationAt: "2026-01-05T09:00:00.000Z",
+        recordingDeviceProvenance: "assumed-local-import",
+        recordedCwd: folder,
+        importAuthority: { artifactId }
+      });
+      // A committed live turn or an uncommitted history record cannot
+      // substitute for the first imported user message.
+      const {
+        rows: [cursor]
+      } = await pool.query<{ source_line: number }>(
+        "select source_line from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_historical'",
+        [artifactId]
+      );
+      const setLine = (line: number) =>
+        pool.query(
+          "update conversation_source_consumer_cursors set source_line=$2 where artifact_id=$1 and consumer_kind='canonical_historical'",
+          [artifactId, line]
+        );
+      await setLine(0);
+      await expect(evidence()).resolves.toMatchObject({
+        firstConversationAt: null,
+        gitInferenceEligibility: false
+      });
+      await setLine(cursor!.source_line);
+      const repository = {
+        kind: "portable_repository",
+        key: "gr_" + randomUUID(),
+        root: folder,
+        branch: "main",
+        checkoutId: "checkout",
+        originatingDeviceId: first.importAuthority!.deviceId,
+        selectedRemote: "origin",
+        anchorDisplay: "example.test/history",
+        reason: "origin"
+      } as const;
+      await repo.createCapturedSession(actor, {
+        externalSessionId: randomUUID(),
+        repositoryIdentity: repository
+      });
+      const preview = () =>
+        repo.previewPersonalSourceCorrection(actor, sessionId, {
+          axis: "git",
+          action: "set",
+          expectedVersion: 1,
+          repository,
+          inferenceIntent: "assumed-local-import",
+          localImportBasis: first.importAuthority!
+        });
+      await expect(preview()).rejects.toMatchObject({ statusCode: 409 });
+      const project = await repo.createNamedPersonalProject(actor, {
+        name: "Historical Git Project"
+      });
+      await repo.addPersonalProjectRepositoryRule(actor, project.projectId, {
+        expectedVersion: project.version,
+        repository
+      });
+      const { preview: review } = await preview();
+      const apply = () =>
+        repo.applyPersonalSourceCorrection(actor, sessionId, review.reviewId, {
+          expectedVersion: 1
+        });
+      // A different directory invalidates the original journal fingerprint,
+      // including when it changes between Preview and Apply.
+      const setPath = (cwd: string) =>
+        pool.query("update sessions set cwd=$2 where id=$1", [sessionId, cwd]);
+      await setPath(folder + "-other");
+      await expect(evidence()).resolves.toMatchObject({
+        gitInferenceEligibility: false
+      });
+      await expect(apply()).rejects.toMatchObject({ statusCode: 409 });
+      await setPath(folder);
+      await apply();
+      const { context } = await repo.getPersonalSourceContext(actor, sessionId);
+      expect(context.folder).toEqual(original.folder);
+      expect(context.git.original).toEqual(original.git.original);
+      expect(context.git.original.state).toBe("unresolved");
+      await expect(evidence()).resolves.toMatchObject({
+        gitInferenceEligibility: false
+      });
+      const { target } = await repo.resolvePersonalProjectRecall(actor, {
+        sessionId
+      });
+      expect(target.projects.map((p) => p.projectId)).toEqual([
+        project.projectId
+      ]);
+    }
+
+    it.skipIf(process.platform === "win32").each([
+      ["cli", "cli"],
+      ["desktop", "desktop"],
+      ["cli", "desktop"],
+      ["desktop", "cli"]
+    ] as const)(
+      "captures Grok Build %s and recalls only the calling Project through %s",
+      async (source, destination) => {
+        const repo = createMemorySourceRepository(pool, repositoryOptions);
+        const actor = {
+          userId: (
+            await repo.createUser({ email: randomUUID() + "@example.test" })
+          ).id
+        };
+        const apiToken = "fixture-" + randomUUID();
+        await repo.createApiToken({
+          ownerUserId: actor.userId,
+          name: "Grok Build fixture",
+          tokenHash: createHashSecret(pepper)(apiToken),
+          tokenPrefix: apiToken.slice(0, 12)
+        });
+        async function connect(installation: "cli" | "desktop") {
+          const profile = mkdtempSync(
+            join(scratchRoot, "grok-" + installation + "-")
+          );
+          const environment = {
+            KOED_HOME: home,
+            HOME: profile,
+            KOED_DEVICE_PROOF_DIR: process.env.KOED_DEVICE_PROOF_DIR,
+            PATH: process.env.PATH,
+            NODE_ENV: "test",
+            KOED_GROK: installation
+          };
+          await ensureDeviceIdentity(resolveKoedServerPaths(environment), {
+            environment
+          });
+          const hookPath = join(import.meta.dirname, "../dist/capture-hook.js");
+          const spec = {
+            installation,
+            profile,
+            mcp: {
+              command: process.execPath,
+              args: [join(import.meta.dirname, "../dist/cli.js")],
+              env: { KOED_HOME: home, KOED_GROK: installation }
+            },
+            hookCommand: hookPath
+          };
+          expect(
+            (
+              await installGrokBuildRegistrations(
+                home,
+                [spec],
+                async () => true
+              )
+            ).ok
+          ).toBe(true);
+          const registration = activeGrokBuildRegistration(home, installation)!;
+          expect(registration).toBeTruthy();
+          const inbox = grokBuildSignals(home, registration);
+          const hook = (event: unknown) =>
+            z.record(z.string(), z.unknown()).parse(
+              JSON.parse(
+                execFileSync(
+                  process.execPath,
+                  [
+                    hookPath,
+                    "--source=grok-build-" + installation,
+                    "--koed-home",
+                    home
+                  ],
+                  {
+                    input: JSON.stringify(event),
+                    encoding: "utf8",
+                    env: environment
+                  }
+                )
+              )
+            );
+          const client = new LocalRecallMemoryApiClient(
+            { apiUrl: base, apiToken },
+            home,
+            environment
+          );
+          const cli = installation === "cli";
+          function start(folder: string, prompt: string, resume?: string) {
+            const sessionId = resume ?? randomUUID(),
+              turnId = randomUUID();
+            const target = grokBuildTranscriptPath({
+              ...registration,
+              folder,
+              sessionId
+            })!;
+            mkdirSync(join(target, ".."), { recursive: true });
+            if (cli) {
+              const dir = join(profile, "agent-host", "sessions", sessionId);
+              mkdirSync(dir, { recursive: true });
+              writeFileSync(
+                join(dir, "meta.json"),
+                JSON.stringify({
+                  schemaVersion: 1,
+                  origin: "host-native",
+                  sessionId,
+                  workspacePaths: [folder]
+                })
+              );
+            }
+            const common = cli
+              ? {
+                  session_id: sessionId,
+                  sessionId,
+                  promptId: turnId,
+                  cwd: folder,
+                  workspaceRoot: folder
+                }
+              : {
+                  session_id: sessionId,
+                  conversation_id: sessionId,
+                  generation_id: turnId,
+                  workspace_roots: [folder],
+                  cursor_version: "3.34.23"
+                };
+            hook({
+              ...common,
+              ...(resume
+                ? {
+                    transcript_path: target,
+                    ...(cli ? { transcriptPath: target } : {})
+                  }
+                : {}),
+              hook_event_name: cli ? "UserPromptSubmit" : "beforeSubmitPrompt",
+              prompt
+            });
+            const active = inbox.active(sessionId);
+            if (!active) throw new Error("Missing Grok Build request");
+            return {
+              common,
+              target,
+              externalSessionId: grokBuildExternalSessionId(active)
+            };
+          }
+          return {
+            profile,
+            spec,
+            start,
+            hook,
+            cli,
+            client,
+            inbox,
+            environment
+          };
+        }
+        const captured = await connect(source);
+        if (source === destination) {
+          const { client, profile, cli } = captured;
+          const read = () =>
+            readAiClientConnections(home)!.clients["grok-build"]!;
+          expect(read()[source]?.historyId).toBeUndefined();
+          expect(setGrokBuildHistory(home, source, read().revision, true)).toBe(
+            true
+          );
+          const historyId = read()[source]!.historyId!;
+          const folder = join(profile, "older-project");
+          const sessionId = randomUUID();
+          const path = grokBuildTranscriptPath({
+            installation: source,
+            profile,
+            folder,
+            sessionId
+          })!;
+          // Native transcript times are rounded down to the minute.
+          const created = Date.parse("2026-01-05T09:00:25Z");
+          mkdirSync(join(path, ".."), { recursive: true });
+          const original = cli
+            ? localTurn("Monday, Jan 5, 2026, 10:00 AM (UTC+1)")
+            : exampleTurn(true);
+          writeFileSync(path, original);
+          utimesSync(path, created / 1000, created / 1000);
+          if (cli) {
+            const dir = join(profile, "agent-host", "sessions", sessionId);
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(
+              join(dir, "meta.json"),
+              JSON.stringify({
+                sessionId,
+                origin: "host-native",
+                schemaVersion: 1,
+                createdAtMs: created,
+                updatedAtMs: created + 10000,
+                workspacePaths: [folder]
+              })
+            );
+          } else {
+            const dir = join(
+              profile,
+              "../Library/Application Support/Cursor/User/globalStorage"
+            );
+            mkdirSync(dir, { recursive: true });
+            const db = new DatabaseSync(join(dir, "state.vscdb"));
+            db.exec(
+              "create table if not exists composerHeaders(composerId,workspaceId,createdAt,lastUpdatedAt,isSubagent,value)"
+            );
+            const id = "a".repeat(32);
+            db.prepare("insert into composerHeaders values(?,?,?,?,0,?)").run(
+              sessionId,
+              id,
+              created,
+              created + 10000,
+              JSON.stringify({
+                composerId: sessionId,
+                isWorktree: false,
+                workspaceIdentifier: {
+                  id,
+                  uri: { scheme: "file", path: folder }
+                }
+              })
+            );
+            db.close();
+          }
+          const admission = vi
+            .spyOn(client, "historicalImportAdmission")
+            .mockResolvedValue({ admitted: true });
+          const provider = () =>
+            createGrokBuildHistoricalProvider(
+              client,
+              home,
+              source,
+              historyId,
+              new AbortController().signal
+            );
+          if (cli) {
+            writeFileSync(
+              path,
+              localTurn("Monday, Jan 5, 2026, 9:00 AM (UTC+99)")
+            );
+            utimesSync(path, created / 1000, created / 1000);
+            const [invalid] = provider().selectCandidates(
+              await provider().discoverCandidates!(),
+              new Date()
+            );
+            expect(
+              await provider().processNextBatch({ selection: invalid! })
+            ).toMatchObject({
+              state: "skipped",
+              diagnosticCode: "grok_history_invalid_timestamp"
+            });
+            writeFileSync(path, original);
+            utimesSync(path, created / 1000, created / 1000);
+          }
+          const inventory = await provider().discoverCandidates!();
+          const [selection] = provider().selectCandidates(
+            inventory,
+            new Date()
+          );
+          expect(selection).toBeDefined();
+          let batch = await provider().processNextBatch({
+            selection: selection!
+          });
+          expect(batch.selection.artifactId).toBeTruthy();
+          const checkpoint = batch.selection;
+          // Replay after a lost response must find the same signed snapshot.
+          expect(
+            (await provider().processNextBatch({ selection: selection! }))
+              .selection.artifactId
+          ).toBe(checkpoint.artifactId);
+          for (
+            let count = 0;
+            count < 10 && batch.state === "progress";
+            count++
+          ) {
+            batch = await provider().processNextBatch(batch);
+          }
+          expect(["source_exhausted", "completed"]).toContain(batch.state);
+          const items = async () =>
+            (
+              await pool.query<{
+                id: string;
+                session_id: string;
+                event_time: Date;
+              }>(
+                "select id, session_id, event_time from conversation_items where owner_user_id=$1 and source_transport='historical_import'",
+                [actor.userId]
+              )
+            ).rows;
+          expect(await items()).toHaveLength(2);
+          await provider().processNextBatch({ selection: checkpoint });
+          expect(await items()).toHaveLength(2);
+          expect(
+            setGrokBuildHistory(home, source, read().revision, false)
+          ).toBe(true);
+          await expect(provider().processNextBatch(batch)).rejects.toThrow(
+            "grok_history_consent_changed"
+          );
+          const raw = await items();
+          expect(raw.map((item) => item.event_time.toISOString())).toEqual([
+            "2026-01-05T09:00:00.000Z",
+            "2026-01-05T09:00:00.000Z"
+          ]);
+          const projected = await repo.projectPendingConversationItems(actor, {
+            visibility: "personal",
+            workClass: "historical_import_backfill",
+            conversationItemIds: raw.map((row) => row.id),
+            limit: 2
+          });
+          expect(projected.memoryEventScopes).toHaveLength(2);
+          admission.mockRestore();
+          await verifyGrokHistoryMembership(
+            repo,
+            actor,
+            raw[0]!.session_id,
+            folder,
+            checkpoint.artifactId!
+          );
+          // A later live turn must append to the original Conversation.
+          mkdirSync(folder, { recursive: true });
+          const { common } = captured.start(folder, "Continue", sessionId);
+          const next = exampleTurn(!cli, "Continue", "Done");
+          if (cli) {
+            writeFileSync(path + ".next", Buffer.concat([original, next]));
+            renameSync(path + ".next", path);
+          } else appendFileSync(path, next);
+          captured.hook({
+            ...common,
+            transcript_path: path,
+            ...(cli
+              ? {
+                  transcriptPath: path,
+                  hook_event_name: "Stop",
+                  reason: "end_turn",
+                  lastAssistantMessage: "Done"
+                }
+              : { hook_event_name: "stop", status: "completed" })
+          });
+          expect(captured.inbox.completed()).toHaveLength(1);
+          await drainGrokBuildInbox(
+            client,
+            captured.inbox,
+            () => false,
+            () => {
+              throw new Error("Live resume failed");
+            }
+          );
+          expect(
+            (
+              await pool.query(
+                "select session_id from conversation_items where owner_user_id=$1 group by session_id having count(*)=4",
+                [actor.userId]
+              )
+            ).rows
+          ).toHaveLength(1);
+          expect(await items()).toHaveLength(2);
+        }
+        const expectedSources: string[][] = [];
+        const folders = [
+          join(captured.profile, "project-a"),
+          join(captured.profile, "project-b")
+        ];
+        for (const [index, folder] of folders.entries()) {
+          mkdirSync(folder);
+          const fact =
+            "The decision is " + (index === 0 ? "ORCHID_42" : "LILAC_21");
+          const { common, target, externalSessionId } = captured.start(
+            folder,
+            fact
+          );
+          writeFileSync(target, exampleTurn(!captured.cli, fact, "Recorded."));
+          captured.hook({
+            ...common,
+            transcript_path: target,
+            ...(captured.cli
+              ? {
+                  transcriptPath: target,
+                  hook_event_name: "Stop",
+                  reason: "end_turn",
+                  lastAssistantMessage: "Recorded."
+                }
+              : { hook_event_name: "stop", status: "completed" })
+          });
+          expect(captured.inbox.completed()).toHaveLength(1);
+          await drainGrokBuildInbox(
+            captured.client,
+            captured.inbox,
+            () => false,
+            () => {
+              throw new Error("Grok Build upload failed");
+            }
+          );
+          expect(captured.inbox.completed()).toHaveLength(0);
+          const artifact =
+            await repo.getConversationSourceArtifactByProviderIdentity(actor, {
+              sourceKind: "grok-build-" + source,
+              externalSessionId
+            });
+          if (!artifact) throw new Error("Missing journal");
+          const events = await repo.listLcmGraphEvents(actor, {
+            sessionId: artifact.sessionId,
+            threadId: externalSessionId,
+            includeContent: true
+          });
+          expect(events).toHaveLength(2);
+          const sources = await pool.query<{ id: string }>(
+            "select id from memory_events where owner_user_id=$1 and session_id=$2",
+            [actor.userId, artifact.sessionId]
+          );
+          expect(sources.rows).toHaveLength(2);
+          expectedSources.push(sources.rows.map((row) => row.id));
+
+          const { context } = await repo.getPersonalSourceContext(
+            actor,
+            artifact.sessionId
+          );
+          if (context.folder.original.state !== "known")
+            throw new Error("Missing original Folder");
+          const project = await repo.createNamedPersonalProject(actor, {
+            name: "Grok Project " + index
+          });
+          await repo.addPersonalProjectFolderRule(actor, project.projectId, {
+            expectedVersion: project.version,
+            folder: context.folder.original.value.reference
+          });
+        }
+
+        // In the cross-installation cases, Recall must work after the original
+        // grant is gone. Only the new installation may read its own live input.
+        if (source !== destination) {
+          expect(removeGrokBuildRegistrations(home, [captured.spec]).ok).toBe(
+            true
+          );
+          expect(activeGrokBuildRegistration(home, source)).toBeNull();
+        }
+        const { client, environment, start, hook, cli, spec } =
+          source === destination ? captured : await connect(destination);
+        const observed: Hit[][] = [];
+        const executor = new MemoryToolExecutor(
+          client,
+          {},
+          { answerWithMemoryWorker: testSynthesis(observed) }
+        );
+        const [clientTransport, serverTransport] =
+          InMemoryTransport.createLinkedPair();
+        let holdTask = false;
+        const server = serveStdio(
+          (context) =>
+            createKoedMcpServer(context, {
+              environment,
+              runtimeClient: fixtureRuntime(executor, () => holdTask)
+            }),
+          { transport: serverTransport, legacy: "reject" }
+        );
+        const mcp = new Client(
+          { name: "grok-build-test", version: "1" },
+          {
+            capabilities: {},
+            versionNegotiation: { mode: { pin: "2026-07-28" } }
+          }
+        );
+        connections.push({ client: mcp, server });
+        await mcp.connect(clientTransport);
+        for (const [index, folder] of folders.entries()) {
+          const { common } = start(folder, "What was the decision?");
+          const bind = (delivery_mode: "blocking" | "non_blocking") => {
+            const tool_use_id = randomUUID();
+            const options = {
+              query: "decision",
+              search_domain: "project",
+              response_detail: "with_evidence",
+              delivery_mode
+            };
+            const name = "koed__memory_answer";
+            const change = hook({
+              ...common,
+              tool_use_id,
+              ...(cli
+                ? {
+                    hook_event_name: "PreToolUse",
+                    toolInputTruncated: false,
+                    tool_name: name,
+                    toolInput: { tool_name: name, tool_input: options }
+                  }
+                : {
+                    hook_event_name: "preToolUse",
+                    tool_name: "MCP:memory_answer",
+                    tool_input: { ...options, bind_call: "current" }
+                  })
+            });
+            const args = z.record(z.string(), z.unknown()).parse(
+              cli
+                ? (
+                    change.hookSpecificOutput as {
+                      updatedInput: { tool_input: unknown };
+                    }
+                  ).updatedInput.tool_input
+                : change.updated_input
+            );
+            if (!cli)
+              hook({
+                ...common,
+                tool_use_id,
+                hook_event_name: "beforeMCPExecution",
+                mcp_server_name: "koed",
+                tool_name: "memory_answer",
+                tool_input: JSON.stringify(args)
+              });
+            return args;
+          };
+          const asyncRecall = source !== destination;
+          const args = bind(asyncRecall ? "non_blocking" : "blocking");
+          const submitted = await mcp.callTool({
+            name: "memory_answer",
+            arguments: args
+          });
+          expect(submitted.isError, JSON.stringify(submitted)).not.toBe(true);
+          const receipt = z.object({
+            task_id: z.uuid(),
+            status: z.enum(["pending", "completed"])
+          });
+          const { task_id, status } = receipt.parse(
+            submitted.structuredContent
+          );
+          if (asyncRecall) {
+            expect(status).toBe("pending");
+            expect(JSON.stringify(submitted)).not.toMatch(/ORCHID_42|LILAC_21/);
+          }
+          const answer = asyncRecall
+            ? await mcp.callTool({
+                name: "memory_answer_result",
+                arguments: { task_id, wait: true }
+              })
+            : submitted;
+          expect(answer.structuredContent).toMatchObject({
+            task_id,
+            status: "completed"
+          });
+          expect(answer.isError, JSON.stringify(answer)).not.toBe(true);
+          const hits = observed.at(-1) ?? [];
+          expect(hits.length).toBeGreaterThan(0);
+          for (const hit of hits)
+            expect(expectedSources[index]).toContain(hit.sourceId);
+          const evidence = await mcp.callTool({
+            name: "memory_answer_evidence",
+            arguments: { task_id, source: 1 }
+          });
+          expect(evidence.isError, JSON.stringify(evidence)).not.toBe(true);
+          const page = z
+            .object({ type: z.literal("text"), text: z.string() })
+            .parse(evidence.content[0]);
+          expect(JSON.parse(page.text)).toMatchObject({
+            task_id,
+            source: 1,
+            item: { sourceId: hits[0]!.sourceId }
+          });
+          expect(JSON.stringify(answer)).toContain(
+            index === 0 ? "ORCHID_42" : "LILAC_21"
+          );
+          expect(JSON.stringify(answer)).not.toContain(
+            index === 0 ? "LILAC_21" : "ORCHID_42"
+          );
+          expect(
+            (await mcp.callTool({ name: "memory_answer", arguments: args }))
+              .isError
+          ).toBe(true);
+          if (asyncRecall && index === 1) {
+            holdTask = true;
+            const pending = await mcp.callTool({
+              name: "memory_answer",
+              arguments: bind("non_blocking")
+            });
+            const { task_id: id, status: pendingStatus } = receipt.parse(
+              pending.structuredContent
+            );
+            expect(pendingStatus).toBe("pending");
+            expect(id).not.toBe(task_id);
+            const cancelled = await mcp.callTool({
+              name: "memory_answer_cancel",
+              arguments: { task_id: id }
+            });
+            expect(cancelled.structuredContent).toMatchObject({
+              status: "cancelled",
+              task_id: id
+            });
+            const collected = await mcp.callTool({
+              name: "memory_answer_result",
+              arguments: { task_id: id }
+            });
+            expect(collected.structuredContent).toMatchObject({
+              status: "cancelled",
+              task_id: id
+            });
+            expect(JSON.stringify(collected)).not.toMatch(/ORCHID_42|LILAC_21/);
+          }
+        }
+        expect(removeGrokBuildRegistrations(home, [spec]).ok).toBe(true);
+        expect(activeGrokBuildRegistration(home, destination)).toBeNull();
+      },
+      120000
+    );
     it.skipIf(process.platform === "win32").each([
       {
         surface: "app",
@@ -477,31 +1340,7 @@ describe.skipIf(!databaseUrl)(
             content,
             idempotencyKey: randomUUID()
           });
-          const embeddable = await repo.getEmbeddableSource(
-            "memory_event",
-            event.id
-          );
-          expect(embeddable).not.toBeNull();
-          await repo.replaceSourceEmbeddings({
-            source: embeddable!,
-            model: "qwen3-0.6b",
-            dimensions: 1024,
-            version: "qwen3-0.6b",
-            modelArtifactHash: "a".repeat(64),
-            tokenizer: "qwen3-embedding-0.6b-gguf",
-            inputTransform: "qwen3-retrieval-document-v1",
-            pooling: "last",
-            normalization: "l2",
-            chunks: [
-              {
-                vector,
-                chunkIndex: 0,
-                chunkCount: 1,
-                inputTokenCount: 8,
-                sourceText: content
-              }
-            ]
-          });
+          await embed(repo, event.id, content);
           return { session, event };
         };
         const nativeId = randomUUID();
@@ -627,46 +1466,14 @@ describe.skipIf(!databaseUrl)(
         ).toBeGreaterThanOrEqual(400);
 
         const observed: Hit[][] = [];
-        // Replace only AI Client synthesis. Retrieval, selection and persistence use HTTP.
-        const synthesize: NonNullable<
-          MemoryToolExecutorServices["answerWithMemoryWorker"]
-        > = async (payload, options) => {
-          if (!options?.client)
-            throw new Error("Expected production retrieval client");
-          const result = await options.client.search({
-            query: "decision",
-            search_domain: "project",
-            retrieval_stage: "raw_fallback_search",
-            include_event_context: true,
-            limit: 20
-          });
-          const hits = result.hits as Hit[];
-          observed.push(hits);
-          return {
-            ...payload,
-            markdown: hits.map((hit) => hit.summaryText).join("\n"),
-            evidenceBundle: {
-              ...payload.evidenceBundle,
-              evidence: hits,
-              retrieval: { evidenceCount: hits.length }
-            },
-            citations: [],
-            retrieval: { evidenceCount: hits.length },
-            localMemoryWorker: {
-              jobId: randomUUID(),
-              model: "deterministic-fixture",
-              provider: "codex",
-              promptVersion: "fixture",
-              usedFallback: false
-            }
-          };
-        };
+        const synthesize = testSynthesis(observed);
         const executor = new MemoryToolExecutor(
           client,
           {},
           { answerWithMemoryWorker: synthesize }
         );
         let activeSession = caller.session;
+
         const [clientTransport, serverTransport] =
           InMemoryTransport.createLinkedPair();
         const mcpServer = serveStdio(
@@ -681,24 +1488,7 @@ describe.skipIf(!databaseUrl)(
                     })
                   }
                 : {}),
-              runtimeClient: {
-                capabilities: async () => ({
-                  protocolVersion: 1,
-                  supportedTools: ["memory_answer"],
-                  curatedMemoryIntakeAvailable: false
-                }),
-                callTool: (name, input, context, signal) =>
-                  executor.execute(name, input, context, signal),
-                startMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected asynchronous submission");
-                },
-                getMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected task polling");
-                },
-                cancelMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected task cancellation");
-                }
-              }
+              runtimeClient: fixtureRuntime(executor)
             }),
           { transport: serverTransport, legacy: "reject" }
         );

@@ -314,8 +314,6 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 8px 16px;
-  scrollbar-color: #c3c1b8 transparent;
-  scrollbar-width: thin;
 }
 
 .collab-shares-scroll .collab-selection-sharing-rules {
@@ -1054,8 +1052,6 @@
   overflow: hidden;
   overscroll-behavior: contain;
   padding: 12px 0;
-  scrollbar-color: #c3c1b8 transparent;
-  scrollbar-width: thin;
 }
 
 .collab-virtual-list {
@@ -1063,8 +1059,6 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: #c3c1b8 transparent;
-  scrollbar-width: thin;
 }
 
 .collab-newer-control {

@@ -8,6 +8,7 @@ import {
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { localGgufEpoch, localMlxEpoch } from "@koed-labs/shared";
 import { parseEnvFile } from "@koed-labs/shared/env-file";
 import { loadApiEnv } from "./env-config.js";
 import { loadWorkerEnv } from "../../worker/src/env-config.js";
@@ -19,10 +20,52 @@ const loaders = [
   ["Worker", loadWorkerEnv],
   [
     "Embedding Service",
-    (environment: NodeJS.ProcessEnv) =>
-      loadEmbeddingServiceEnv(undefined, environment)
+    (environment: NodeJS.ProcessEnv, appPath?: string) =>
+      loadEmbeddingServiceEnv(appPath, environment)
   ]
 ] as const;
+
+describe.each(loaders)("%s embedding provenance", (_name, load) => {
+  it.each(["explicit", "app-local"])(
+    "ignores supervisor-only values in an %s file",
+    (mode) => {
+      mkdirSync(scratch, { recursive: true });
+      const directory = mkdtempSync(resolve(scratch, "env-provenance-"));
+      try {
+        const path = resolve(directory, ".env");
+        writeFileSync(
+          path,
+          [
+            "EMBEDDING_MAX_TOKENS=128",
+            `KOED_LOCAL_GGUF_EPOCH=${localGgufEpoch}`,
+            `KOED_LOCAL_MLX_EPOCH=${localMlxEpoch}`,
+            `KOED_LOCAL_MLX_SELECTION=${"a".repeat(64)}`,
+            `KOED_LOCAL_EMBEDDING_SELECTION=${"b".repeat(64)}`,
+            "PRIVACY_RUNTIME_CONTROL_TOKEN=private"
+          ].join("\n")
+        );
+        const selected = mode === "explicit" ? { KOED_ENV_PATH: path } : {};
+        for (const supervised of [
+          {},
+          {
+            KOED_LOCAL_GGUF_EPOCH: localGgufEpoch,
+            KOED_LOCAL_EMBEDDING_SELECTION: "c".repeat(64)
+          }
+        ]) {
+          const environment: NodeJS.ProcessEnv = { ...selected, ...supervised };
+          load(environment, mode === "app-local" ? path : undefined);
+          expect(environment).toEqual({
+            ...selected,
+            ...supervised,
+            EMBEDDING_MAX_TOKENS: "128"
+          });
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  );
+});
 
 describe.each(loaders)("%s explicit environment isolation", (_name, load) => {
   it("loads only the selected file and preserves process-level overrides", () => {

@@ -1,0 +1,113 @@
+.v1-home-stage-projects .v1-home-kin-label {
+  max-width: min(208px, 100%);
+  margin-top: 49px;
+}
+.v1-home-stage-projects .v1-home-kin:not([data-front]) .v1-home-kin-label {
+  margin-top: 35px;
+}
+.v1-home-stage-projects .v1-home-kin[data-linked] {
+  opacity: 1 !important;
+}
+.v1-home-kin[data-linked] .v1-kin-reaction {
+  filter: drop-shadow(0 0 8px #ffac25b3);
+}
+.v1-home-field,
+.v1-home-project-floor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+/* Keep the existing selection emphasis across the whole Project. */
+.v1-home-stage:has(> .v1-home-kin[aria-pressed="true"])
+  .v1-home-kin[aria-pressed="false"]:not(:hover, :focus-visible, [data-drop])
+  + .v1-home-field:not(:hover, :focus-within, [data-away]) {
+  .v1-home-back-pile {
+    opacity: 0.24;
+  }
+  .v1-home-project-floor,
+  .v1-home-pool {
+    opacity: 0.48;
+  }
+}
+.v1-home-project-floor {
+  z-index: 3;
+}
+.v1-home-project-floor:has(:hover, :focus-visible, [data-motion]) {
+  z-index: 5;
+}
+.v1-home-pool,
+.v1-home-back-pile {
+  position: absolute;
+  pointer-events: none;
+}
+.v1-home-pool {
+  transform: translate(-50%, -50%);
+  background: radial-gradient(
+    ellipse closest-side,
+    color-mix(in srgb, var(--pool) 21%, transparent),
+    color-mix(in srgb, var(--pool) 8%, transparent) 55%,
+    transparent
+  );
+}
+.v1-home-back-pile {
+  opacity: 0.64;
+  filter: saturate(0.76);
+  scale: 0.85;
+}
+.v1-home-back-pile span,
+.v1-home-back-pile i {
+  position: absolute;
+}
+.v1-home-back-pile .v1-coin-canvas[data-chest] {
+  width: 46px;
+  height: 46px;
+}
+.v1-home-project-floor .v1-home-project-coin {
+  pointer-events: auto;
+  cursor: grab;
+  width: 22px;
+  height: 15px;
+}
+.v1-home-project-coin .v1-coin-tip {
+  max-width: min(300px, 100cqw - 20px);
+}
+.v1-home-memberships {
+  font-size: 12px;
+  color: var(--v1-muted);
+  padding: 0 18px 6px;
+  overflow-wrap: anywhere;
+}
+@container (max-width:480px) {
+  .v1-home-stage-projects .v1-home-kin-label span {
+    font-size: 11px;
+  }
+}
+.v1-home-project-coin[data-arriving] {
+  visibility: hidden;
+}
+.v1-home-field[data-away] .v1-home-pool,
+.v1-home-field[data-linked] .v1-home-pool {
+  filter: saturate(1.5) brightness(1.06);
+}
+.v1-home-project-coin .v1-coin-tip {
+  transform: translateX(
+    clamp(
+      calc(10px - 50cqw - var(--coin-offset)),
+      -50%,
+      calc(50cqw - 10px - var(--coin-offset) - 100%)
+    )
+  );
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v1-home-stage-projects .v1-home-field {
+    animation: v1-home-reveal-coins 320ms ease-out;
+  }
+}
+@keyframes v1-home-reveal-coins {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

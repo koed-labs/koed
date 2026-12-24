@@ -110,7 +110,9 @@ test("codex configure writes credential-free hooks and pre-approved read-only re
     }
     const instructions = readFileSync(codexInstructionsPath, "utf8");
     assert.match(instructions, /<!-- >>> koed-memory-guidance -->/);
-    assert.match(instructions, /Before beginning substantive work/);
+    assert.ok(
+      instructions.includes(readFileSync(guidanceSourcePath, "utf8").trim())
+    );
     assert.match(instructions, /<!-- <<< koed-memory-guidance -->/);
   } finally {
     rmSync(dir, { force: true, recursive: true });
@@ -352,7 +354,9 @@ test("codex configure preserves user instructions and updates one managed block"
       instructions.match(/<!-- >>> koed-memory-guidance -->/g)?.length,
       1
     );
-    assert.match(instructions, /Before beginning substantive work/);
+    assert.ok(
+      instructions.includes(readFileSync(guidanceSourcePath, "utf8").trim())
+    );
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
@@ -431,4 +435,70 @@ test("codex configure preserves User-owned whitespace across enable and disable"
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
+});
+
+test("onboarding recovers an unmarked custom Codex integration from another Koed home", async () => {
+  await withCodexFixture(async ({ config, invoke, dir }) => {
+    const options = { MEMORY_MCP_NAME: "memory-local" };
+    await invoke([], { ...options, KOED_HOME: path.join(dir, "previous") });
+    const unmarked = readFileSync(config, "utf8").replace(
+      /^# (>>>|<<<) koed$/gm,
+      ""
+    );
+    const custom = '[mcp_servers.koed]\ncommand = "custom"\n';
+    writeFileSync(config, unmarked + custom);
+    await invoke([], { ...options, KOED_ONBOARDING_DEFER_HISTORY: "1" });
+    const result = readFileSync(config, "utf8");
+    assert.ok(result.includes(custom));
+    assert.ok(!result.includes("previous"));
+    assert.equal(result.split("[mcp_servers.memory-local]").length, 2);
+    assert.equal(result.split("capture-hook.js").length, 8);
+    await invoke(["--check"], options);
+  });
+});
+
+test("Codex setup rejects a conflicting custom name before updating either file", async () => {
+  await withCodexFixture(async ({ config, instructions, invoke }) => {
+    const options = {
+      MEMORY_MCP_NAME: "memory-local",
+      KOED_ONBOARDING_DEFER_HISTORY: "1"
+    };
+    writeFileSync(instructions, "User instructions\n");
+    for (const input of [
+      'mcp_servers."memory-local".command = "user"',
+      '[mcp_servers]\nmemory-local = { command = "user" }',
+      "hooks = { Stop = [] }"
+    ]) {
+      writeFileSync(config, input);
+      await assert.rejects(invoke([], options), /Codex/);
+      assert.equal(readFileSync(config, "utf8"), input);
+      assert.equal(readFileSync(instructions, "utf8"), "User instructions\n");
+    }
+  });
+});
+
+test("setup and removal recover after codex mcp remove leaves hooks and the closing marker", async () => {
+  await withCodexFixture(async ({ config, invoke }) => {
+    const userServer = '[mcp_servers.personal]\ncommand = "my-server"\n\n';
+    await invoke();
+    const generated = readFileSync(config, "utf8").trim();
+    const orphaned =
+      userServer + generated.slice(generated.indexOf("[[hooks.")) + "\n";
+    writeFileSync(config, orphaned);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await invoke();
+      assert.equal(readFileSync(config, "utf8"), userServer + generated + "\n");
+    }
+    await invoke(["--check"]);
+    writeFileSync(config, orphaned);
+    await invoke(["--remove"]);
+    assert.equal(readFileSync(config, "utf8").trim(), userServer.trim());
+
+    const ambiguous = orphaned.replace("timeout = 30", "timeout = 90");
+    writeFileSync(config, ambiguous);
+    for (const args of [[], ["--remove"]]) {
+      await assert.rejects(invoke(args), /duplicated or incomplete/);
+      assert.equal(readFileSync(config, "utf8"), ambiguous);
+    }
+  });
 });

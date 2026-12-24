@@ -5,7 +5,7 @@ import {
   type SpawnSyncReturns
 } from "node:child_process";
 import type { KoedServerComponentStatus } from "./types.js";
-import type { KoedServerPaths } from "./paths.js";
+import { postgresDataDirectory, type KoedServerPaths } from "./paths.js";
 import {
   canUseSourceCheckoutFallback,
   resolvePackagedKoedRuntimeRoot,
@@ -58,6 +58,7 @@ export interface LocalPostgresRuntimeStopResult {
 }
 
 export interface LocalPostgresRuntimeDependencies {
+  migrationDatabase?: string;
   existsSync?: typeof existsSync;
   spawnSync?: SpawnSyncLike;
 }
@@ -144,9 +145,7 @@ export const resolveLocalPostgresRuntimePaths = (
     trim(environment.KOED_BUNDLED_POSTGRES_PASSWORD) ??
     "koed-local-postgres";
   return {
-    dataDir: resolve(
-      trim(environment.KOED_POSTGRES_DATA_DIR) ?? paths.postgresDataDir
-    ),
+    dataDir: postgresDataDirectory(paths, environment),
     runDir: resolve(
       trim(environment.KOED_POSTGRES_RUN_DIR) ?? paths.postgresRunDir
     ),
@@ -419,12 +418,27 @@ export const startLocalPostgresRuntime = (
   // the host. PostgreSQL's initdb rejects that environment before it creates
   // its data directory, so use its universally available C locale for the
   // bundled local database.
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...environment,
     ...localPostgresEnv(runtime),
     LANG: "C",
     LC_ALL: "C"
   };
+  const { migrationDatabase } = dependencies;
+  const mismatch = (started: boolean): LocalPostgresRuntimeStartResult => ({
+    ok: false,
+    started,
+    env,
+    status: {
+      runtime: "native-postgres",
+      state: "needs_attention",
+      message:
+        "The database verified for the MLX switch is unavailable. Restore the original database before starting Koed.",
+      paths: safeRuntimePaths(runtime)
+    }
+  });
+  if (migrationDatabase && !exists(resolve(runtime.dataDir, "PG_VERSION")))
+    return mismatch(false);
   const missing = runtimeMissing(runtime, exists);
   if (missing.length > 0) {
     return {
@@ -525,7 +539,9 @@ export const startLocalPostgresRuntime = (
       "-d",
       "postgres",
       "-tAc",
-      `select 1 from pg_database where datname = ${sqlLiteral(runtime.database)}`
+      migrationDatabase
+        ? `select encode(sha256(convert_to(system_identifier::text || ':' || datname || ':' || oid::text,'UTF8')),'hex') from pg_catalog.pg_control_system(), pg_catalog.pg_database where datname = ${sqlLiteral(runtime.database)}`
+        : `select 1 from pg_database where datname = ${sqlLiteral(runtime.database)}`
     ],
     env,
     spawnSync
@@ -547,7 +563,10 @@ export const startLocalPostgresRuntime = (
       }
     };
   }
-  if (databaseExists.stdout.trim() !== "1") {
+  if (migrationDatabase) {
+    if (databaseExists.stdout.trim() !== migrationDatabase)
+      return mismatch(startedByCurrentProcess);
+  } else if (databaseExists.stdout.trim() !== "1") {
     const createDb = run(
       runtime.psqlBin,
       [
@@ -582,22 +601,21 @@ export const startLocalPostgresRuntime = (
       };
     }
   }
+  const databaseArgs = [
+    "-h",
+    runtime.host,
+    "-p",
+    runtime.port,
+    "-U",
+    runtime.user,
+    "-d",
+    runtime.database,
+    "-v",
+    "ON_ERROR_STOP=1"
+  ];
   const extension = run(
     runtime.psqlBin,
-    [
-      "-h",
-      runtime.host,
-      "-p",
-      runtime.port,
-      "-U",
-      runtime.user,
-      "-d",
-      runtime.database,
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-c",
-      "CREATE EXTENSION IF NOT EXISTS vector"
-    ],
+    [...databaseArgs, "-c", "CREATE EXTENSION IF NOT EXISTS vector"],
     env,
     spawnSync
   );
@@ -614,6 +632,27 @@ export const startLocalPostgresRuntime = (
         paths: safeRuntimePaths(runtime)
       }
     };
+  }
+  // Probe the running server, not the psql build. SET lasts only for the
+  // probe connection; do not change database defaults or override Operators.
+  if (!env.PGOPTIONS?.trim()) {
+    const compression = run(
+      runtime.psqlBin,
+      [
+        ...databaseArgs,
+        "-X",
+        "-qAt",
+        "-c",
+        "SELECT source FROM pg_settings WHERE name = 'default_toast_compression'",
+        "-c",
+        "SET default_toast_compression = 'lz4'"
+      ],
+      env,
+      spawnSync
+    );
+    if (compression.status === 0 && compression.stdout.trim() === "default") {
+      env.DATABASE_URL += "?options=-cdefault_toast_compression%3Dlz4";
+    }
   }
   return {
     ok: true,

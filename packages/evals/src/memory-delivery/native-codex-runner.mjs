@@ -28,6 +28,7 @@ if (selected.some((s) => !deliveryScenarios.includes(s)))
   throw new Error("Unknown delivery scenario");
 const binary = option("--codex") ?? "codex";
 const model = option("--model") ?? "gpt-6.1-sol";
+const reasoningEffort = option("--reasoning-effort");
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const hostVersion = spawnSync(binary, ["--version"], { encoding: "utf8" });
 if (hostVersion.status !== 0) throw new Error("Codex CLI version check failed");
@@ -244,6 +245,7 @@ async function runScenario(scenario) {
   }
   const config = {
     approval_policy: "never",
+    ...(reasoningEffort ? { model_reasoning_effort: reasoningEffort } : {}),
     mcp_servers: {
       koed_delivery_eval: {
         command: process.execPath,

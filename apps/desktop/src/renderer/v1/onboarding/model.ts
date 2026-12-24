@@ -15,9 +15,74 @@ export const clients = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity" }
+  { id: "antigravity", label: "Antigravity" },
+  { id: "grok-build", label: "Grok Build" }
 ] as const;
 export type ClientId = (typeof clients)[number]["id"];
+export function grokEntries(status: KoedServerStatus | null) {
+  return status?.grokBuild?.installations ?? [];
+}
+type GrokEntry = ReturnType<typeof grokEntries>[number];
+
+export function grokTarget(entries: GrokEntry[]) {
+  return entries.length > 1 ? "both" : entries[0]?.installation;
+}
+
+export function grokConnectionAction(entries: GrokEntry[]) {
+  const targets = entries.filter(
+    (e) => e.installed && (!e.connected || !e.configured)
+  );
+  const installation = grokTarget(targets);
+  if (!installation) return;
+  const connect = targets.some((e) => !e.connected);
+  return {
+    installation,
+    targets,
+    operation: connect ? "setup" : "repair",
+    label: connect ? "Connect" : "Repair"
+  } as const;
+}
+
+export function grokVersion(entries: GrokEntry[]) {
+  return entries
+    .filter((e) => e.installed)
+    .map((e) =>
+      [e.installation === "cli" ? "CLI" : "Desktop", e.version]
+        .filter(Boolean)
+        .join(" ")
+    )
+    .join(" · ");
+}
+
+export function grokIntegrationStatus(
+  status: KoedServerStatus | null
+): KoedServerStatus["antigravity"] {
+  const entries = grokEntries(status);
+  if (!entries.length) return undefined;
+  const detected = entries.some((e) => e.installed);
+  const connected = entries.some((e) => e.connected && e.configured);
+  const needsRepair =
+    entries.some((e) => e.connected && !e.configured) ||
+    (connected && entries.some((e) => e.installed && !e.connected));
+  return {
+    detected,
+    configured: connected,
+    state: needsRepair
+      ? "needs_attention"
+      : connected
+        ? "healthy"
+        : "not_configured",
+    message: needsRepair
+      ? "Check the Grok Build installations in AI models."
+      : undefined,
+    details: {
+      captureConnected: connected,
+      captureConfigured: connected,
+      needsRepair,
+      version: grokVersion(entries)
+    }
+  };
+}
 export type OnboardingDraft = {
   version: 2;
   step:
@@ -310,10 +375,43 @@ export function antigravityIntegrationStatus(status: KoedServerStatus | null):
   };
 }
 
+export const replacementNotice =
+  "This will replace any existing koed MCP installations";
+
+export function hasKoedInstallation(
+  status: KoedServerStatus | null,
+  providers: readonly ClientId[] = clients.map(({ id }) => id)
+) {
+  if (!status || status.diagnostic) return false;
+  return providers.some((id) => {
+    if (id === "grok-build")
+      return grokEntries(status).some(
+        (entry) => entry.configured || entry.existingIntegration
+      );
+    if (id === "antigravity") {
+      const integration = antigravityIntegrationStatus(status);
+      return integration?.configured || integration?.details.needsRepair;
+    }
+    if (id === "claude") {
+      const claude = status.claudeCode;
+      return (
+        claude?.configured ||
+        claude?.details?.mcpConfigured === true ||
+        claude?.details?.mcpEntryConflict === true
+      );
+    }
+    return (
+      status[id]?.configured ||
+      status[id]?.details?.existingIntegration === true
+    );
+  });
+}
+
 export function clientDetected(
   id: ClientId,
   status: KoedServerStatus | null
 ): boolean {
+  if (id === "grok-build") return grokEntries(status).some((e) => e.installed);
   if (id === "antigravity")
     return (
       antigravityIntegrationStatus(status)?.detected === true ||
@@ -339,6 +437,8 @@ export function clientReady(
     status.api.state !== "healthy"
   )
     return false;
+  if (id === "grok-build")
+    return grokEntries(status).some((e) => e.connected && e.configured);
   if (id === "antigravity")
     return (
       antigravityIntegrationStatus(status)?.details.captureConnected === true
@@ -352,13 +452,21 @@ export function clientReady(
     client.authentication === "authenticated"
   );
 }
-export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
+export function clientCommand(
+  id: Exclude<ClientId, "grok-build">,
+  status: KoedServerStatus | null
+) {
   if (id === "antigravity") {
     const integration = antigravityIntegrationStatus(status);
     if (integration?.details.needsRepair) return "repair_antigravity";
     if (integration?.details.captureConnected) return "check_antigravity";
     return integration?.configured ? "repair_antigravity" : "setup_antigravity";
   }
+  if (
+    (id === "pi" || id === "codex") &&
+    status?.[id]?.details?.existingIntegration === true
+  )
+    return `repair_${id}` as const;
   const client = status?.aiClients?.[id];
   const missingRegistration = client?.capabilities.some((c) =>
     c.diagnostics.some((d) => d.code === "instance_not_registered")

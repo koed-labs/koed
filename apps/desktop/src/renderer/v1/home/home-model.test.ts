@@ -7,7 +7,7 @@ import {
   homeClients,
   homeHeat,
   homeProjectEntries,
-  keycapPill,
+  homeClientStatus,
   rankHomeProjects,
   selectHomeView,
   settlingHomeClients,
@@ -369,6 +369,7 @@ describe("ingestion", () => {
         id: "mixed",
         name: "mixed",
         eventCount: 5,
+        anchorCount: 0,
         latestAt: "2026-11-01T00:00:00Z"
       }
     ]);
@@ -463,9 +464,8 @@ describe("homeClients", () => {
         label: "Integration issue",
         detail:
           "Codex Koed integration points at a different Local AI Runtime.",
-        conflictingMcpName: "old-entry",
         version: null,
-        repairable: true,
+        action: "Repair",
         modelProblem: true
       },
       {
@@ -481,10 +481,9 @@ describe("homeClients", () => {
       ["claude", "unsure"]
     ]);
     expect(settling[0]?.detail).toBeUndefined();
-    expect(settling[0]?.conflictingMcpName).toBeUndefined();
-    expect(settling.map(keycapPill)).toEqual([
-      { action: false, text: null, reasons: [] },
-      { action: false, text: null, reasons: [] }
+    expect(settling.map(homeClientStatus)).toEqual([
+      { action: null, text: null, reasons: [] },
+      { action: null, text: null, reasons: [] }
     ]);
   });
 
@@ -512,6 +511,7 @@ describe("homeClients", () => {
       expect.objectContaining({
         id: "claude",
         state: "detected",
+        action: "Connect",
         version: "1.2.3",
         label: "Not connected"
       })
@@ -569,13 +569,13 @@ describe("homeClients", () => {
         detail: "The transcript watcher stopped."
       })
     ]);
-    // The keycap carries the Repair action, so the warnings chip doesn't
+    // The footer carries the Repair action, so the warnings chip doesn't
     // offer a second one.
     expect(selectHomeView(status, [])).toEqual({ kind: "empty", warnings: [] });
   });
 });
 
-describe("keycapPill", () => {
+describe("homeClientStatus", () => {
   const client = {
     id: "codex",
     name: "Codex",
@@ -583,22 +583,29 @@ describe("keycapPill", () => {
     version: null
   } as const;
 
-  it("gives the pill to an action and keeps the reason for hover", () => {
-    expect(keycapPill({ ...client, state: "detected", label: "x" })).toEqual({
-      action: true,
+  it("keeps actions in the footer and retains the reasons for hover", () => {
+    expect(
+      homeClientStatus({
+        ...client,
+        state: "detected",
+        action: "Connect",
+        label: "x"
+      })
+    ).toEqual({
+      action: "Connect",
       text: null,
       reasons: []
     });
     expect(
-      keycapPill({
+      homeClientStatus({
         ...client,
         state: "attention",
-        repairable: true,
+        action: "Repair",
         modelProblem: true,
         label: "Koed is not reading conversations."
       })
     ).toEqual({
-      action: true,
+      action: "Repair",
       text: null,
       reasons: [
         "Koed is not reading conversations.",
@@ -609,17 +616,21 @@ describe("keycapPill", () => {
 
   it("names a short state when there is no action", () => {
     expect(
-      keycapPill({ ...client, state: "attention", label: "Watcher stopped." })
+      homeClientStatus({
+        ...client,
+        state: "attention",
+        label: "Watcher stopped."
+      })
     ).toEqual({
-      action: false,
+      action: null,
       text: "Needs attention",
       reasons: ["Watcher stopped."]
     });
     expect(
-      keycapPill({ ...client, state: "connected", modelProblem: true })
-    ).toEqual({ action: false, text: "Memory Model unavailable", reasons: [] });
-    expect(keycapPill({ ...client, state: "connected" })).toEqual({
-      action: false,
+      homeClientStatus({ ...client, state: "connected", modelProblem: true })
+    ).toEqual({ action: null, text: "Memory Model unavailable", reasons: [] });
+    expect(homeClientStatus({ ...client, state: "connected" })).toEqual({
+      action: null,
       text: null,
       reasons: []
     });

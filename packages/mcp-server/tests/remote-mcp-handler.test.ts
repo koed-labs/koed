@@ -15,6 +15,8 @@ const task = (status: MemoryAnswerTask["status"]): MemoryAnswerTask =>
   ({
     id: taskId,
     status,
+    version: 1,
+    invocationKey: null,
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
     result: status === "completed" ? { markdown: "Collected evidence." } : null
   }) as MemoryAnswerTask;
@@ -34,8 +36,15 @@ const runtime = () => ({
   callTool: vi.fn<KoedMcpRuntimeClient["callTool"]>(async () => ({
     markdown: "Retained evidence."
   })),
-  startMemoryAnswerTask: vi.fn(),
-  getMemoryAnswerTask: vi.fn(),
+  startMemoryAnswerTask: vi.fn<KoedMcpRuntimeClient["startMemoryAnswerTask"]>(
+    async () => task("accepted")
+  ),
+  getMemoryAnswerTask: vi.fn<KoedMcpRuntimeClient["getMemoryAnswerTask"]>(
+    async () => ({
+      ...task("completed"),
+      result: { markdown: "Retained evidence." }
+    })
+  ),
   cancelMemoryAnswerTask: vi.fn()
 });
 
@@ -95,7 +104,10 @@ describe("authenticated remote MCP transport", () => {
       evidence: [{ text: "Shared fact" }],
       citations: [{ sourceId: "shared-source" }]
     };
-    executor.callTool.mockResolvedValue(answerResponse);
+    executor.getMemoryAnswerTask.mockResolvedValue({
+      ...task("completed"),
+      result: answerResponse
+    });
     const { connect } = setup({
       authenticate: async () => ({
         principal: { userId: "user", tokenId: "token" },
@@ -112,7 +124,10 @@ describe("authenticated remote MCP transport", () => {
         team_backend_id: "team"
       }
     });
-    expect(response.structuredContent).toBeUndefined();
+    expect(response.structuredContent).toMatchObject({
+      status: "completed",
+      task_id: taskId
+    });
     expect(JSON.stringify(response.content)).toContain("Team helper answer.");
   });
   it.each(["2026-07-28", "2025-11-25"] as const)(
@@ -126,21 +141,26 @@ describe("authenticated remote MCP transport", () => {
       expect(tools.tools.map((tool) => tool.name)).toEqual([
         "memory_answer",
         "memory_answer_result",
-        "memory_answer_cancel"
+        "memory_answer_cancel",
+        "memory_answer_evidence"
       ]);
+      executor.startMemoryAnswerTask.mockResolvedValue(task("accepted"));
+      executor.getMemoryAnswerTask.mockResolvedValue(task("completed"));
       const response = await client.callTool({
         name: "memory_answer",
         arguments: { query: "retained fact" }
       });
-      expect(JSON.stringify(response.content)).toContain("Retained evidence.");
-      expect(executor.callTool).toHaveBeenCalledWith(
-        "memory_answer",
-        expect.objectContaining({ query: "retained fact" }),
+      expect(JSON.stringify(response.content)).toContain("Collected evidence.");
+      expect(executor.startMemoryAnswerTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: "retained fact",
+          response_detail: "with_evidence"
+        }),
         expect.objectContaining({ cwd: "" }),
-        expect.any(AbortSignal),
-        expect.any(String)
+        expect.any(String),
+        expect.any(AbortSignal)
       );
-      expect(executor.startMemoryAnswerTask).not.toHaveBeenCalled();
+      expect(executor.callTool).not.toHaveBeenCalled();
       expect(authenticate.mock.calls.length).toBeGreaterThanOrEqual(3);
     }
   );
@@ -370,7 +390,10 @@ describe("authenticated remote MCP transport", () => {
   it("keeps simultaneous authenticated executors isolated", async () => {
     const first = runtime();
     const second = runtime();
-    second.callTool.mockResolvedValue({ markdown: "Second User evidence." });
+    second.getMemoryAnswerTask.mockResolvedValue({
+      ...task("completed"),
+      result: { markdown: "Second User evidence." }
+    });
     const { connect } = setup({
       authenticate: async (request) => {
         const isFirst = request.headers.get("authorization") === "Bearer first";
@@ -394,10 +417,10 @@ describe("authenticated remote MCP transport", () => {
     ]);
     expect(JSON.stringify(firstResult)).toContain("Retained evidence.");
     expect(JSON.stringify(secondResult)).toContain("Second User evidence.");
-    expect(first.callTool.mock.calls[0]?.[1]).toEqual(
+    expect(first.startMemoryAnswerTask.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ query: "one" })
     );
-    expect(second.callTool.mock.calls[0]?.[1]).toEqual(
+    expect(second.startMemoryAnswerTask.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ query: "two" })
     );
   });
@@ -411,14 +434,14 @@ describe("authenticated remote MCP transport", () => {
         entered = resolve;
       });
       let signal: AbortSignal | undefined;
-      executor.callTool = vi.fn(
-        async (...args: Parameters<KoedMcpRuntimeClient["callTool"]>) => {
-          signal = args[3];
+      executor.getMemoryAnswerTask.mockImplementation(
+        async (_id, observationSignal) => {
+          signal = observationSignal;
           entered();
           await new Promise<void>((resolve) =>
             signal!.addEventListener("abort", () => resolve(), { once: true })
           );
-          return { markdown: "Detached waiter." };
+          return task("running");
         }
       );
       const { handler, connect } = setup({

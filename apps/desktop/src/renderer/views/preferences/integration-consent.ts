@@ -90,11 +90,30 @@ export const integrationConsentCopy: Record<
   }
 };
 
+export function conflictingMcpEntryName(details?: Record<string, unknown>) {
+  return details?.mcpEntryConflict === true &&
+    typeof details.mcpName === "string"
+    ? details.mcpName
+    : null;
+}
+
+export function integrationConsentArgs(
+  command: string,
+  conflictingMcpName?: string | null
+) {
+  return {
+    operatorConsented: true,
+    ...(command === "repair_claude" && conflictingMcpName
+      ? { replaceMcpEntryNamed: conflictingMcpName }
+      : {})
+  };
+}
+
 export function integrationConsentDescription(
   command: IntegrationMutationCommand,
   conflictingMcpName?: string | null
 ): string {
   return command === "repair_claude" && conflictingMcpName
-    ? `Koed will replace the MCP Server entry named “${conflictingMcpName}” and update its Supported Capture Hook.`
+    ? `Koed will replace the MCP Server entry named “${conflictingMcpName}” in your Claude Code user settings. This entry belongs to another integration. Claude Code will no longer connect to that server through this entry. Koed will also update its Supported Capture Hook.`
     : integrationConsentCopy[command].description;
 }

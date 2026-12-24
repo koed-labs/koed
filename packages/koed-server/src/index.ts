@@ -16,6 +16,11 @@ export type {
   DesktopAccelerationState,
   EmbeddingBackend
 } from "./acceleration-contract.js";
+export type {
+  SwitchTarget,
+  SwitchConsent,
+  SwitchPreview
+} from "./embedding-switch.js";
 export { createAccelerationInspector } from "./acceleration-inspection.js";
 export { createAccelerationManagement } from "./acceleration-management.js";
 export {
@@ -23,7 +28,26 @@ export {
   collectKoedServerStartupStatus,
   collectKoedServerStatus
 } from "./status.js";
+export {
+  connectSupervisor,
+  DesktopSupervisorStartupError,
+  desktopSupervisorManagementTimeoutMs,
+  desktopSupervisorStartupTimeoutMs,
+  type PrivateSupervisorSession
+} from "./desktop-supervisor-client.js";
 export { restartKoedServer } from "./restart.js";
+export {
+  getMacDesktopRuntimeUpdateGate,
+  DesktopUpdateRecoveryError,
+  type DesktopUpdateResume,
+  type DesktopUpdateReservation
+} from "./desktop-runtime-update.js";
+export {
+  readDesktopRunIntent,
+  saveDesktopRunIntent,
+  withDesktopDaemonActivationLock,
+  type DesktopRunIntent
+} from "./desktop-daemon.js";
 export { removeCodexIntegration, setupCore, setupCodex } from "./setup.js";
 export { removePi, setupPi } from "./pi-setup.js";
 export {
@@ -272,3 +296,7 @@ export * from "./performance-contract.js";
 export * from "./history-management.js";
 export { performanceChoiceSchema } from "./performance-schema.js";
 export { createPerformanceManagement } from "./performance-management.js";
+
+export { resolveGrokBuildExecutable } from "./grok-build-platform.js";
+export type { GrokBuildReport } from "./grok-build-product.js";
+export { readGrokBuildRegistration } from "./grok-build-integration.js";
