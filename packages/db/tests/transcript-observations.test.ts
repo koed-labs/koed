@@ -1,3 +1,8 @@
+import { antigravitySourceAdapters } from "@koed-labs/shared";
+import {
+  buildAntigravityTurnCompletion,
+  parseAntigravityTranscriptSegment
+} from "../../mcp-server/src/antigravity-transcript-adapter.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -110,8 +115,11 @@ describe.skipIf(!databaseUrl)("native transcript outcomes and usage", () => {
         projectionStatus: "pending" as const
       }));
       for (let i = 0; i < 2; i++) {
-        await repo.createConversationItems(actor, { items });
+        const saved = await repo.createConversationItems(actor, { items });
         const result = await repo.projectPendingConversationItems(actor, {
+          // Selecting the terminal Pi record must also admit the linked
+          // entries that arrived before it, even at the same timestamp.
+          ...(pi ? { conversationItemIds: [saved.at(-1)!.id] } : {}),
           limit: 30
         });
         expect(result.rawItemsWaitingForAgentSeal).toBe(0);
@@ -149,6 +157,103 @@ describe.skipIf(!databaseUrl)("native transcript outcomes and usage", () => {
           model: "fixture"
         }
       ]);
+    }
+  );
+
+  it.each(antigravitySourceAdapters)(
+    "pairs $sourceRuntime calls with results and indexes only the previews",
+    async (source) => {
+      const repo = createMemorySourceRepository(pool);
+      const owner = await repo.createUser({
+        email: randomUUID() + "@example.test"
+      });
+      const actor = { userId: owner.id };
+      const externalSessionId = randomUUID();
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: source.sourceRuntime,
+        captureMethod: "api"
+      });
+      const command = "check " + "a".repeat(800) + "input-tail";
+      const output = "failed " + "x".repeat(1200) + "output-tail";
+      const created_at = new Date().toISOString();
+      const records = [
+        {
+          type: "USER_INPUT",
+          source: "USER_EXPLICIT",
+          content: "<USER_REQUEST>\nCheck\n</USER_REQUEST>"
+        },
+        {
+          type: "PLANNER_RESPONSE",
+          content: "Checking",
+          tool_calls: [{ name: "run_command", args: { command }, id: "test" }]
+        },
+        { type: "RUN_COMMAND", tool_call_id: "test", exit_code: 2, output },
+        { type: "PLANNER_RESPONSE", content: "Done" }
+      ];
+      const bytes = Buffer.from(
+        records
+          .map(
+            (r, step_index) =>
+              JSON.stringify({
+                step_index,
+                created_at,
+                source: "MODEL",
+                status: "DONE",
+                ...r
+              }) + "\n"
+          )
+          .join("")
+      );
+      const identity = {
+        bytes,
+        source,
+        capturedSessionId: session.id,
+        externalSessionId
+      };
+      const { items, parserState } = parseAntigravityTranscriptSegment({
+        ...identity,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        sourceFingerprint: "1".repeat(64)
+      });
+      const completion = buildAntigravityTurnCompletion({
+        ...identity,
+        rawCursorState: parserState
+      });
+      for (const count of [2, 0]) {
+        await repo.createConversationItems(actor, {
+          items: [...items, completion!].map((item) => ({
+            ...item,
+            projectionStatus: "pending" as const
+          }))
+        });
+        const projected = await repo.projectPendingConversationItems(actor, {
+          limit: 20
+        });
+        expect(projected.memoryEventsCreated).toBe(count);
+      }
+      const tools = await pool.query(
+        "select tool_input,tool_response,status,presentation_mode from tool_events where session_id=$1",
+        [session.id]
+      );
+      expect(tools.rows).toEqual([
+        {
+          tool_input: { command },
+          tool_response: output,
+          status: "failed",
+          presentation_mode: "collapsed"
+        }
+      ]);
+      const memory = await pool.query<{ body: string }>(
+        "select payload->>'content' as body from memory_events where session_id=$1 and payload->>'actor'='agent' and include_in_lcm and include_in_embedding",
+        [session.id]
+      );
+      expect(memory.rows).toHaveLength(1);
+      expect(memory.rows[0]?.body).toMatch(
+        /Checking.*Tool call: run_command.*Tool output: run_command.*failed.*Done/s
+      );
+      expect(memory.rows[0]?.body).not.toContain("-tail");
     }
   );
 });

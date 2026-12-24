@@ -22,8 +22,12 @@ even with **This Mac** selected. Its hooks ran, but Koed could not save
 the turn. Reconnecting the same installation cannot supply a missing
 transcript. Historical Import does not recover these turns.
 
-Capture saves eligible turns as Personal Memory. A turn includes a request
-and its final response. The Capture Hook signals the Transcript Watcher.
+Capture saves eligible turns as Personal Memory. A turn includes a request,
+its final response and supported tool calls. Koed links results when the
+transcript supplies them with matching call IDs. Arguments and output can
+include commands and file contents. The Conversation shows tools collapsed.
+[Short previews](raw-ingestion-projection.md#personal-tool-activity) are searchable.
+The Capture Hook signals the Transcript Watcher.
 The watcher reads only the range for that turn. Koed skips incomplete turns
 and requests with more than one Folder.
 

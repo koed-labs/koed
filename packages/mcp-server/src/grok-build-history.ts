@@ -19,7 +19,7 @@ import {
   inspectGrokBuildTurn,
   type GrokBuildTranscript
 } from "./grok-build-transcript.js";
-import { grokBuildItems } from "./grok-build-items.js";
+import { grokBuildItems, grokBuildItemLimit } from "./grok-build-items.js";
 
 export function grokBuildHistoryGrant(
   home: string,
@@ -407,14 +407,17 @@ function parseHistorySnapshot(
     const end = bytes.indexOf(10, offset);
     let record: {
       role?: unknown;
-      message?: { content?: { text?: unknown }[] };
+      message?: { content?: { text?: unknown; type?: unknown }[] };
     } | null;
     try {
       record = JSON.parse(bytes.toString("utf8", offset, end)) as typeof record;
     } catch {
       return null;
     }
-    if (record?.role === "user") {
+    if (
+      record?.role === "user" &&
+      record.message?.content?.[0]?.type !== "tool_result"
+    ) {
       if (offset && !finish(offset)) return null;
       const next = timestampMillis(record.message?.content?.[0]?.text);
       if (next === null || next < time) return invalidTimestamp;
@@ -437,8 +440,10 @@ export function buildGrokBuildHistory(
 ) {
   const parsed = parseGrokBuildHistory(installation, bytes);
   if (!parsed) throw new Error("grok_history_invalid");
-  const items = parsed.turns.flatMap(({ turn, time, start, line }) =>
-    grokBuildItems({
+  let remainingToolItems = grokBuildItemLimit - 2 * parsed.turns.length;
+  const items = parsed.turns.flatMap(({ turn, time, start, line }) => {
+    const batch = grokBuildItems({
+      remainingToolItems,
       installation,
       sessionId: source.sessionId,
       externalSessionId: source.sourceSessionId,
@@ -447,7 +452,9 @@ export function buildGrokBuildHistory(
       observedAt: new Date(time).toISOString(),
       lineIndexOffset: line,
       turn
-    }).map(
+    });
+    remainingToolItems -= batch.length - 2;
+    return batch.map(
       ({
         sourceKind: _sourceKind,
         sourceAdapterVersion: _sourceAdapterVersion,
@@ -459,7 +466,7 @@ export function buildGrokBuildHistory(
         ...item,
         metadata: { ...item.metadata, transcriptByteOffset: start }
       })
-    )
-  );
+    );
+  });
   return { items, sourceLine: parsed.lines, parserState: {} };
 }

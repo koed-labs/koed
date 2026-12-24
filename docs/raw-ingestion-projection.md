@@ -192,11 +192,13 @@ An abort without a recognized reason has an unknown outcome.
   seal the parent turn.
 - Pi recognizes `stop`, `length`, `error` and `aborted`. Reaching a length
   limit leaves the outcome unknown. If the response ends without a visible
-  block, a contentless control carries the boundary. Reasoning remains
-  outside semantic Memory.
+  block, a contentless control carries the boundary. Pi links each entry
+  to its parent. Projection groups the linked entries through the terminal
+  record so the ending cannot be processed ahead of tool activity with
+  the same timestamp. Reasoning remains outside semantic Memory.
 - For Antigravity App and CLI, a verified Stop range supplies the boundary.
   Its last step supplies the outcome. ERROR means failure, CANCELED and
-  CANCELLED mean cancellation, and a DONE model planner response means
+  CANCELLED mean cancellation, and a DONE model planner response without pending calls means
   completion. A request or tool step marked DONE alone leaves the outcome
   unknown. Historical records without a verified Stop do not create one.
 
@@ -212,8 +214,19 @@ output. Missing or invalid counts stay unknown. Managed Conversations retain
 their separate usage accounting.
 
 Existing journal bytes, canonical IDs and completed-turn controls remain
-valid. This change does not backfill previously projected items or make
-Antigravity or Grok Build tool records searchable.
+valid. This change does not backfill previously projected items.
+
+### Personal tool activity
+
+Antigravity App and CLI and Grok Build Desktop and CLI follow the
+[Codex tool Capture policy](adding-an-ai-client.md#capture-tool-activity-with-the-turn)
+for eligible live and imported records. Tool calls and results have separate
+canonical identities. A turn-scoped digest of the native call ID links
+them in one collapsed tool view. Calls without IDs stay independent.
+The agent turn includes compact previews of up to 800 characters of input
+and 1,200 of output. Full arguments and results remain available in the
+authorized tool view. Shortening the text does not redact secrets.
+No extra permission to execute a tool or share its data follows from Capture.
 
 ## Grok Build observations
 
@@ -364,18 +377,26 @@ The [Grok Build reader](../packages/mcp-server/src/grok-build-transcript.ts)
 keeps `grok-build-cli` and `grok-build-desktop` separate. It accepts one
 complete turn of up to 4 MiB and 4,096 records. It checks file identity,
 the request digest and, for CLI, the final reply digest. The journal keeps the verified bytes.
-Only the User text and final assistant reply enter Projection. A malformed record, another User
-message or a missing completion marker invalidates the whole range. The
-[adapter](../packages/mcp-server/src/grok-build-items.ts) gives each message
-a stable ID based on the native turn and role. The final reply seals the turn.
+The [adapter](../packages/mcp-server/src/grok-build-items.ts) projects the
+User request, assistant `tool_use` blocks and the final reply. It accepts a
+User envelope of `tool_result` blocks only when each result refers to a
+different unanswered call in that turn. Intermediate prose stays outside
+Memory. A malformed record, another prompt or missing completion evidence
+invalidates the range. The native turn and role identify messages. The
+line and block identify tools. Only the final reply seals the turn.
+
+The 1,000-item limit applies to one live turn or a whole historical
+snapshot. Koed reserves space for all message pairs first. If a turn's
+tools do not fit together, they stay in the journal and the final reply's
+metadata records their count in `omittedToolItems`.
 The private installation signal file holds aggregate counts of failed,
 cancelled and incomplete requests. Closing a matching pending request
 increments its counter once. The counters contain no prompt, reply, path,
 tool payload, error text or Conversation identifier.
 
 The database accepts only local artifacts for these sources.
-Each source has explicit rules for the two messages. Both appear expanded
-and contribute to Memory Events, embeddings and LCM. Replaying the same
+Messages appear expanded and tools appear collapsed. Both contribute to
+Memory Events, embeddings and LCM. Replaying the same
 turn creates no extra Memory Events. The local artifact cannot enter
 Personal Device Sync or execution transfer. The shared adapter registry
 still excludes Grok Build from Team publication. The [local watcher](service-sequence-overview.md#grok-build-capture)
@@ -579,12 +600,13 @@ boundary, even if a reply arrives later. A source gap becomes a successor genera
 bytes; it does not overwrite prior signed evidence or retain the excluded span.
 The durable `canonical_live` cursor advances only after verified journal
 consumption. The last retained native segment is checked before extending the
-source. The parser projects completed
-explicit user requests and visible assistant replies only. It strips the user
-request's harness envelope and does not emit source items for system notices,
-reasoning or tool records. The Personal source journal and semantic Projection
-remain distinct: exact eligible source records are provenance, not searchable
-by default. A turn association is discarded when its Capture boundary changes,
+source. The shared App and CLI parser projects explicit User requests,
+visible assistant replies and structured tool activity. It reads named
+`tool_calls` with arguments from completed model planner steps, explicit
+`RUN_COMMAND` output or exit codes, and named `TOOL_RESULT` records.
+A command description alone supplies no result. System notices, generic
+steps, reasoning and the request's harness envelope stay out of Memory.
+A turn association is discarded when its Capture boundary changes,
 so an eligible reply cannot materialize a previously excluded request. This
 parser does not grant Team source access or hosted capture authority. The
 headless path requires a separate, current delegated `koed:capture` grant.

@@ -558,7 +558,7 @@ export async function captureGrokBuildTurn(
     visibility: "personal",
     workClass: "live_capture_projection",
     conversationItemIds: persisted.map((row) => row.id),
-    limit: 2
+    limit: persisted.length
   });
   if (projection.rawItemsWaitingForAgentSeal) conflict();
   await context.capture.scheduleProjectedMemoryEventProcessing(

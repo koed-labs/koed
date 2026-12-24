@@ -5379,6 +5379,12 @@ const buildMemorySourceRepository = (
           select
             ci.id, ci.visibility, ci.session_id, ci.source_sequence,
             ci.projection_work_class, ci.agent_seal_waiting_at,
+            -- Native Pi links each entry to its parent. That parent changes
+            -- after every tool exchange, even within the same User turn.
+            (ci.source_adapter_version = 'pi-session-v1'
+              and ci.metadata ? 'piEntryId'
+              and coalesce(s.metadata ->> 'managedConversation', 'false') <> 'true')
+              as pi_entry_chain,
             case when $6::bigint is not null then
               octet_length(ci.raw_json::text)
               + octet_length(coalesce(ci.raw_text, ''))
@@ -5484,6 +5490,9 @@ const buildMemorySourceRepository = (
             *,
             bool_or(
               is_turn_complete_signal
+              -- Admit the whole Pi segment with its terminal record. Splitting
+              -- it by parent can process the seal before earlier tool blocks.
+              and pi_entry_chain is not true
               and ($3::uuid[] is null or id = any($3::uuid[]))
             ) over (
               partition by boundary_session, boundary_thread,
@@ -5668,6 +5677,9 @@ const buildMemorySourceRepository = (
           pi.is_turn_complete_signal asc,
           pi.source_sequence asc nulls last,
           pi.boundary_order_at asc,
+          -- A native record can contain visible text and several tool blocks.
+          -- Use their numeric position instead of random row IDs to break ties.
+          ci.metadata -> 'transcriptBlockIndex' asc nulls first,
           case ci.metadata ->> 'canonicalConversationItemKind'
             when 'tool_call' then 0
             when 'tool_result' then 1

@@ -303,7 +303,8 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
       ]);
       const events = await f.events();
       expect(artifacts.rows[0].session_id).toBe(initial.sessionId);
-      expect(events).toHaveLength(6);
+      expect(events.filter((e) => e.actor === "tool")).toHaveLength(3);
+      expect(events.filter((e) => e.actor !== "tool")).toHaveLength(6);
       expect(policy).toHaveBeenCalledWith(
         actor,
         expect.objectContaining({
@@ -336,7 +337,7 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
         expect(await f.capture(true)).toEqual({ status: "done" });
         expect(await f.capture(false)).toEqual({ status: "done" });
       }
-      expect(await f.events()).toHaveLength(4);
+      expect(await f.events()).toHaveLength(6);
     }
   );
   it("signs only the history prefix and resumes after the excluded suffix", async () => {
@@ -359,7 +360,7 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
       }
     });
     expect(await f.capture(true)).toEqual({ status: "done" });
-    expect(await f.events()).toHaveLength(2);
+    expect(await f.events()).toHaveLength(3);
   });
   it.each(["initial", "history", "successor"] as const)(
     "recovers an empty CLI %s journal after interruption",
@@ -401,7 +402,7 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
         prefix: { digest: grokBuildDigest(f.bytes) }
       });
       expect(await f.capture(true)).toEqual({ status: "done" });
-      expect(await f.events()).toHaveLength(4);
+      expect(await f.events()).toHaveLength(6);
     }
   );
 });
