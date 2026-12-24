@@ -507,7 +507,7 @@ the same findings and that an instruction is affirmative.
 
 The [ambiguity planner](ambiguity.ts) groups unresolved choices for a single
 Project into one optional AI Client review. It runs in the offline evaluator.
-It has no model connection, background job or Desktop enrolment path.
+It has no model connection or background job.
 
 1. Score the authorised window locally. Map a qualifying activity to a rule
    only when its trigger and complete choice agree. Pass those rules in

@@ -92,44 +92,29 @@ The [installation guide](docs/optional-privacy-installation.md) defines compatib
 
 ## Personal recommendations
 
-The [local pilot](docs/recommendations.md#running-the-local-pilot) is opt-in.
-The [design](docs/recommendations.md#decision) adds a shared base and three
-detectors. Work in order. Each step depends on the preceding gates.
+The [design](docs/recommendations.md#decision) has a shared base and three
+detectors. Nothing runs in the product yet. Work in order. Each step depends
+on the preceding gates.
 
-- [x] Extract pure matching and evidence checks shared with the offline
-      evaluator. Add synthetic regressions and compare bounded incremental
-      updates with full recomputation, including retractions and late imports.
-- [x] Implement owner-scoped discovery and invalidation in the local Personal
-      deployment. Test lifecycle, overlapping Projects, protected storage,
-      export, purge and recovery before exposing any cards.
-- [x] Add the Desktop feed, evidence view and reversible feedback through
-      typed Personal IPC. Verify zero model calls and no automatic application.
-- [ ] Build the [shared base](docs/recommendations.md#shared-comparison-base).
-      Key state by owner and detector, revise the unreleased migration and move
-      the existing pilot onto the contract with unchanged results. Measure the
-      row triggers during a large Historical Import.
-- [ ] Add [Project assignment](docs/recommendations.md#project-assignment).
-      Test it offline against hidden memberships and User-labelled unassigned
-      Conversations before building the Desktop flow. Exclude Projects used by
-      an active sharing rule.
-- [ ] Add clustering for [patterns and issues](docs/recommendations.md#patterns-and-issues).
-      Compare it with the fixed catalogue in the study package. Validate
-      drafted text before displaying it.
+- [x] Build an offline evaluator and a read-only history reader with access,
+      lineage and embedding checks.
+- [ ] Add nearest-neighbour search and the detector contract to the
+      [shared base](docs/recommendations.md#shared-comparison-base). Extend the
+      reader to unassigned Conversations. Change no schema.
+- [ ] Test [Project suggestions](docs/recommendations.md#project-suggestions)
+      offline against hidden memberships and User-labelled unassigned
+      Conversations.
+- [ ] Show Project suggestions in Desktop with dismissal and no automatic or
+      one-click assignment. Key storage by owner and detector, and measure
+      change tracking during a large Historical Import.
+- [ ] Cluster [patterns and issues](docs/recommendations.md#patterns-and-issues)
+      and evaluate them on unseen history, including contradictory instructions
+      and coverage by skills. Validate drafted text before displaying it.
 - [ ] Extract tool outcomes and usage from retained Claude Code records in
-      Projection. Then evaluate [agent evaluation](docs/recommendations.md#agent-evaluation)
+      Projection. Then test [agent evaluation](docs/recommendations.md#agent-evaluation)
       offline against blind User labels.
-- [ ] Evaluate additional local matches against unseen history, including
-      ambiguous copy edits, contradictory instructions and coverage by skills.
-      Measure refresh latency during ongoing capture before enabling polling.
-- [x] Prototype one-time Codex review through the Local AI Runtime with
-      explicit confirmation, durable reservations and stale-result rejection.
-- [ ] Qualify the Desktop path against a disposable study using a live AI
-      Client. Check measured costs, unseen support, opposing requests, loss
-      of authority during dispatch and recovery after interrupted claims.
-      Keep scheduling disabled.
-- [ ] Run blinded comparisons on unseen history before considering scheduled
-      review. Require a separate authority and portability design before
-      enabling replicated or hosted deployments.
+- [ ] Require a separate authority and portability design before enabling
+      scheduled review, replicated deployments or hosted deployments.
 
 ## Floating Kin
 

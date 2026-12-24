@@ -1,248 +1,18 @@
 # Personal recommendations
 
-**Implementation status · 24 December 2026.** The branch has an
-[offline evaluator](../packages/evals/src/recommendations/README.md) and an
-opt-in local pilot with a Desktop preview and a one-time Codex review. The
-pilot covers one part of the target design, repeated instructions, using a
-fixed catalogue. The [shared base](#shared-comparison-base),
-[Project assignment](#project-assignment), clustering for
-[patterns and issues](#patterns-and-issues) and
-[agent evaluation](#agent-evaluation) are proposals. So are scheduled review
-and portable results. This document grants no permission to read history or
-invoke an AI Client.
+**Implementation status · 24 December 2026.** Nothing in this document runs in
+Koed Desktop or a Koed server. The branch has an
+[offline evaluator](../packages/evals/src/recommendations/README.md), a
+[read-only history reader](../packages/db/src/recommendation-snapshot-repository.ts)
+that applies the access and evidence checks below, and a
+[bounded vector search](../packages/core/src/recommendations/similarity.ts).
+Everything else is a proposal. This document grants no permission to read
+history or invoke an AI Client.
 
-## Running the local pilot
-
-The [worker command](../apps/worker/src/recommendation-pilot.ts) runs separately
-from normal worker startup. It reports aggregate counts only. Desktop can read
-qualifying suggestions after the scan. The scan calls no model and schedules
-no embeddings or LCM Summaries.
-
-Use a migrated, standalone `local_personal` deployment with an existing local
-deployment identity. Unknown profiles, active remote targets, device groups
-and unsupported replication configurations fail closed. Run only with the
-User's agreement to analyse the selected named Projects. The command requires
-explicit environment variables. It does not load the usual service env file.
-
-| Variable                                   | Value                                                                              |
-| ------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `KOED_RECOMMENDATIONS_DATABASE_URL`        | Loopback PostgreSQL URL with credentials, port and database, without query options |
-| `KOED_RECOMMENDATIONS_API_TOKEN`           | Active Personal API Token belonging to the selected User                           |
-| `KOED_RECOMMENDATIONS_API_TOKEN_PEPPER`    | Matching deployment pepper                                                         |
-| `KOED_RECOMMENDATIONS_DATA_ENCRYPTION_KEY` | Deployment's local encryption key for scanning                                     |
-
-After building the workspace, run one operation from the repository root.
-Repeat `--project-id` to select up to 16 Projects. Keep secrets out of command
-arguments, output and source control.
-
-```sh
-pnpm --filter @koed-labs/worker run recommendations:pilot --scan --user-id "$OWNER_ID" --project-id "$PROJECT_ID"
-pnpm --filter @koed-labs/worker run recommendations:pilot --pause --user-id "$OWNER_ID"
-pnpm --filter @koed-labs/worker run recommendations:pilot --erase --user-id "$OWNER_ID"
-```
-
-- **Scan** registers or resumes discovery for this selection. PostgreSQL
-  records changes to projected User turns for the enrolled owner between
-  invocations. Only a scan can build the local index. Nothing runs on a
-  timer. Repeating the command replaces the previous run identifier.
-- **Pause** stops recording new work and fences old workers. Encrypted local
-  observations remain. A subsequent explicit scan rechecks the window.
-  A Capture Pause also excludes the affected sources without changing
-  recommendation settings.
-- **Erase** removes registration, observations and feedback for this owner.
-  Content-free review usage survives erasure to enforce the rolling allowance. Use it
-  before changing Projects, the exact detector or the index key. Pause and erase
-  require owner authentication and work without the data key. Neither
-  operation changes capture, original Memory or other Users' indexes.
-
-One invocation yields between transactions and stops after roughly a minute
-or 1,000 pages. Exit code 2 with `pending` means the same command can resume.
-A `partial` result withholds the ranking when a record is unreadable or too
-large, or when ranking exceeds the time or 50,000-posting limit. Inspect
-coverage and key availability before retrying. Exit code 1 reports an error
-without printing private driver details. A committed page survives interruption.
-
-### Desktop preview
-
-Use the CLI above with the same local database, User, pepper and encryption
-key as the API. An index created with the earlier exact-only detector must
-be erased and scanned again before previewing suggestions. Erase also removes
-feedback. Keep the preview off on deployments that require that older index.
-
-After a complete scan, start the rebuilt Desktop with
-`KOED_RECOMMENDATIONS_PREVIEW=1` in its launch environment. Open an enrolled
-named Project and expand **Suggestions**. The section stays hidden by default.
-With the flag enabled, Desktop checks availability for the active Project.
-Opening the section reads the feed. Refresh reads current results. It cannot
-start a scan. After a source change, repeat the worker scan if the feed reports
-pending work. The pilot intentionally has no background schedule.
-
-- The [activity matcher](#activity-preference-matcher) supplies the cards.
-  `suggestions` counts distinct locally matched activities across the worker selection.
-  The existing `candidates` count measures exact suffix matches separately.
-- **Show evidence** rechecks the current card and opens a list of up to three
-  dated Conversations. Desktop resolves their titles from the current Project
-  inventory. A missing Conversation is unavailable. There are no copied
-  excerpts. Local matching cannot tell whether a skill already covers the task.
-- **Save for later**, **Unsave**, **Hide** and **Restore** record reversible
-  feedback for this Project. Saving a suggestion neither applies it nor pins
-  the source. An ineligible card disappears even if saved. Hidden suggestions
-  remain accessible while eligible. The Personal export includes current saved
-  and hidden decisions. Erasing the pilot removes all decisions.
-- To turn off the UI, unset the preview flag and restart Desktop. Use the
-  worker's pause command to stop recording work, or erase to remove it.
-
-### One-time AI review in Desktop
-
-Apply the review migration and rescan enrolled Projects after upgrading.
-The migration marks earlier postings for local recomputation and retains
-feedback. To upgrade an existing one-time review pilot, rebuild the worker
-and API together. Run the same scan with the original selection and key.
-The first scan refreshes the selector once, including previously empty
-observations. Until then the API reports pending. Feedback and the usage
-ledger survive. A vote can carry forward only for a still eligible request
-with the same Project, rule, source revision and review contract. A changed
-sample needs a fresh preview and explicit confirmation.
-
-Use the same API origin for Desktop and the Local AI Runtime.
-Review requires a connected Codex installation with a ChatGPT account,
-GPT-6 Luna and medium reasoning. The pilot checks the model and quota
-before claiming work. It declines unknown quota, reported credits, or
-usage of 97% or more in either reported window. There is no fallback.
-
-1. In **Suggestions**, choose **Preview AI review**. The API rechecks
-   eligibility and prepares the sample locally. Desktop receives the topics,
-   count, destination, estimated usage and remaining allowance. The preview
-   expires after five minutes. Previewing, cancelling and refreshing do not
-   invoke an AI Client.
-2. **Send and review once** authorises one batch for this Project. The Local
-   AI Runtime uses its private registration and Personal API Token to claim
-   the exact sample. The API checks the owner, scope, evidence, current scan,
-   expiry and budget again. The API sends redacted examples only to the
-   runtime. Codex sends the examples to OpenAI. Redaction is best effort.
-   Personal details can remain. Closing the section after confirming does
-   not recall an already dispatched request.
-3. The runtime uses an isolated ephemeral read-only Codex thread and accepts
-   only a bounded list of votes. An unexpected tool event, a malformed vote
-   list or missing usage prevents publication. The API checks the current
-   evidence again before storing decisions. Only fixed proposals can appear.
-   A reviewed card has the same evidence, save and hide controls as a local
-   card. No preference is applied automatically.
-
-The first version checks separate commits, testing during ticket work,
-plain English outside pull requests and redundant interface text. It uses
-up to ten examples per rule. It omits choices already matched locally.
-For review, the local selector strips a leading `/goal` and keeps simple
-visible labels from supported inline Markdown links. Link destinations
-are discarded locally. Images, nested links, residual brackets and unsafe
-text disqualify the example. The 780-character limit applies before and
-after stripping formatting. A bare ticket list named `tickets.md` becomes
-“ticket file”. These cues cannot authorise work or count as votes.
-For interface edits, the selector prioritises explicit reasons to remove
-text and checks for requests to keep the wording.
-
-Each card needs supporting requests from at least four Conversations,
-three UTC dates and three wordings in this Project. Opposing votes and
-unresolved possible contradictions withhold the card. Votes and sample
-fingerprints live in the encrypted observation, scoped to the Project,
-source revision and review contract. Unchanged samples do not trigger
-another call, including inconclusive samples with unreviewed examples.
-The scan stores no request text in these observations.
-
-The allowance is **five attempts and 40,000 tokens per owner over 30 days**
-across Projects. Only one claim can be open per owner. Input estimation
-adds 9,000 tokens of context allowance to the local tokenizer estimate.
-Inputs above 14,000 estimated tokens or 32,000 characters are withheld.
-Each claim reserves 20,000 tokens. This controls admission. The AI Client
-can report higher actual usage. Settled attempts count reported totals,
-including rejected results. An unknown or over-reservation result prevents
-new work for the remainder of its window. A lost receipt leaves the
-reservation in place. There is no automatic retry. The usage table holds
-only the owner, opaque attempt digest, time, settlement state and count.
-Expired entries stop counting immediately and are pruned at the next claim.
-Deleting the owner removes them.
-
-### What the pilot measures
-
-[Shared matching](../packages/core/src/recommendations/index.ts) supplies
-normalisation, request and problem checks, and bounded vector search to the
-evaluator. Both paths verify the [Projection manifest](../packages/db/src/recommendation-projection.ts).
-The exact detector starts with complete User requests of up to 4,096 characters
-and an explicit constraint. It compares the ordered constraint conservatively.
-The presentation matcher separately considers bounded requests up to 780
-characters after removing recognised client formatting. Neither uses vectors
-or Leaves.
-The ten synthetic routines exercise this path. They do not establish recovery
-on private history.
-
-The [repository](../packages/db/src/recommendation-pilot-repository.ts)
-uses transaction-scoped owner locks and repeatable reads. It seeds a fixed
-90-day window in keyset pages of 100, then reconciles missed and late inputs
-and expires old contributions. The page budget is 1 MiB of source payloads
-and a five-second processing target. Source and link writes mark a single
-event dirty. A direct membership or Capture Target edit invalidates one
-Conversation. A policy or Project rule change can invalidate the owner's
-entire generation. The next scan rebuilds affected observations.
-A hard purge cascades through the owner and event foreign key.
-
-Each observation doubles as a work item. Cleartext operational fields include
-the owner and event keys, generation, retry time and gap flag. Matching data
-uses owner-keyed digests and vocabulary keys inside authenticated encryption.
-No copy of a prompt is retained. A separate encrypted envelope on the pilot
-row stores the selection and the latest decision per card. Candidates are ranked in memory
-from the current encrypted index at the end of each scan. This final pass
-still scales with the number of matching observations. The Personal export
-omits the rebuildable index, source links and request receipts.
-
-A complete result counts distinct matched requests and at most ten candidate
-behaviours. Each must independently qualify in one selected Project with four
-Conversations, three UTC dates and three wordings. Overlapping Projects do
-not multiply a request or fill multiple slots with the same behaviour.
-Conflicting copies of a logical submission are counted separately as conflicts
-and excluded. A qualifying pattern remains a hypothesis until reviewed.
-
-### Verification
-
-Run the shared and offline tests with the worker tests. For database tests,
-set `KOED_PILOT_TEST_DATABASE_URL` to a disposable local PostgreSQL admin
-connection with pgvector available. The suite creates and drops its own
-database. Without that variable the database suite is skipped.
-
-```sh
-pnpm exec vitest run packages/core/src/recommendations packages/evals/src/recommendations apps/worker/src/recommendation-pilot.test.ts packages/db/tests/recommendation-pilot.test.ts
-```
-
-### Internal review checklist
-
-Use an isolated standalone installation with consenting participants. Keep
-source text, example links and local study data out of shared reports.
-
-1. Scan twice without confirming a review. Check the second scan has no
-   work for unchanged events and the preview incurs zero calls. Check
-   the evidence belongs to the selected Project.
-2. In a synthetic test, include a visible writing instruction linked to a
-   local skill, a goal naming a ticket file, and a request to keep a label.
-   Check that a link target alone cannot supply a preference, private paths
-   are withheld and opposing votes prevent publication.
-3. For an authorised live test, confirm once. Record the candidate counts,
-   token receipt, abstentions and independent supporting Conversations.
-   Restart and check the same evidence produces no new paid review.
-4. Verify rejection of an old confirmation, owner mismatch and stale
-   feedback. Check that a disconnected client leaves local results usable.
-   If a claim was interrupted, treat missing usage as unknown. Never retry
-   by discarding the ledger.
-5. Record usefulness, duplication and existing skill coverage separately
-   from historical matches. Keep scheduled review disabled.
-
-To roll back, turn off the preview, pause the pilot and let any in-flight
-review settle before switching the worker and API together. Scan again
-with the matching version. Pausing invalidates the previous generation,
-so a later review can need new confirmation. Keep the feedback and usage
-records. Never run mixed worker versions against the same pilot.
-
-The following sections describe the target architecture beyond this pilot.
-See the [implemented IPC contract](personal-memory-desktop-ipc.md#suggestions-preview)
-for the narrower operations available now.
+An earlier local pilot matched a fixed list of phrases. It had its own tables,
+triggers, Desktop section and Codex review. It has been removed because the
+design no longer builds on it. The code remains on the `epic/rec-engine`
+branch for reference.
 
 ## Decision
 
@@ -252,12 +22,12 @@ shared base. Add three detectors on top of it, in this order.
 
 | Order | Detector                                    | Question it answers                                                              | What the User can do                              |
 | ----: | ------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------- |
-|     1 | [Project assignment](#project-assignment)   | Which named Project does this unassigned Conversation belong to?                 | Confirm, choose another Project, or dismiss       |
+|     1 | [Project suggestions](#project-suggestions) | Which named Project does this unassigned Conversation belong to?                 | Add it themselves in the usual way, or dismiss    |
 |     2 | [Patterns and issues](#patterns-and-issues) | What does the User keep asking for, and which problems keep coming back?         | Save, hide, or copy a proposal                    |
 |     3 | [Agent evaluation](#agent-evaluation)       | Did the agent meet the target and stay on track, and what repeatedly went wrong? | Save, hide, copy a proposal, or dispute a finding |
 
-Project assignment comes first because existing memberships supply answers to
-test against. It exercises the comparison code before anything depends on
+Project suggestions come first because existing memberships supply answers to
+test against. They exercise the comparison code before anything depends on
 interpretation. Agent evaluation comes last because it needs evidence the
 engine does not read today and judgements that need their own validation.
 
@@ -291,9 +61,8 @@ workflow execution remain outside this feature. A rating cannot become an
 instruction, an approval, a Curated Memory assertion or evidence for another
 recommendation.
 
-Project assignment is the only detector with an action. It changes
-organisation after an explicit confirmation for each Conversation. No detector
-acts automatically.
+No detector acts. A Project suggestion names a Project and changes nothing.
+The User adds the Conversation through the existing Project controls.
 
 ## Why this design
 
@@ -383,7 +152,7 @@ Client, write a membership or render its own card.
 | Source references, support counts and contrary evidence               | Qualification rule, abstention rule and ranking                   |
 | Feedback, suppression, export, pause and erase                        | Stable suggestion key and permitted decisions                     |
 | Review previews, reservations, usage and result checks                | Whether review is allowed, its question, schema and own allowance |
-| Feed, evidence view and coverage state                                | Card fields and an optional typed action                          |
+| Feed, evidence view and coverage state                                | Card fields                                                       |
 
 Version the detector, comparison contract and qualification rule separately.
 Enable, pause, rebuild and erase one detector without affecting another. An
@@ -392,7 +161,7 @@ absent or failed detector hides its own results and leaves the others usable.
 ### Comparing requests and Conversations
 
 Use two operations. **Nearest** ranks labelled Conversations against one
-Conversation. Project assignment uses it. **Cluster** groups items that
+Conversation. Project suggestions use it. **Cluster** groups items that
 repeat. The other two detectors use it. Both start from the bounded search in
 [similarity.ts](../packages/core/src/recommendations/similarity.ts), which
 only the offline evaluator uses today.
@@ -421,30 +190,30 @@ Do not carry the evaluator's 0.90 threshold into production unexamined. It
 tests mechanics on fixtures. Choose thresholds per detector on development
 history, freeze them, then measure on unseen history.
 
-### What the pilot must change first
+### Prove it offline before storing anything
 
-The pilot tables and API assume one detector, one fixed selection of Projects
-and one kind of source event per owner. Before adding a detector, key
-settings, observations, candidates and feedback by owner **and detector**.
-Let an observation reference a Conversation, a request or a tool record. Give
-each detector its own generation, so changing one selection does not discard
-another index. The recommendation migration has not shipped. Revise it before
-merging to `main` instead of layering a second schema on top.
+Start with no tables, triggers, routes or Desktop changes. The comparison
+functions are pure and take prepared inputs, so the evaluator can run them over
+the read-only history reader. Extend the reader to include unassigned
+Conversations under the same checks. A detector gets storage and a surface only
+after it passes its offline gate.
 
-Measure the row triggers on `memory_events`, `memory_event_sources`,
-`conversation_items` and `encrypted_field_payloads` during a large Historical
-Import, with the pilot off and on. They run for every installation. Move to
-statement-level triggers or a change consumer if the cost is material.
+When storage is needed, key settings, observations, candidates and feedback by
+owner **and detector**. Let an observation reference a Conversation, a request
+or a tool record. Give each detector its own generation, so changing one
+selection does not discard another index. Measure the cost of change tracking
+during a large Historical Import before choosing between row triggers,
+statement triggers and a change consumer. It would run on every installation.
 
 ## What may count
 
 The User enables each detector separately, for named Projects. An optional
-Personal-wide selection requires its own explicit choice. Default to off for
-the pilot. Consent for one detector does not extend to another.
+Personal-wide selection requires its own explicit choice. Default to off.
+Consent for one detector does not extend to another.
 
 | Detector            | Reads                                                                                            | Never reads                           |
 | ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| Project assignment  | User requests and completed Leaves in unassigned Conversations and the chosen candidate Projects | Tool output, agent replies            |
+| Project suggestions | User requests and completed Leaves in unassigned Conversations and the chosen candidate Projects | Tool output, agent replies            |
 | Patterns and issues | User requests and completed Leaves in the selected Projects                                      | Tool output, agent replies as support |
 | Agent evaluation    | The above, plus agent replies, tool records, turn endings and token usage, under its own consent | Hidden reasoning, transcript files    |
 
@@ -452,7 +221,7 @@ Use the [canonical membership predicate](adr/0069-canonical-personal-project-rec
 with a pinned owner and selection. A missing Project, excluded Conversation or
 unresolved identity cannot expand the selection. Reading unassigned
 Conversations is a distinct selection that the User enables for Project
-assignment. It is not a fallback for the others. Account for overlapping
+suggestions. It is not a fallback for the others. Account for overlapping
 Projects once per logical occurrence. Do not infer independent Projects from
 multiple memberships of a single Conversation. A Project page can show only
 support and counts independently valid within that Project.
@@ -497,7 +266,7 @@ transaction so a stale page becomes unusable immediately.
 
 For initial opt-in, register the change consumer first. Walk the detector's
 window in bounded keyset pages, with a fixed end time. The window is 90 days
-except for Project assignment. Drain concurrent invalidations
+except for Project suggestions. Drain concurrent invalidations
 and additions before declaring coverage current. Page by stable owner and
 source keys. Use change generations for progress and occurrence time for
 recurrence. A late import with an old timestamp must still be observed.
@@ -526,7 +295,7 @@ On a detector change, build a separately versioned index, catch it up, then
 switch the active version atomically. Keep the evaluator's bounded comparison
 and deadline guards. Expose backlog age, partial coverage and rebuild progress.
 
-## Project assignment
+## Project suggestions
 
 Suggest a named Project for a Conversation that belongs to none. Imported
 history often lacks a usable Git Anchor. On one test machine described in
@@ -541,9 +310,10 @@ Never create or correct either from it.
 
 1. **Select.** Take main Conversations with no effective membership in any
    named Project. The 90-day window does not apply, because imported history
-   is often older. Work from the newest backwards in bounded pages. Skip subagent Conversations and those with fewer than two
-   complete requests and no completed Leaf. Never suggest a Project that
-   currently excludes the Conversation.
+   is often older. Work from the newest backwards in bounded pages. Skip
+   subagent Conversations and those with fewer than two complete requests and
+   no completed Leaf. Never suggest a Project that currently excludes the
+   Conversation.
 2. **Compare.** Find the nearest Conversations inside each candidate Project.
    Count each neighbouring Conversation once, so one long Conversation cannot
    carry a Project. Correct for Project size. Give little weight to requests
@@ -554,25 +324,25 @@ Never create or correct either from it.
 4. **Explain.** Show up to three similar Conversations from the suggested
    Project, with dates. State that the match is based on content. Do not show
    a percentage.
-5. **Confirm.** Preview the change, then add a direct inclusion through the
-   existing versioned organisation operation. Recheck the Conversation,
-   exclusions, Project version and supporting neighbours at confirmation.
-   Undo removes that inclusion. Dismissal is remembered for that Conversation
-   and Project.
+5. **Leave the decision to the User.** The card links to the Conversation and
+   the Project. The User adds it with the existing controls or dismisses the
+   card. A dismissal is remembered for that Conversation and Project. Remove
+   the card once the Conversation belongs to any named Project.
 
-**Membership has consequences.** It changes what
-[Project Recall](adr/0069-canonical-personal-project-recall.md) returns to an
-agent, and the preview must say so. A Project can also be a selector for
-[continuous Team sharing](recall-and-continuous-sharing-model.md), where adding
-a Conversation extends what is shared. In the first release, never suggest a
-Project used by an active sharing rule. Check again at confirmation. If that
-state cannot be established, withhold the suggestion. Supporting shared
-Projects later requires the existing sharing review.
+The engine never writes a membership and never treats a suggestion as one. An
+unanswered or dismissed suggestion does not affect
+[Project Recall](adr/0069-canonical-personal-project-recall.md) or Team sharing.
+If the suggested Project is used by an active
+[sharing rule](recall-and-continuous-sharing-model.md), the card must say so,
+because adding the Conversation would extend what is shared.
 
-Handle one Conversation at a time in the first release. Do not add a bulk
-accept or create Projects. A membership confirmed from a suggestion is a real
-User decision and can inform later comparisons. Record its origin so
-evaluation can exclude it and the engine cannot be scored on its own output.
+Do not suggest creating a Project. One-click assignment is a possible later
+step. It needs its own preview, version checks and undo, and evidence that Users
+accept the suggestions.
+
+When a User adds a Conversation after seeing a suggestion, the membership can
+inform later comparisons. Record that a suggestion was shown so evaluation can
+exclude it and the engine is not scored on its own output.
 
 This detector makes no AI Client calls.
 
@@ -580,8 +350,7 @@ This detector makes no AI Client calls.
 
 A **pattern** is an instruction, preference or workflow the User repeats. An
 **issue** is a problem that recurs. Both come from the same clustering step
-and differ in what qualifies. This replaces the pilot's fixed catalogue as
-the source of new candidates.
+and differ in what qualifies. No list of phrases is involved.
 
 1. Cluster compatible requests within the selected Project.
 2. Split a cluster when the examples disagree on polarity, conditions or
@@ -593,11 +362,8 @@ the source of new candidates.
    the same instruction and draft a proposal under the
    [drafted text rules](#text-drafted-by-an-ai-client).
 
-Keep the [fixed catalogue](#activity-preference-matcher) as a comparator until
-clustering recovers its known matches on unseen history. Then retire it. A
-contradiction should narrow or withhold the cluster it concerns. The
-catalogue withholds every suggestion for the same task, which is broader than
-necessary.
+A contradiction narrows or withholds the cluster it concerns, not every
+suggestion for the same task.
 
 ### Selection and ranking
 
@@ -622,7 +388,7 @@ and rare phrases can nominate matches alongside
 [vector neighbours](#comparing-requests-and-conversations), including where a
 vector is missing. Record any work skipped.
 
-**Proposed pilot gates.** Queue a pattern after four independent
+**Proposed gates.** Queue a pattern after four independent
 Conversations on three dates with three distinct normalised wordings. Queue
 an issue after three independent Conversations on two dates. The evaluator
 already uses three Conversations for problems. The date rule is new. Identical
@@ -771,9 +537,7 @@ hidden pending review. Suppression and withdrawal override any queued result.
   suppresses the same suggestion across surfaces until undone. **Already
   covered** suppresses it until the applicable coverage changes. **Snooze**
   expires at a User-selected time. An evidence dispute hides the card for
-  revalidation. No decision raises access or authorises an action. Confirming
-  a Project assignment is a separate organisation operation with its own
-  preview. Erasing recommendations does not undo a confirmed membership.
+  revalidation. No decision raises access or authorises an action.
 - **Pause or lost eligibility** hides dependent content, including cached
   counts, and stops new work. Rebuild from currently permitted sources before
   resuming. A Capture Pause does not delete Memory. Changing recommendation
@@ -799,10 +563,9 @@ excludes choices already established in the Project, bounds numbered evidence
 and validates the entire response against the current evidence. A change
 to one review criterion can reuse decisions for unchanged rules under the
 same authority and shared contract. The evaluator separates diagnostic
-calls from review costs and records incomplete usage as unknown. The [Desktop pilot](#one-time-ai-review-in-desktop) uses the shared
-commit cues and a narrower set of single-request rules. The following
-design describes the broader rollout, including additional providers and
-scheduled work. Those features remain disabled.
+calls from review costs and records incomplete usage as unknown. The
+following design describes review inside the product, including additional
+providers and scheduled work. None of it is implemented.
 
 Use a new, independently configurable review assignment following
 [Local AI Runtime settings](local-memory-agent-settings.md) and the
@@ -819,7 +582,7 @@ before opt-in. Do not switch providers or fall back to backend synthesis.
 | Review now       | One explicitly requested bounded review, including any disclosed recheck                                    |
 | Scheduled review | Separate opt-in for materially changed evidence. Ship behind a second capability after replay qualification |
 
-Proposed pilot settings are **zero automatic calls by default**, at most
+Proposed settings are **zero automatic calls by default**, at most
 **40,000 total tokens and two calls for initial review**, and **40,000 total
 tokens and five calls per rolling 30 days** across _all_ review of patterns
 and issues.
@@ -832,7 +595,7 @@ zero. These are proposed admission ceilings, not a guarantee about provider
 billing. The supervisor may impose lower limits.
 
 **Allowances per detector.** The limits above apply to patterns and issues.
-Project assignment has none, because it makes no calls. Agent evaluation reads
+Project suggestions have none, because they make no calls. Agent evaluation reads
 longer material and needs its own allowance, preview and consent. Measure real
 packets offline before proposing a number, and keep its review disabled until
 one is set. An owner-wide ceiling covers every detector. Unused allowance never
@@ -840,9 +603,8 @@ moves between them.
 
 ### Text drafted by an AI Client
 
-The pilot publishes fixed wording only. Clusters and evaluation findings have
-no prepared wording, so reviewed cards may show a drafted title and proposal.
-Treat a draft as untrusted.
+Clusters and evaluation findings have no prepared wording, so reviewed cards
+may show a drafted title and proposal. Treat a draft as untrusted.
 
 - Accept one short title and one short proposal in plain text. Reject links,
   paths, identifiers, code, markup, quotations and text copied from an example.
@@ -854,9 +616,7 @@ Treat a draft as untrusted.
 - If a draft fails, show the observed facts alone or nothing. Do not retry
   automatically.
 
-The study package already tests similar checks for its discovery responses.
-Move the shared parts into `packages/core` with adversarial tests before
-Desktop displays any drafted text.
+Test these checks with adversarial drafts before Desktop displays any of them.
 
 ### Review steps
 
@@ -917,8 +677,6 @@ paths, model instructions or owner overrides from a card action.
 | `GET /feed`                                    | Detector, selected scope and opaque cursor. Return up to ten authorised cards, feed revision, coverage state and refresh time                                      |
 | `GET /cards/:id/evidence`                      | Pin reviewed card version. Return at most three redacted examples from distinct Conversations with current navigable references, dates and any important exception |
 | `POST /cards/:id/feedback`                     | Expected version, idempotency key, decision and optional snooze time. Return the new version and disposition                                                       |
-| `POST /assignments/:id/preview`                | Reviewed card version. Return the Project, its current version, the effect on Project Recall and whether sharing blocks the change                                 |
-| `POST /assignments/:id/confirm`                | Card, Conversation and Project versions from the preview, and an idempotency key. Add one direct inclusion or return a conflict                                    |
 | `POST /reviews`                                | Detector, reviewed selection, preview digest, expected settings version, accepted upper bound and idempotency key. Return a receipt without blocking the UI        |
 | `GET /reviews/:id`, `POST /reviews/:id/cancel` | Return progress, remaining budget and terminal reason. Cancellation stops further dispatch                                                                         |
 | `POST /erase`                                  | Separately confirmed owner action with expected settings version. Fence all work before purging                                                                    |
@@ -946,15 +704,16 @@ Never show a Personal-wide count in a Project-only surface.
 Each step depends on the one before it. A detector can stay in an earlier
 stage while another moves on.
 
-| Step                        | Release condition                                                                                                                                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Shared base              | The existing pilot runs as one detector on the shared contract with unchanged results. It and a synthetic test detector pause, rebuild and erase independently. Import cost is measured. Incremental updates match full recomputation |
-| 2. Project assignment       | Offline accuracy gate passes. Preview, confirm, undo, exclusion, stale version and shared-Project tests pass. No model calls                                                                                                          |
-| 3. Patterns and issues      | Clustering recovers the catalogue's known matches on unseen history and adds useful ones. Drafted text passes adversarial tests                                                                                                       |
-| 4. Agent evaluation offline | Evidence extraction is verified per AI Client. Answers agree with blind User labels on unseen Conversations                                                                                                                           |
-| 5. Agent evaluation pilot   | Separate consent and allowance work end to end. Findings show denominators and coverage                                                                                                                                               |
-| Later. Scheduled review     | Each detector shows the same safety properties after restart, quota loss and concurrent requests                                                                                                                                      |
-| Later. Wider availability   | Qualify each topology and supported AI Client independently. Keep a kill switch for each detector and a separate one for model dispatch                                                                                               |
+| Step                              | Release condition                                                                                                                                                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Shared base, offline           | Nearest-neighbour search and the detector contract run in the evaluator over the read-only reader, including unassigned Conversations. Bounded search matches exhaustive search on test data. No schema change |
+| 2. Project suggestions, offline   | The accuracy gate passes on User-labelled unassigned Conversations. No model calls                                                                                                                             |
+| 3. Project suggestions in Desktop | Storage is keyed by owner and detector. Dismissal, exclusion, later membership and deletion remove cards. Shared Projects are labelled. Nothing writes a membership. Import cost is measured                   |
+| 4. Patterns and issues            | Clustering finds useful, distinct patterns on unseen history. Drafted text passes adversarial tests                                                                                                            |
+| 5. Agent evaluation, offline      | Evidence extraction is verified per AI Client. Answers agree with blind User labels on unseen Conversations                                                                                                    |
+| 6. Agent evaluation in Desktop    | Separate consent and allowance work end to end. Findings show denominators and coverage                                                                                                                        |
+| Later. Scheduled review           | Each detector shows the same safety properties after restart, quota loss and concurrent requests                                                                                                               |
+| Later. Wider availability         | Qualify each topology and supported AI Client independently. Keep a kill switch for each detector and a separate one for model dispatch                                                                        |
 
 Every step keeps explicit opt-in, one local authority, cross-owner isolation,
 encrypted storage, export and purge. On-demand review also needs
@@ -975,7 +734,7 @@ only after rechecking eligibility. Preserve feedback and usage debits.
 These gates differ by detector because a wrong result costs something
 different in each.
 
-- **Project assignment.** Hide the memberships of assigned Conversations and
+- **Project suggestions.** Hide the memberships of assigned Conversations and
   predict them, using only earlier Conversations as neighbours. Strip Folder
   paths, repository names and other text that gives the answer away. Report
   directly added Conversations separately from those matched by an Anchor.
@@ -983,9 +742,8 @@ different in each.
   including “none of these”. Hidden memberships are easier than real gaps, so
   only the second sample can pass the gate. Target at least 90% correct among
   suggestions shown. Report how often the detector stays silent.
-- **Patterns and issues.** Use the gates below. Compare clustering, the fixed
-  catalogue and AI Client discovery on the same scope and slots. Clustering is
-  not yet a method in the [study package](#standalone-internal-study).
+- **Patterns and issues.** Use the gates below. Compare clustering with AI
+  Client discovery on the same scope and slots.
 - **Agent evaluation.** Have the User label 30 to 50 past Conversations for
   both questions before seeing any answer. Cover several activities, clients
   and outcomes. Target at least 80% agreement on met against not met where
@@ -1021,108 +779,6 @@ displaced candidates. Never count unreviewed cards as positive.
   publication. Simulate a crash after provider acceptance, a stale lease
   racing a replacement, and an unverifiable token receipt.
 
-These are proposed gates. The existing results support a local prototype.
+These are proposed gates. The existing results support further offline work.
 They do not establish a general production yield or a safe default schedule.
 See the [implementation backlog](../TODO.md#personal-recommendations).
-
-## Activity preference matcher
-
-This is the pilot's fixed catalogue. It remains until
-[clustering](#patterns-and-issues) replaces it.
-
-The [activity matcher](../packages/core/src/recommendations/choices.ts) recognises
-a limited vocabulary of writing tasks and implementation checks. It requires the same bundle
-in complete requests from four Conversations on three UTC dates with at least
-three different wordings. A short acknowledgement cannot qualify. For
-example, three requests for a concise report and one for a bulleted report
-cannot establish a preference for concise bulleted reports.
-
-A direct reversal holds the entire task for that Project. Ambiguous language
-can cause missed matches. The matcher requires explicit repetition or
-redundancy before suggesting that interface copy be removed. It never infers
-permission to skip checks, change files or act on feedback. Only catalogue
-phrases may be used as titles and proposals. The detector has no access to
-evaluation labels, Conversation splits or prior ratings.
-
-Implementation checks require a directed comparison with one reference type.
-A request to review a mockup before starting work cannot establish a preference
-for checking the finished implementation against it. Each reference type
-qualifies independently. A reversal holds this activity for the Project.
-
-## Standalone internal study
-
-The [participant guide](../scripts/recommendations-study/README.md) covers
-the Apple silicon and Linux x64 archives, WSL 2 setup, consent prompts,
-storage and private ratings. Build from a matching checkout. Use a relocatable
-official Node 24 distribution and the reviewed standalone Koed PostgreSQL
-17 runtime with pgvector. Provide the matching licence files. Keep generated
-archives and reports outside version control.
-
-```sh
-pnpm exec tsc -b packages/db/tsconfig.json packages/mcp-server/tsconfig.json
-node --test scripts/recommendations-study/*.test.mjs
-node scripts/recommendations-study/build.mjs \
-  --node "$NODE_DIST/bin/node" --postgres "$POSTGRES_DIST" \
-  --pg-license "$PG_COPYRIGHT" --vector-license "$VECTOR_LICENSE" \
-  --out dist/Koed-Study-v2
-```
-
-The default target follows the host. Build macOS on Apple silicon. To
-assemble a Linux archive on another host, add `--target linux-x64` and
-provide Linux inputs. Keep each platform in a separate directory with the
-same inner name, Koed-Study-v2. Bundle the resulting tarball, SHA-256 file
-and participant guide together in a platform-labelled ZIP.
-
-For Linux, build on Ubuntu 22.04 x86-64 using the PostgreSQL and pgvector
-checksums in `scripts/native-runtime/sources.linux-x64.json`. Use a prefix
-ending in `postgres`, OpenSSL 3, pgcrypto, no ICU, readline or zlib, and
-empty pgvector OPTFLAGS. Retain pg_dump, pg_restore, initdb, pg_controldata
-and postgres. Set each executable's RUNPATH to `$ORIGIN/../lib` with
-patchelf to load the packaged libpq. Check linkage and run the extracted
-archive on Linux as a regular user against running and cleanly stopped
-synthetic PostgreSQL instances before distribution. ELF header checks
-alone cannot establish that the binaries work after relocation.
-
-The Linux runner creates a private temporary database directory under the
-user's home and a short socket path in /tmp. For a stopped cluster it checks
-the source control file and shutdown state before and after copying, rejects
-links and special files, and reserves the full copy size plus working space.
-Filesystems supporting reflinks can reduce the actual allocation. On WSL 2
-the Windows host's remaining disk space can be lower than the guest reports.
-
-Review the archive and checksum together. The executable starts a private
-Unix-socket database, checks its identity before migrating and uses the
-production pilot repository inside that copy. The in-process study adapter
-can pin the evidence window and collect filtered examples during discovery.
-The live clock still governs access, policy, confirmation and reservations.
-The public API and worker CLI do not accept study settings. A separate
-self-contained run has a separate usage ledger seeded from the snapshot.
-Study usage is never written back to the participant's installation.
-
-The hybrid arm invokes the one-time Local AI Runtime review function with
-an in-process repository transport. Independent discovery uses the same
-isolated Codex session checks and a separate structured response. Treat
-proposals as untrusted candidates. Four supporting Conversations, three
-dates and three wordings are necessary. An opposing response disqualifies
-a proposed group. Each call requires separate consent. No model is asked
-to read a database, use a tool or apply a suggestion. The optional rating
-step shares nothing until the participant chooses to send the aggregate file.
-
-The v2 questionnaire asks about a private list once before showing suggestions.
-Only an explicit yes enables per-suggestion comparisons with the list. Each
-answer is optional. Participants check answers before saving each suggestion.
-Use the matching package for earlier studies to preserve their rating format.
-
-The v2 aggregate counts each suggestion once in `overall`. Method totals overlap.
-`exclusive` counts suggestions found by just that method. `incremental` assigns
-each suggestion to its first observed method in local, hybrid, discovery order.
-Compare yields only for matching scopes and completed methods. Local-only runs
-cover all selected Projects. The full comparison uses one Project. A declined
-or unavailable method supplies no evidence about what it could have found.
-
-Use `rated` as the denominator for usefulness. A useful rating includes both
-very useful and useful with minor changes. For intent to save, comfort, delivery
-or list matches, use only explicit responses to that question. Subtract the
-sum of its response counts from `rated` to find unanswered items. Ignore list
-matches unless `hasBaseline` is true. The report contains no free text from
-participants. Small samples can remain identifiable.
