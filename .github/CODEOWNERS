@@ -1,0 +1,9 @@
+# The dev team has write access. Enforce code-owner review in the main ruleset.
+/.github/ @koed-labs/dev
+/scripts/ @koed-labs/dev
+**/AGENTS.md @koed-labs/dev
+**/package.json @koed-labs/dev
+/pnpm-lock.yaml @koed-labs/dev
+/pnpm-workspace.yaml @koed-labs/dev
+/packages/mcp-server/ @koed-labs/dev
+/apps/desktop/ @koed-labs/dev
