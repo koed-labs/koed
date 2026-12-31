@@ -122,7 +122,7 @@ export type GgufAudit = ReturnType<typeof parseGgufAudit>;
 
 // Only complete, local, pinned GGUF sets can reach the historical bucket.
 // Preserve the stricter source-specific scope of any signed observation.
-export function canReuseLegacyGguf(history?: LegacyGgufEvidence) {
+function canReuseLegacyGguf(history?: LegacyGgufEvidence) {
   return (
     !history &&
     localPairApproved("swift-mlx", "recall") &&

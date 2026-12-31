@@ -1873,6 +1873,11 @@ searchable and count as completed work without re-embedding. A custom
 service that produced indistinguishable records receives the same treatment.
 This does not grant permission to transfer embeddings between devices.
 
+Koed records the origin of new Hosted Personal imports. These embeddings
+can still be used with their original model. They count as unsupported
+during a runtime switch because the local compatibility rule excludes
+hosted producers. Disabling replication preserves that origin.
+
 `blocked` counts unresolved history, unsupported settings, invalid data
 and incomplete chunks. The offline check cannot verify encrypted source
 text. Team entries and live claims are reported separately. A successful
@@ -1903,6 +1908,8 @@ fails, choose **Go back**. After confirmation, Desktop stops running
 services again and checks any memories processed while you were deciding.
 The switch can proceed if all memories pass and the database, permissions,
 work claims, runtime, processing policy and download requirements still match.
+When returning to GGUF, removing the last historical GGUF source during
+review does not by itself require another confirmation.
 If a cached model or runtime goes missing, Koed keeps the current selection
 and asks you to review any new download. Select **Check** to review the
 change again. Desktop checks the active backend on restart.
@@ -1953,7 +1960,9 @@ receipts tied to an entire policy remain limited to that policy.
 If startup reports that Koed cannot verify mixed Recall or completed work,
 leave services stopped. Use the [CLI review](#review-a-switch-between-gguf-and-mlx)
 for the other engine. For example, from MLX, review `gguf-metal` or
-`gguf-cpu`. The review verifies the installed files and checks the
+`gguf-cpu`. GGUF can read its own compatible historical embeddings even
+if MLX loses permission to use them. GGUF still needs permission to use
+stored MLX embeddings. The review verifies the installed files and checks the
 original database with the current rules. Only confirm an allowed plan.
 The installer checks coverage again and runs the destination model before
 activation. If no destination qualifies, keep the installation intact and

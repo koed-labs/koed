@@ -341,6 +341,11 @@ local Recall with a synthetic query vector under both rules. Only the rule
 with explicit work permission suppresses another job. Both rules leave the
 unstamped row ineligible for verified cross-runtime publication.
 
+The upgrade fixture also writes a Hosted Personal GGUF artifact through
+the current repository and removes the replication policy. Both the GGUF
+and mixed audits must reject that artifact while preserving the original
+local row, its vector bytes and its transaction IDs.
+
 The test compares GGUF result IDs before and after a blocked review,
 including a custom digest and a partially written source.
 Negative controls include shortened excerpts with valid hashes, damaged

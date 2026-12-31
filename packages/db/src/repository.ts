@@ -11982,7 +11982,7 @@ const buildMemorySourceRepository = (
                 pooling,
                 normalization,
                 embedding_source_content_hash,
-                embedding_input_hash, local_processing_contract
+                embedding_input_hash, local_processing_contract, hosted_upstream_id
               )
               values (
                 case when $1 = 'memory_node' then $2::uuid else null end,
@@ -11990,7 +11990,7 @@ const buildMemorySourceRepository = (
                 case when $1 = 'message' then $2::uuid else null end,
                 case when $1 = 'curated_memory' then $2::uuid else null end,
                 $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                $13, $14, $15, $16, $17, $18, $19, $20
+                $13, $14, $15, $16, $17, $18, $19, $20, $21
               )
               returning id
             `,
@@ -12016,7 +12016,8 @@ const buildMemorySourceRepository = (
               inputHashes[chunk.chunkIndex],
               input.hostedPersonalAuthority
                 ? null
-                : (input.localProcessingContract ?? null)
+                : (input.localProcessingContract ?? null),
+              input.hostedPersonalAuthority?.targetUpstreamId ?? null
             ]
           );
           const id = embedding.rows[0]?.id;

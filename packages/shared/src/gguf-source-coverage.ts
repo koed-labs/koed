@@ -101,7 +101,9 @@ export function ggufSourceSetsSql(
       })
     : [];
   // Preserve the difference between absent history and a failed receipt.
-  const epoch = `case when ${receipt} is null or ${receipt}='null'::jsonb
+  const epoch = `case
+    when to_jsonb(m)->>'hosted_upstream_id' is not null then 'hosted'
+    when ${receipt} is null or ${receipt}='null'::jsonb
     then case when to_jsonb(m)->>'local_processing_contract' is null
       and exists (select 1 from public.pds_memory_embedding_mappings mapped
        where mapped.memory_embedding_id=m.id)

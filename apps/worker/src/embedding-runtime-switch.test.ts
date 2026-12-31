@@ -363,6 +363,85 @@ it.skipIf(!url)(
         expect(
           (await vectorOnly()).results.map((hit) => hit.citation.sourceId)
         ).toEqual([ids[3]]);
+
+        // A hosted GGUF import after MLX activation has neither a local
+        // contract nor a peer mapping. It must still miss the legacy rule.
+        const hostedId = await create("Hosted Personal result");
+        const source = await repo.getEmbeddableSource("memory_event", hostedId);
+        if (!source) throw new Error("Missing hosted source");
+        const hostedPolicy = await repo.upsertPersonalSourceReplicationPolicy(
+          actor,
+          {
+            enabled: true,
+            mode: "hosted_personal",
+            targetUpstreamId: "hosted-fixture",
+            effectiveFrom: new Date().toISOString()
+          }
+        );
+        const gguf = shared.resolveSupportedEmbeddingModelConfig("qwen3-0.6b");
+        const imported = await repo.replaceSourceEmbeddings({
+          source,
+          hostedPersonalAuthority: {
+            ownerUserId: actor.userId,
+            targetUpstreamId: "hosted-fixture",
+            policyUpdatedAt: hostedPolicy.updatedAt
+          },
+          model: gguf.key,
+          version: gguf.key,
+          dimensions: gguf.dimensions,
+          modelArtifactHash: gguf.defaultArtifactSha256,
+          tokenizer: gguf.tokenizer,
+          inputTransform: gguf.inputTransform,
+          pooling: gguf.pooling,
+          normalization: gguf.normalization,
+          chunks: [
+            {
+              vector,
+              chunkIndex: 0,
+              chunkCount: 1,
+              inputTokenCount: 4,
+              sourceText: source.text
+            }
+          ]
+        });
+        expect(imported.inserted).toBe(true);
+        const request = vi.fn(async () =>
+          Response.json({ state: "hosted_pending" })
+        );
+        const hostedWorkflow = createEmbeddingWorkflow({
+          env: resolveWorkerEnv({
+            EMBEDDING_MODEL: shared.mlxModelKey,
+            MEMORY_API_URL: "http://fixture.invalid",
+            MEMORY_API_TOKEN: "fixture"
+          }),
+          repository: () => repo,
+          fetchFn: request
+        });
+        await expect(
+          hostedWorkflow.embedSource("memory_event", hostedId)
+        ).rejects.toThrow(
+          "Hosted Personal embedding artifact is not available yet"
+        );
+        expect(request).toHaveBeenCalledWith(
+          new URL(
+            "http://fixture.invalid/v1/personal-semantic-artifacts/import"
+          ),
+          expect.objectContaining({
+            body: expect.stringContaining(shared.mlxModelKey)
+          })
+        );
+        await repo.deletePersonalSourceReplicationPolicy(actor);
+        expect(
+          (await vectorOnly()).results.map((hit) => hit.citation.sourceId)
+        ).not.toContain(hostedId);
+        expect(
+          (await repo.listSourcesNeedingEmbeddings()).map((row) => row.sourceId)
+        ).toContain(hostedId);
+        // The original GGUF contract remains searchable.
+        restart(false);
+        expect(
+          (await vectorOnly()).results.map((hit) => hit.citation.sourceId)
+        ).toContain(hostedId);
       } finally {
         await pool.end();
         await admin.query(`drop database "${name}"`);

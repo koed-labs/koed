@@ -180,7 +180,7 @@ export function localEmbeddingMatchSql(
   const authorities: string[] = [];
   if (pair) {
     // Keep the pinned producer, vector, source and database checks below.
-    // A peer mapping without a receipt is never evidence of a local write.
+    // Hosted imports and peer mappings cannot establish a local write.
     const historical = pair.legacyGguf
       ? `or (${c}local_processing_contract is null and not exists (
           select 1 from public.pds_memory_embedding_mappings mapped
@@ -189,6 +189,7 @@ export function localEmbeddingMatchSql(
         ? `or (${c}local_processing_contract is null and ${c}id in (${legacyGgufRowsSql(pair.history)}))`
         : "";
     authorities.push(`((${c}local_processing_contract='${pair.epoch}' ${historical}) and ${c}pds_embedding_receipt is null
+      and ${c}hosted_upstream_id is null
       and (select encode(sha256(convert_to(system_identifier::text || ':' || current_database() || ':' || (select oid::text from pg_catalog.pg_database where datname=current_database()), 'UTF8')), 'hex') from pg_catalog.pg_control_system()) = '${pair.database}')`);
   }
   if (peer && peer.document.key === stored.key)

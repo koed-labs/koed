@@ -1,0 +1,1 @@
+ALTER TABLE "memory_embeddings" ADD COLUMN "hosted_upstream_id" text;

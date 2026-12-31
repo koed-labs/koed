@@ -210,12 +210,18 @@ export async function embeddingSwitchPlan(
     throw new SwitchBlocked(
       "Koed couldn’t verify the MLX model. Check the installed files."
     );
-  const { coverage, authorityDigest, indexDigest, ...index } =
-    await inspectMixedIndex(
-      paths,
-      selected.root,
-      env.POSTGRES_DB?.trim() || "koed"
-    );
+  const {
+    coverage,
+    authorityDigest,
+    indexDigest,
+    hasSignedObservation,
+    ...index
+  } = await inspectMixedIndex(
+    paths,
+    selected.root,
+    env.POSTGRES_DB?.trim() || "koed",
+    engine
+  );
   if (
     selected.localRetrieval &&
     selected.localRetrieval.database !== index.database
@@ -224,12 +230,18 @@ export async function embeddingSwitchPlan(
       "The selected runtime belongs to a different database.",
       coverage
     );
-  checkSwitchCoverage(coverage, !!index.legacyGguf);
+  // GGUF reads its own historical rows directly. Only MLX needs a grant,
+  // and a signed observation limits it to the sources verified by the audit.
+  // approvedSwitch already checked both permissions for the destination.
+  const grantLegacyGguf =
+    swift && coverage.historical > 0 && !hasSignedObservation;
+  checkSwitchCoverage(coverage, !swift || grantLegacyGguf);
   const identity = {
     version: 2 as const,
     rule: localEmbeddingRule(engine, "local"),
     target: engine,
     sourceSelection: selected.id,
+    ...(grantLegacyGguf ? { legacyGguf: "qwen3-0.6b-v1" as const } : {}),
     ...index
   };
   const localRetrieval: LocalRetrieval = { ...identity, indexDigest };

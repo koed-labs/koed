@@ -129,7 +129,10 @@ try {
       assert.equal(result.rowCount, 1);
       return result.rows[0];
     }
-    async function write(repo, artifact, epoch, producer = model, excerpts) {
+    async function write(
+      repo,
+      { producer = model, epoch, excerpts, hostedPersonalAuthority }
+    ) {
       const event = await create(repo);
       const source = await repo.getEmbeddableSource("memory_event", event.id);
       assert(source);
@@ -138,12 +141,13 @@ try {
         model: producer.key,
         version: producer.key,
         dimensions: producer.dimensions,
-        modelArtifactHash: artifact,
+        modelArtifactHash: producer.defaultArtifactSha256,
         tokenizer: producer.tokenizer,
         inputTransform: producer.inputTransform,
         pooling: producer.pooling,
         normalization: producer.normalization,
         ...(epoch ? { localProcessingContract: epoch } : {}),
+        hostedPersonalAuthority,
         chunks: (excerpts ?? [source.text]).map(
           (sourceText, chunkIndex, all) => ({
             sourceText,
@@ -211,13 +215,7 @@ try {
       [["Synthe", "tic historical", "input"], true],
       [["Synthetic", "historical  input"], false]
     ]) {
-      const sample = await write(
-        before,
-        model.defaultArtifactSha256,
-        undefined,
-        model,
-        parts
-      );
+      const sample = await write(before, { excerpts: parts });
       const result = await audit();
       assert.equal(result.invalid, valid ? 0 : 1, JSON.stringify(parts));
       assert.equal(result.historical, valid ? 2 : 1);
@@ -244,7 +242,7 @@ try {
     assert.equal(
       (
         await pool.query(
-          "select count(*) from memory_embeddings where local_processing_contract is null and invalidated_at is null"
+          "select count(*) from memory_embeddings where local_processing_contract is null and hosted_upstream_id is null and invalidated_at is null"
         )
       ).rows[0].count,
       "3"
@@ -324,11 +322,8 @@ try {
       await client.query("rollback");
       client.release();
     }
-    await write(
-      createMemorySourceRepository(pool),
-      model.defaultArtifactSha256,
-      localGgufEpoch
-    );
+    const repo = createMemorySourceRepository(pool);
+    await write(repo, { epoch: localGgufEpoch });
     const mixed = describeGgufAudit(await audit());
     assert.equal(mixed.verified, 1);
     assert.equal(mixed.eligible, 2);
@@ -340,25 +335,36 @@ try {
       return parseGgufAudit(value.slice("koed-mixed:".length + 65));
     };
     const prior = await mixedAudit();
-    await write(
-      createMemorySourceRepository(pool),
-      mlxModelConfig.defaultArtifactSha256,
-      localMlxEpoch,
-      mlxModelConfig
-    );
+    await write(repo, { producer: mlxModelConfig, epoch: localMlxEpoch });
     const withMlx = await mixedAudit();
     assert.notEqual(withMlx.fingerprint, prior.fingerprint);
     assert.equal(withMlx.verified, 2);
     assert.equal(withMlx.historical, 1);
     assert.equal((await audit()).unsupported, 1);
-    await pool.query(
-      `insert into personal_source_replication_policies
-        (owner_user_id,enabled,target_upstream_id,mode,effective_from)
-        values ($1,true,'hosted-fixture','hosted_personal',now())`,
-      [actor.userId]
-    );
+    const policy = await repo.upsertPersonalSourceReplicationPolicy(actor, {
+      enabled: true,
+      targetUpstreamId: "hosted-fixture",
+      mode: "hosted_personal",
+      effectiveFrom: new Date().toISOString()
+    });
     assert.notEqual((await mixedAudit()).fingerprint, withMlx.fingerprint);
-    assert.deepEqual(await snapshot(), unchanged);
+    await write(repo, {
+      hostedPersonalAuthority: {
+        ownerUserId: actor.userId,
+        targetUpstreamId: "hosted-fixture",
+        policyUpdatedAt: policy.updatedAt
+      }
+    });
+    await repo.deletePersonalSourceReplicationPolicy(actor);
+    const imported = await mixedAudit();
+    assert.equal(imported.unsupported, 1);
+    assert.equal(imported.historical, 1);
+    assert.equal(imported.verified, 2);
+    assert.equal((await audit()).unsupported, 2);
+    assert.deepEqual(await snapshot(), {
+      ...unchanged,
+      original: { ...unchanged.original, hosted_upstream_id: null }
+    });
     process.stdout.write(
       `${tag} (${revision})` +
         " Historical Worker, schema upgrade, mixed-age coverage and negative controls passed.\n"

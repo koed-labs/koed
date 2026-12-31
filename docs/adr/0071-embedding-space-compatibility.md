@@ -94,11 +94,23 @@ metadata establish a tested processing path.
    A custom service that wrote indistinguishable records carries the same
    local assumption. Exclude conflicting contracts and unstamped vectors
    mapped to peers. This exception grants no import or publication rights.
-3. Bind the `qwen3-0.6b-v1` legacy rule to the reviewed database and index
-   digest in the local switch receipt. Recheck producer metadata, source
+3. When switching to MLX, bind the `qwen3-0.6b-v1` legacy rule to the
+   reviewed database and index digest if the switch needs it. Returning to
+   GGUF uses the original model for historical GGUF rows. It requires
+   permission for GGUF to use stored MLX vectors independently of the
+   reverse direction. Recheck producer metadata, source
    identity and vector validity for local Recall and completed work.
    Never backfill a processing fingerprint, rewrite vector bytes or relabel
    GGUF as MLX. A sample of matching search results cannot certify an index.
+
+Hosted Personal Source Replication had no production use before migration
+`0010_hosted_embedding_origin`. The migration leaves all existing rows
+untouched. Earlier experimental imports can be indistinguishable from
+local writes. Each new Hosted Personal import records its verified upstream
+ID in `memory_embeddings.hosted_upstream_id` on every chunk. The stopped
+audit and live local compatibility checks exclude these rows from local
+cross-runtime reuse even if the replication policy later changes or is
+removed. Exact-model use remains available.
 
 If even one active source would disappear from Recall, block the requested
 runtime change before activation. Preserve accepted results and report the
