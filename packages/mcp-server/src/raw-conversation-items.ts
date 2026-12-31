@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 
 import {
+  RAW_CONVERSATION_JSON_LIMITS,
+  withinConversationJsonLimits,
   RAW_CONVERSATION_LOGICAL_ITEM_MAX_BYTES,
   RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_BYTES,
   RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_COUNT,
@@ -90,6 +92,10 @@ const transportChunkItem = (input: {
   sourceHash: input.sourceHash,
   idempotencyKey: input.idempotencyKey,
   metadata: {
+    // Projection orders rows before reconstructing their payloads.
+    ...(Number.isSafeInteger(input.item.metadata?.transcriptBlockIndex)
+      ? { transcriptBlockIndex: input.item.metadata.transcriptBlockIndex }
+      : {}),
     transportChunkGroupId: input.transportChunkGroupId,
     sourceItemHash: input.sourceItemHash,
     sourceChunkIndex: input.chunkIndex,
@@ -101,7 +107,19 @@ const splitOversizedItem = (
   item: RawConversationItemRequest
 ): RawConversationItemRequest[] => {
   const byteLimit = maxBatchBytes();
-  if (envelopeBytes([item]) <= byteLimit) {
+  const size = envelopeBytes([item]);
+  if (
+    size <= byteLimit &&
+    (["rawJson", "metadata"] as const).every((field) => {
+      const { maxBytes } = RAW_CONVERSATION_JSON_LIMITS[field];
+      return (
+        (size <= maxBytes ||
+          Buffer.byteLength(JSON.stringify(item[field]) ?? "null") <=
+            maxBytes) &&
+        withinConversationJsonLimits(field, item[field])
+      );
+    })
+  ) {
     return [item];
   }
   // Keep sensitive metadata in the reconstructable stream instead of copying it

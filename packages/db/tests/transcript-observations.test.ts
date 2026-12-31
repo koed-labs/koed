@@ -1,3 +1,4 @@
+import { rawConversationTransportItems } from "../../mcp-server/src/raw-conversation-items.js";
 import { antigravitySourceAdapters } from "@koed-labs/shared";
 import {
   buildAntigravityTurnCompletion,
@@ -161,7 +162,7 @@ describe.skipIf(!databaseUrl)("native transcript outcomes and usage", () => {
   );
 
   it.each(antigravitySourceAdapters)(
-    "pairs $sourceRuntime calls with results and indexes only the previews",
+    "orders whole and chunked $sourceRuntime calls and indexes only their previews",
     async (source) => {
       const repo = createMemorySourceRepository(pool);
       const owner = await repo.createUser({
@@ -186,7 +187,14 @@ describe.skipIf(!databaseUrl)("native transcript outcomes and usage", () => {
         {
           type: "PLANNER_RESPONSE",
           content: "Checking",
-          tool_calls: [{ name: "run_command", args: { command }, id: "test" }]
+          tool_calls: [
+            { name: "inspect", args: {}, id: "first" },
+            {
+              name: "run_command",
+              args: { command, padding: "z".repeat(190000) },
+              id: "test"
+            }
+          ]
         },
         { type: "RUN_COMMAND", tool_call_id: "test", exit_code: 2, output },
         { type: "PLANNER_RESPONSE", content: "Done" }
@@ -223,7 +231,10 @@ describe.skipIf(!databaseUrl)("native transcript outcomes and usage", () => {
       });
       for (const count of [2, 0]) {
         await repo.createConversationItems(actor, {
-          items: [...items, completion!].map((item) => ({
+          items: [
+            ...items.flatMap(rawConversationTransportItems),
+            completion!
+          ].map((item) => ({
             ...item,
             projectionStatus: "pending" as const
           }))
@@ -234,12 +245,18 @@ describe.skipIf(!databaseUrl)("native transcript outcomes and usage", () => {
         expect(projected.memoryEventsCreated).toBe(count);
       }
       const tools = await pool.query(
-        "select tool_input,tool_response,status,presentation_mode from tool_events where session_id=$1",
+        "select tool_input,tool_response,status,presentation_mode from tool_events where session_id=$1 order by status nulls first",
         [session.id]
       );
       expect(tools.rows).toEqual([
         {
-          tool_input: { command },
+          tool_input: {},
+          tool_response: null,
+          status: null,
+          presentation_mode: "collapsed"
+        },
+        {
+          tool_input: { command, padding: "z".repeat(190000) },
           tool_response: output,
           status: "failed",
           presentation_mode: "collapsed"
@@ -251,7 +268,7 @@ describe.skipIf(!databaseUrl)("native transcript outcomes and usage", () => {
       );
       expect(memory.rows).toHaveLength(1);
       expect(memory.rows[0]?.body).toMatch(
-        /Checking.*Tool call: run_command.*Tool output: run_command.*failed.*Done/s
+        /Checking.*Tool call: inspect.*Tool call: run_command.*Tool output: run_command.*failed.*Done/s
       );
       expect(memory.rows[0]?.body).not.toContain("-tail");
     }

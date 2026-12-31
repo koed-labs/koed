@@ -131,6 +131,10 @@ export interface AntigravityTranscriptSegmentInput {
   captureNotBeforeMs?: number;
   prior?: unknown;
   maximumItems?: number;
+  /** Completion verification checks the same steps without creating Personal items. */
+  stateOnly?: boolean;
+  /** Stop on a complete record boundary when the next step would overflow. */
+  allowPartialPage?: boolean;
 }
 
 export interface AntigravityTranscriptSegmentResult {
@@ -149,7 +153,9 @@ export const parseAntigravityTranscriptSegment = ({
   source = antigravityCliSourceAdapter,
   captureNotBeforeMs,
   prior,
-  maximumItems
+  maximumItems,
+  stateOnly,
+  allowPartialPage
 }: AntigravityTranscriptSegmentInput): AntigravityTranscriptSegmentResult => {
   if (bytes.length > 0 && bytes.at(-1) !== 10)
     throw new Error("antigravity_transcript_segment_incomplete");
@@ -177,7 +183,10 @@ export const parseAntigravityTranscriptSegment = ({
     relativeOffset = sourceBytes.indexOf(10, relativeOffset) + 1;
     const record: unknown = JSON.parse(line);
     const message = parseAntigravityTranscriptMessage(record);
-    const activity = antigravityTranscriptTools(record);
+    const activity =
+      stateOnly && message
+        ? undefined
+        : antigravityTranscriptTools(record, stateOnly);
     const step = message ?? activity;
     if (!step) continue;
     if (
@@ -193,13 +202,37 @@ export const parseAntigravityTranscriptSegment = ({
     ) {
       throw new Error("antigravity_transcript_semantic_steps_not_in_order");
     }
+    const sourceLineNumber = lineIndexOffset + index;
+    const toolCount = activity?.tools.length ?? 0;
+    const count = Number(Boolean(message)) + toolCount;
+    // A single native record cannot be split across cursors. Preserve its
+    // visible message and leave an unrepresentable tool group in the journal.
+    const omitTools =
+      allowPartialPage && maximumItems !== undefined && count > maximumItems;
+    const emitted = omitTools ? Number(Boolean(message)) : count;
+    if (
+      allowPartialPage &&
+      maximumItems !== undefined &&
+      items.length + emitted > maximumItems
+    ) {
+      return {
+        items,
+        checkpoint: {
+          offset: transcriptByteOffset,
+          lineCount: sourceLineNumber
+        },
+        parserState: state
+      };
+    }
     state.lastStepIndex = step.stepIndex;
     if (message?.actor === "user") state.userStepIndex = step.stepIndex;
     // At a consent boundary do not capture a reply to an excluded request.
-    if (state.userStepIndex === undefined) continue;
-    const sourceLineNumber = lineIndexOffset + index;
+    if (stateOnly || state.userStepIndex === undefined) continue;
     const externalTurnId = `step:${state.userStepIndex}`;
-    const parts = [...(message ? [message] : []), ...(activity?.tools ?? [])];
+    const parts = [
+      ...(message ? [message] : []),
+      ...(omitTools ? [] : (activity?.tools ?? []))
+    ];
     for (const [blockIndex, part] of parts.entries()) {
       if (maximumItems !== undefined && items.length >= maximumItems)
         throw new Error("antigravity_transcript_too_many_items");
@@ -216,7 +249,10 @@ export const parseAntigravityTranscriptSegment = ({
                 text: part.text,
                 ...(part.model ? { model: part.model } : {})
               },
-              metadata: part.model ? { modelIdentity: part.model } : {}
+              metadata: {
+                ...(part.model ? { modelIdentity: part.model } : {}),
+                ...(omitTools ? { omittedToolItems: toolCount } : {})
+              }
             };
       const {
         component,
@@ -319,6 +355,7 @@ export const buildAntigravityHistoricalJournalRange = (
       projectionVersion: item.projectionVersion,
       metadata: item.metadata
     })),
+    pageEndOffset: parsed.checkpoint.offset,
     sourceLine: parsed.checkpoint.lineCount,
     parserState: {
       antigravityLastStepIndex: parsed.parserState.lastStepIndex,

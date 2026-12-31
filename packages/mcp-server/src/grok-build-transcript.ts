@@ -28,8 +28,8 @@ export const grokBuildDigest = (value: string | Buffer) =>
 const text = z.strictObject({ type: z.literal("text"), text: z.string() });
 const tool = z.object({
   type: z.literal("tool_use"),
-  name: transcriptToolName,
-  id: transcriptToolId.optional(),
+  name: z.string(),
+  id: z.unknown().optional(),
   input: z.unknown()
 });
 const result = z.object({
@@ -76,6 +76,7 @@ export function inspectGrokBuildTurn(
   let answer: string | undefined;
   const tools: (TranscriptTool & { line: number; block: number })[] = [];
   const calls = new Map<string, string>();
+  const ambiguous = new Set<string>();
   const answered = new Set<string>();
   let lines = 0;
   let completed = !desktop;
@@ -122,8 +123,10 @@ export function inspectGrokBuildTurn(
           if (part.type !== "tool_result") return null;
           const id = part.tool_use_id;
           const name = calls.get(id);
-          if (!name || answered.has(id)) return null;
+          if (name === undefined || ambiguous.has(id) || answered.has(id))
+            return null;
           answered.add(id);
+          if (!transcriptToolName.safeParse(name).success) continue;
           tools.push({
             kind: "output",
             name,
@@ -140,14 +143,22 @@ export function inspectGrokBuildTurn(
       if (content.some((part) => part.type === "tool_use")) {
         for (const [block, part] of content.entries()) {
           if (part.type !== "tool_use") continue;
-          if (part.id) {
-            if (calls.has(part.id)) return null;
-            calls.set(part.id, part.name);
+          // Tool headings and links are optional. Only a result envelope
+          // requires an unambiguous call ID to distinguish it from a prompt.
+          const id = transcriptToolId.safeParse(part.id).data;
+          if (id) {
+            if (calls.has(id)) ambiguous.add(id);
+            else calls.set(id, part.name);
           }
+          if (
+            !transcriptToolName.safeParse(part.name).success ||
+            (part.id !== undefined && !id)
+          )
+            continue;
           tools.push({
             kind: "call",
             name: part.name,
-            id: part.id,
+            id,
             value: part.input,
             line: lines - 1,
             block
@@ -162,7 +173,13 @@ export function inspectGrokBuildTurn(
   if (prompt === undefined) return null;
   if (!completed || answer === undefined)
     return { lines, incomplete: true } as const;
-  return { prompt, answer, lines, tools, digest: grokBuildDigest(bytes) };
+  return {
+    prompt,
+    answer,
+    lines,
+    tools: tools.filter((tool) => !tool.id || !ambiguous.has(tool.id)),
+    digest: grokBuildDigest(bytes)
+  };
 }
 
 export function grokBuildTranscriptPath(source: GrokBuildTranscript) {

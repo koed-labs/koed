@@ -243,6 +243,36 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
         })
     };
   }
+  it("rolls back every Grok block on a late observation conflict and replays once", async () => {
+    const f = await fixture("cli");
+    const write = f.repo.createConversationItems.bind(f.repo);
+    const spy = vi
+      .spyOn(f.repo, "createConversationItems")
+      .mockImplementationOnce((actor, input) => {
+        const items = [...input.items];
+        expect(items).toHaveLength(3);
+        // The final response reuses the prompt observation identity with different bytes.
+        items[2] = { ...items[2]!, idempotencyKey: items[0]!.idempotencyKey };
+        return write(actor, { ...input, items });
+      });
+    await expect(f.capture(true)).rejects.toMatchObject({
+      code: "observation_integrity_conflict"
+    });
+    spy.mockRestore();
+    const counts = async () =>
+      (
+        await pool.query(
+          "select count(*)::int as items, count(distinct xmin::text)::int as transactions from conversation_item_observations where owner_user_id=$1",
+          [f.actor.userId]
+        )
+      ).rows[0];
+    expect(await counts()).toEqual({ items: 0, transactions: 0 });
+    expect(await f.capture(false)).toEqual({ status: "done" });
+    expect(await f.capture(true)).toEqual({ status: "done" });
+    expect(await counts()).toEqual({ items: 3, transactions: 1 });
+    expect(await f.events()).toHaveLength(3);
+  });
+
   it.each(["cli", "desktop"] as const)(
     "recovers %s after append, skips a pause and starts a successor",
     async (installation) => {

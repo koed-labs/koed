@@ -184,8 +184,11 @@ The original Codex `task_complete` and `turn_aborted` events remain intact.
 An abort without a recognized reason has an unknown outcome.
 
 - Claude Code uses Stop and StopFailure for live boundaries. SessionEnd alone
-  gives an unknown outcome. The watcher keeps the boundary reason when it
-  coalesces notifications. It matches API error flags, exit codes and
+  gives an unknown outcome. Each Stop or StopFailure has its own pending
+  signal. The watcher uses the transcript size at the signal or, if unavailable,
+  its timestamp to locate the next human request. It includes delayed replies
+  up to that request and keeps the outcome on the preceding turn.
+  It matches API error flags, exit codes and
   interruption flags to SDK messages by UUID. During Historical Import the
   final block of a main assistant record can seal a turn when a terminal
   stop reason or API error is present. Tool use and subagent records do not
@@ -209,7 +212,9 @@ Missing tool status stays unset. Projection records provider usage in
 response identity, falling back to native entry identity. Only one block
 per response record carries counters. Pending Pi messages and Claude
 snapshots with a null stop reason cannot claim the final usage. Input counts
-include reported cache reads and writes. Reasoning already contributes to
+include reported cache reads and writes. Pi needs both cache counters to
+derive input or a total. A separately reported total remains valid even
+when the input breakdown is incomplete. Reasoning already contributes to
 output. Missing or invalid counts stay unknown. Managed Conversations retain
 their separate usage accounting.
 
@@ -227,6 +232,11 @@ The agent turn includes compact previews of up to 800 characters of input
 and 1,200 of output. Full arguments and results remain available in the
 authorized tool view. Shortening the text does not redact secrets.
 No extra permission to execute a tool or share its data follows from Capture.
+
+Live Capture checks JSON depth and entry counts as well as bytes before
+sending a raw item. Structured payloads that exceed a limit travel in
+reconstructable chunks. Each chunk keeps the numeric block index so
+Projection can order parallel calls before reconstructing their content.
 
 ## Grok Build observations
 
@@ -381,7 +391,10 @@ The [adapter](../packages/mcp-server/src/grok-build-items.ts) projects the
 User request, assistant `tool_use` blocks and the final reply. It accepts a
 User envelope of `tool_result` blocks only when each result refers to a
 different unanswered call in that turn. Intermediate prose stays outside
-Memory. A malformed record, another prompt or missing completion evidence
+Memory. An unsupported tool name or malformed optional call ID omits that
+call from Projection. Repeated IDs omit the ambiguous calls. A result must
+still point to a unique, unanswered call.
+A malformed record, another prompt or missing completion evidence
 invalidates the range. The native turn and role identify messages. The
 line and block identify tools. Only the final reply seals the turn.
 
@@ -393,6 +406,11 @@ The private installation signal file holds aggregate counts of failed,
 cancelled and incomplete requests. Closing a matching pending request
 increments its counter once. The counters contain no prompt, reply, path,
 tool payload, error text or Conversation identifier.
+
+The database writes the items of a verified live Grok Build turn in one
+transaction under the Capture Policy and Captured Session locks. A failed
+write rolls back the whole turn. Projection and cursor advancement follow
+the commit. The verified journal range remains available for replay.
 
 The database accepts only local artifacts for these sources.
 Messages appear expanded and tools appear collapsed. Both contribute to
@@ -598,6 +616,14 @@ Capture Policy boundary, which includes applicable policy mutations and expired
 pauses. Capture drops an observed turn when its explicit request predates the
 boundary, even if a reply arrives later. A source gap becomes a successor generation starting after the skipped
 bytes; it does not overwrite prior signed evidence or retain the excluded span.
+Antigravity Historical Import pages a verified segment at complete record
+boundaries, counting expanded messages and tools against the 1,000-item
+limit. The next page resumes at the committed byte and line within that
+segment. If one planner record alone exceeds the limit, its tools remain
+in the journal and its visible message, when present, records their count
+in `omittedToolItems`. Completion verification tracks step and request
+state without building Personal Conversation Items.
+
 The durable `canonical_live` cursor advances only after verified journal
 consumption. The last retained native segment is checked before extending the
 source. The shared App and CLI parser projects explicit User requests,

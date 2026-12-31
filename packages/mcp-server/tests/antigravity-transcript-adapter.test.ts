@@ -86,6 +86,30 @@ describe("Antigravity Conversation source Projection input", () => {
     ]);
   });
 
+  it("preserves messages when a single planner record exceeds an entire history page", () => {
+    const bytes = jsonl(
+      user(0, "Question"),
+      {
+        ...assistant(1, "Checking"),
+        tool_calls: Array(1001).fill({ name: "lookup", args: {} })
+      },
+      assistant(2, "Done")
+    );
+    const page = buildAntigravityHistoricalJournalRange({
+      ...inputs,
+      bytes,
+      maximumItems: 1000,
+      allowPartialPage: true
+    });
+    expect(page.pageEndOffset).toBe(bytes.length);
+    expect(page.items.map((i) => i.rawText)).toEqual([
+      "Question",
+      "Checking",
+      "Done"
+    ]);
+    expect(page.items[1]?.metadata.omittedToolItems).toBe(1001);
+  });
+
   it("does not expose an assistant reply before the next eligible user turn", () => {
     const result = parseAntigravityTranscriptSegment({
       ...inputs,
@@ -268,6 +292,25 @@ it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
       ...inputs,
       source,
       bytes
+    });
+    const verification = parseAntigravityTranscriptSegment({
+      ...inputs,
+      source,
+      bytes,
+      stateOnly: true,
+      maximumItems: 0
+    });
+    expect(verification).toEqual({ ...live, items: [] });
+    const toolOnly = parseAntigravityTranscriptSegment({
+      ...inputs,
+      source,
+      bytes: jsonl(user(0, "test"), { ...calls, content: "" }, output),
+      stateOnly: true
+    });
+    expect(toolOnly.items).toEqual([]);
+    expect(toolOnly.parserState).toMatchObject({
+      userStepIndex: 0,
+      lastStepIndex: 2
     });
     const history = buildAntigravityHistoricalJournalRange({
       ...inputs,

@@ -345,18 +345,34 @@ describe("Codex Capture Hook signal", () => {
         ["--source", "claude"]
       );
 
-      const [name] = fs.readdirSync(claudeWatcherSignalDirectory(environment));
-      const signal: unknown = JSON.parse(
-        fs.readFileSync(
-          path.join(claudeWatcherSignalDirectory(environment), name!),
-          "utf8"
-        )
+      signalCaptureHook(
+        environment,
+        { ...metadata, hookEventName: "UserPromptSubmit" },
+        ["--source", "claude"]
       );
-      expect(signal).toMatchObject({
-        hookEventName: "PostToolUse",
-        boundaryHook: hookEventName,
-        turnBoundary: true
-      });
+      const directory = claudeWatcherSignalDirectory(environment);
+      const signals = fs
+        .readdirSync(directory)
+        .map(
+          (name) =>
+            JSON.parse(
+              fs.readFileSync(path.join(directory, name), "utf8")
+            ) as unknown
+        );
+      expect(signals).toHaveLength(2);
+      expect(signals).toContainEqual(
+        expect.objectContaining({
+          hookEventName: "UserPromptSubmit",
+          turnBoundary: false
+        })
+      );
+      expect(signals).toContainEqual(
+        expect.objectContaining({
+          hookEventName,
+          boundaryHook: hookEventName,
+          turnBoundary: true
+        })
+      );
     }
   );
 });

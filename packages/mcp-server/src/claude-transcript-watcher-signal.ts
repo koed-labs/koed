@@ -1,11 +1,5 @@
-import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync
-} from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -15,6 +9,7 @@ export interface ClaudeTranscriptWatcherSignal {
   cwd: string;
   hookEventName?: string;
   turnBoundary?: boolean;
+  boundaryOffset?: number;
   boundaryHook?: "Stop" | "StopFailure";
   observedAt?: string;
 }
@@ -45,51 +40,35 @@ export const signalClaudeTranscriptWatcher = (
   const identity = createHash("sha256")
     .update(`${signal.sourceSessionId}\0${path.resolve(signal.transcriptPath)}`)
     .digest("hex");
+  // Completion signals are immutable until consumed. Ordinary wakes can
+  // still coalesce without overwriting a Stop during the debounce interval.
+  const boundaryHook =
+    signal.hookEventName === "Stop" || signal.hookEventName === "StopFailure"
+      ? signal.hookEventName
+      : undefined;
+  let boundaryOffset: number | undefined;
+  if (boundaryHook) {
+    try {
+      const source = lstatSync(signal.transcriptPath);
+      if (source.isFile() && source.size > 0) boundaryOffset = source.size;
+    } catch {
+      // The watcher can still match the wake by time after a delayed flush.
+    }
+  }
   const target = path.join(
     claudeWatcherSignalDirectory(env),
-    `${identity}.json`
+    boundaryHook
+      ? `${identity}-${Date.now()}-${randomUUID()}.json`
+      : `${identity}.json`
   );
-  let priorTurnBoundary = false;
-  let boundaryHook: ClaudeTranscriptWatcherSignal["boundaryHook"];
-  try {
-    if (existsSync(target)) {
-      const parsed: unknown = JSON.parse(readFileSync(target, "utf8"));
-      priorTurnBoundary =
-        typeof parsed === "object" &&
-        parsed !== null &&
-        "turnBoundary" in parsed &&
-        parsed.turnBoundary === true;
-      if (
-        parsed &&
-        typeof parsed === "object" &&
-        "boundaryHook" in parsed &&
-        (parsed.boundaryHook === "Stop" ||
-          parsed.boundaryHook === "StopFailure")
-      ) {
-        boundaryHook = parsed.boundaryHook;
-      }
-    }
-  } catch {
-    priorTurnBoundary = false;
-  }
-  // Coalescing a wake or SessionEnd must not overwrite a prior failure.
-  // Never carry the outcome to another user request.
-  if (
-    signal.hookEventName === "UserPromptSubmit" ||
-    signal.hookEventName === "SessionStart"
-  ) {
-    boundaryHook = undefined;
-    priorTurnBoundary = false;
-  }
-  if (signal.hookEventName === "Stop" || signal.hookEventName === "StopFailure")
-    boundaryHook = signal.hookEventName;
   writePrivateFile(
     target,
     `${JSON.stringify({
       ...signal,
       observedAt,
       boundaryHook,
-      turnBoundary: priorTurnBoundary || signal.turnBoundary === true
+      boundaryOffset,
+      turnBoundary: Boolean(boundaryHook) || signal.turnBoundary === true
     })}\n`
   );
   writePrivateFile(claudeWatcherWakePath(env), `${Date.now()}\n`);

@@ -80,6 +80,26 @@ it("counts only the last Pi block, with input cache and no reasoning double coun
     })[1]?.metadata.transcriptUsage
   ).toBeUndefined();
 });
+it.each([
+  { input: 10, cacheRead: 3, output: 2 },
+  { input: 10, cacheWrite: 3, output: 2 },
+  { input: 10, output: 2 },
+  { input: 10, output: 2, totalTokens: 21 }
+])("keeps incomplete Pi aggregates unknown for %j", (usage) => {
+  const [item] = pi({
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: "done" }],
+    usage
+  });
+  expect(item?.metadata.transcriptUsage).toMatchObject({
+    inputTokens: null,
+    outputTokens: 2,
+    cachedInputTokens: usage.cacheRead ?? null,
+    totalTokens: usage.totalTokens ?? null
+  });
+});
+
 it("distinguishes unsuccessful tools from unsuccessful turns", () => {
   for (const [message, status] of [
     [{ role: "bashExecution", exitCode: 0 }, "completed"],

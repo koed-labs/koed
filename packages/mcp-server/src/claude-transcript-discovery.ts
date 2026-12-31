@@ -19,6 +19,7 @@ const componentCursorKey = (sessionId: string, componentId: string): string =>
 
 export interface ClaudeTranscriptIndex {
   timestamps: Map<string, string>;
+  userPositions: Map<string, { offset: number; line: number }>;
   envelopes: Map<string, ClaudeEnvelope>;
   hasUnterminatedTail: boolean;
   pendingMessageId: string | null;
@@ -53,6 +54,7 @@ export const transcriptIndex = async (
   activatedAt: string
 ): Promise<ClaudeTranscriptIndex> => {
   const timestamps = new Map<string, string>();
+  const userPositions = new Map<string, { offset: number; line: number }>();
   const envelopes = new Map<string, ClaudeEnvelope>();
   const activation = Date.parse(activatedAt);
   let activationOffset = -1;
@@ -73,6 +75,7 @@ export const transcriptIndex = async (
   if (completeBoundary === 0) {
     return {
       timestamps,
+      userPositions,
       envelopes,
       hasUnterminatedTail,
       pendingMessageId,
@@ -99,6 +102,11 @@ export const transcriptIndex = async (
       ) {
         const timestamp = new Date(entry.timestamp).toISOString();
         timestamps.set(entry.uuid, timestamp);
+        if (entry.type === "user")
+          userPositions.set(entry.uuid, {
+            offset: byteOffset,
+            line: lineNumber
+          });
         if (entry.toolUseResult || entry.isApiErrorMessage === true) {
           const detail = claudeEnvelope(entry);
           if (
@@ -124,6 +132,7 @@ export const transcriptIndex = async (
   }
   return {
     timestamps,
+    userPositions,
     envelopes,
     hasUnterminatedTail,
     pendingMessageId,

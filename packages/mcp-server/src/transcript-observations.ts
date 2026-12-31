@@ -133,8 +133,8 @@ export function assistantUsage(
   const read = pi ? usage.cacheRead : usage.cache_read_input_tokens;
   const write = pi ? usage.cacheWrite : usage.cache_creation_input_tokens;
   const cachedInputTokens = count(read);
-  const cacheRead = read === undefined ? 0 : cachedInputTokens;
-  const cacheWrite = write === undefined ? 0 : count(write);
+  const cacheRead = !pi && read === undefined ? 0 : cachedInputTokens;
+  const cacheWrite = !pi && write === undefined ? 0 : count(write);
   const inputTokens =
     input !== null && cacheRead !== null && cacheWrite !== null
       ? count(input + cacheRead + cacheWrite)

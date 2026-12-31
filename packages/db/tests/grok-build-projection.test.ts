@@ -28,6 +28,48 @@ describe.skipIf(!databaseUrl)("Grok Build live sources", () => {
   const pool = createDbPool({ connectionString: databaseUrl });
   beforeAll(() => runDbMigrations(pool), 60_000);
   afterAll(() => pool.end());
+  it("inserts a full 1,000-item Grok Build turn in a single transaction", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: randomUUID() + "@example.test"
+    });
+    const actor = { userId: owner.id };
+    const externalSessionId = randomUUID();
+    const captured = await repo.createCapturedSession(actor, {
+      externalSessionId,
+      captureMethod: "api",
+      sourceKind: "grok-build-cli",
+      sourceRuntime: "grok-build-cli"
+    });
+    const turn = parseGrokBuildTurn("cli", exampleTurn(false))!;
+    const items = grokBuildItems({
+      installation: "cli",
+      sessionId: captured.id,
+      externalSessionId,
+      turnId: first,
+      sourceFingerprint: "1".repeat(64),
+      observedAt: new Date().toISOString(),
+      lineIndexOffset: 0,
+      turn: {
+        ...turn,
+        tools: Array.from({ length: 998 }, (_, block) => ({
+          ...turn.tools[0]!,
+          block
+        }))
+      }
+    });
+    const saved = await repo.createConversationItems(actor, {
+      items,
+      atomicTurn: true
+    });
+    expect(saved).toHaveLength(1000);
+    const result = await pool.query<{ transactions: number }>(
+      "select count(distinct xmin::text)::int as transactions from conversation_item_observations where session_id=$1",
+      [captured.id]
+    );
+    expect(result.rows[0]?.transactions).toBe(1);
+  }, 30000);
+
   it.each(["cli", "desktop"] as const)(
     "keeps %s local and projects the request and agent turn with tools once",
     async (installation) => {

@@ -27,16 +27,22 @@ const step = z.object({
 
 // Personal Projection only. The Team derivative uses the visible-message
 // parser, which never returns native tool fields.
-export function antigravityTranscriptTools(record: unknown) {
+export function antigravityTranscriptTools(record: unknown, stateOnly = false) {
   const parsed = step.safeParse(record);
   if (!parsed.success) return;
   const s = parsed.data;
   const tools: TranscriptTool[] = [];
+  const activity = {
+    stepIndex: s.step_index,
+    eventTime: new Date(s.created_at).toISOString(),
+    tools
+  };
   if (s.type === "PLANNER_RESPONSE") {
     if (s.source !== "MODEL" || s.status !== "DONE") return;
     for (const item of s.tool_calls ?? []) {
       const result = call.safeParse(item);
       if (result.success) {
+        if (stateOnly) return activity;
         const { id, name, args } = result.data;
         tools.push({ kind: "call", name, id, value: args });
       }
@@ -47,6 +53,7 @@ export function antigravityTranscriptTools(record: unknown) {
     const value =
       s.output ?? (s.type === "TOOL_RESULT" ? s.content : undefined);
     if (!name || (value === undefined && s.exit_code === undefined)) return;
+    if (stateOnly) return activity;
     tools.push({
       kind: "output",
       name,
@@ -59,10 +66,5 @@ export function antigravityTranscriptTools(record: unknown) {
       )
     });
   }
-  if (tools.length)
-    return {
-      stepIndex: s.step_index,
-      eventTime: new Date(s.created_at).toISOString(),
-      tools
-    };
+  if (tools.length) return activity;
 }

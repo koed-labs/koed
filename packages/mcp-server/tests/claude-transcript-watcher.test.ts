@@ -64,7 +64,8 @@ import { startClaudeTranscriptWatcher } from "../src/claude-transcript-watcher.j
 import type { ClaudeWatcherState } from "../src/claude-transcript-types.js";
 import {
   claudeWatcherSignalDirectory,
-  signalClaudeTranscriptWatcher
+  signalClaudeTranscriptWatcher,
+  type ClaudeTranscriptWatcherSignal
 } from "../src/claude-transcript-watcher-signal.js";
 
 const temporaryDirectories: string[] = [];
@@ -106,6 +107,108 @@ const fixture = () => {
 };
 
 describe("Claude transcript watcher", () => {
+  it.each(["Stop", "StopFailure"])(
+    "binds a queued %s to its original request after the next prompt",
+    async (hookEventName) => {
+      const { root, claudeHome, sourceSessionId, transcriptPath } = fixture();
+      const env = {
+        CLAUDE_CONFIG_DIR: claudeHome,
+        KOED_HOME: path.join(root, "koed")
+      };
+      const signal = { sourceSessionId, transcriptPath, cwd: root };
+      const messages = ["user", "assistant", "user"].map((type, i) => ({
+        uuid: randomUUID(),
+        type,
+        timestamp: new Date(1800000000000 + 1000 * i).toISOString(),
+        message: { content: [{ type: "text", text: "message " + i }] }
+      }));
+      const lines = messages.map((message) => JSON.stringify(message) + "\n");
+      const prefix = lines.slice(0, 2).join("");
+      fs.writeFileSync(transcriptPath, prefix);
+      signalClaudeTranscriptWatcher(env, { ...signal, hookEventName });
+      signalClaudeTranscriptWatcher(env, {
+        ...signal,
+        hookEventName: "UserPromptSubmit"
+      });
+      fs.appendFileSync(transcriptPath, lines[2]!);
+      getSessionMessages.mockResolvedValue(messages);
+      const directory = claudeWatcherSignalDirectory(env);
+      const pending = fs
+        .readdirSync(directory)
+        .map(
+          (name) =>
+            JSON.parse(
+              fs.readFileSync(path.join(directory, name), "utf8")
+            ) as ClaudeTranscriptWatcherSignal
+        )
+        .find((s) => s.boundaryHook);
+      if (!pending) throw new Error("Missing completion signal");
+      expect(pending.boundaryOffset).toBe(Buffer.byteLength(prefix));
+      const artifact = {
+        id: randomUUID(),
+        sessionId: randomUUID(),
+        sourceComponentId: "main",
+        journalStartOffset: 0,
+        providerCursorOffset: 0,
+        providerCursorLine: 0
+      };
+      const created: Record<string, unknown>[] = [];
+      const client = {
+        async lookupConversationSourceArtifact() {
+          return { artifact };
+        },
+        async appendConversationSourceSegment(
+          _id: string,
+          input: { sourceEndOffset: number; sourceEndLine: number }
+        ) {
+          return {
+            artifact: {
+              ...artifact,
+              providerCursorOffset: input.sourceEndOffset,
+              providerCursorLine: input.sourceEndLine
+            }
+          };
+        },
+        async createConversationItems({
+          items
+        }: {
+          items: Record<string, unknown>[];
+        }) {
+          created.push(...items);
+          return { items: items.map(() => ({ id: randomUUID() })) };
+        },
+        async projectConversationItems() {
+          return {};
+        }
+      } as unknown as MemoryApiClient;
+      await processClaudeTranscriptSignal(
+        client,
+        { version: 2, activatedAt: "2026-01-01T00:00:00Z", cursors: {} },
+        pending,
+        env
+      );
+      expect(
+        created.filter((item) => item.sourceEventType === "turn_completed")
+      ).toMatchObject([
+        {
+          externalTurnId: messages[0]!.uuid,
+          sourceSequence: 1999,
+          rawJson: {
+            payload: {
+              sourceFrontierOffset: Buffer.byteLength(prefix),
+              sourceFrontierLine: 2
+            }
+          },
+          metadata: {
+            turnOutcome: hookEventName === "Stop" ? "completed" : "failed"
+          }
+        }
+      ]);
+      expect(
+        created.some((item) => item.externalTurnId === messages[2]!.uuid)
+      ).toBe(true);
+    }
+  );
   it.each([
     ["/tmp/project", false],
     ["relative/project", false],

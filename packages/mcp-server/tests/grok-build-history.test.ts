@@ -329,7 +329,7 @@ it.each(["cli", "desktop"] as const)(
     for (const bytes of [
       turn(result),
       turn(call, result, result),
-      turn(call, call),
+      turn(call, call, result),
       turn(call, {
         ...result,
         message: {
@@ -342,6 +342,9 @@ it.each(["cli", "desktop"] as const)(
     ]) {
       expect(parseGrokBuildHistory(installation, bytes)).toBeNull();
     }
+    expect(
+      parseGrokBuildHistory(installation, turn(call, call))?.turns[0]?.turn
+    ).toMatchObject({ answer: "done", tools: [] });
     const bytes = turn(call, result);
     const history = buildGrokBuildHistory(
       installation,

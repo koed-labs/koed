@@ -297,6 +297,8 @@ type JournalRangeAdapter = {
     items: unknown[];
     /** Set when the parser may stop short of the range end. */
     resolvedOffset?: number;
+    /** A verified Antigravity page may cover only a prefix of the segment. */
+    pageEndOffset?: number;
     sourceLine: number;
     parserState: Record<string, unknown>;
   };
@@ -360,8 +362,9 @@ const antigravityJournalRangeAdapter = (
 ): JournalRangeAdapter => ({
   severalRecords: true,
   checkRequest: refuseCodexContext,
-  build({ bytes, absoluteStartOffset, source }) {
+  build({ bytes, absoluteStartOffset, source, request }) {
     return buildAntigravityHistoricalJournalRange({
+      allowPartialPage: request.antigravityPage,
       bytes,
       absoluteStartOffset,
       lineIndexOffset: source.historicalCursorLine,
@@ -493,6 +496,10 @@ const journalRangeBatch = async (
     );
   }
   adapter.checkRequest(input);
+  if (input.antigravityPage && !findAntigravitySourceAdapter(source.sourceKind))
+    throw journalRangeInvalid(
+      "Antigravity pages require an Antigravity source"
+    );
   if (
     input.codexPage &&
     (adapter !== codexJournalRangeAdapter || input.assistantMessagePreference)
@@ -691,6 +698,14 @@ const journalRangeBatch = async (
       throw journalRangeInvalid(
         "Journal range ends in records that are not resolved yet"
       );
+    }
+    if (input.antigravityPage && built.pageEndOffset !== undefined) {
+      if (
+        built.pageEndOffset <= range.expectedSourceOffset ||
+        built.pageEndOffset > range.sourceOffset
+      )
+        throw journalRangeInvalid("Invalid Antigravity page boundary");
+      range.sourceOffset = built.pageEndOffset;
     }
     if (built.items.length > JOURNAL_RANGE_MAXIMUM_ITEMS) {
       throw journalRangeTooManyItems();

@@ -552,7 +552,10 @@ export async function captureGrokBuildTurn(
     turn: verified
   });
   await guard();
-  const persisted = await repo.createConversationItems(actor, { items });
+  const persisted = await repo.createConversationItems(actor, {
+    items,
+    atomicTurn: true
+  });
   await guard();
   const projection = await repo.projectPendingConversationItems(actor, {
     visibility: "personal",

@@ -16170,6 +16170,81 @@ describe("account and access flows", () => {
         })
     };
   };
+  it("resumes Antigravity history within a signed segment at the expanded item limit", async () => {
+    const lines = Array.from({ length: 202 }, (_, step_index) =>
+      Buffer.from(
+        JSON.stringify({
+          step_index,
+          created_at: "2026-08-17T00:00:01.000Z",
+          status: "DONE",
+          ...(step_index === 0
+            ? {
+                source: "USER_EXPLICIT",
+                type: "USER_INPUT",
+                content: "<USER_REQUEST>\nCheck\n</USER_REQUEST>"
+              }
+            : {
+                source: "MODEL",
+                type: "PLANNER_RESPONSE",
+                content: "Reply",
+                tool_calls:
+                  step_index === 201
+                    ? []
+                    : Array(4).fill({ name: "lookup", args: {} })
+              })
+        }) + "\n"
+      )
+    );
+    const {
+      app,
+      postBatch,
+      forwardedBatches,
+      journalDigest,
+      journalLength,
+      consent
+    } = await startJournalRangeImport({
+      aiClient: "antigravity",
+      sourceKind: "antigravity",
+      sourceRuntime: "antigravity-cli",
+      artifactFormat: "antigravity_cli_transcript_jsonl",
+      lines
+    });
+    try {
+      const page = {
+        kind: "journal_range",
+        antigravityPage: true,
+        segmentIndex: 0,
+        lastVerifiedDigest: journalDigest,
+        sourceOffset: journalLength,
+        ...consent
+      };
+      const next = Buffer.concat(lines.slice(0, 200)).length;
+      for (const expectedSourceOffset of [0, next]) {
+        const response = await postBatch({ ...page, expectedSourceOffset });
+        expect(response.statusCode, response.body).toBe(200);
+      }
+      expect(forwardedBatches.map((b) => b.items.length)).toEqual([996, 6]);
+      expect(forwardedBatches[0]).toMatchObject({
+        sourceOffset: next,
+        sourceLine: 200
+      });
+      expect(forwardedBatches[1]).toMatchObject({
+        sourceOffset: journalLength,
+        sourceLine: 202
+      });
+      expect(forwardedBatches[1]?.items.at(-1)?.externalTurnId).toBe("step:0");
+      expect(
+        new Set(
+          forwardedBatches.flatMap((b) =>
+            b.items.map((i) => i.canonicalItemKey)
+          )
+        ).size
+      ).toBe(1002);
+    } finally {
+      await app.close();
+    }
+  });
+
   const journalJson = <T>(value: T): T =>
     JSON.parse(JSON.stringify(value)) as T;
 

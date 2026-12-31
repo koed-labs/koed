@@ -1,3 +1,4 @@
+import { rawConversationItemBatches } from "../../../../packages/mcp-server/src/raw-conversation-items.js";
 import { describe, expect, it } from "vitest";
 import {
   createConversationItemsSchema,
@@ -23,6 +24,38 @@ describe("Antigravity transcript item ingestion", () => {
     sourceRecordType: "user_message",
     rawText: "Synthetic Antigravity request"
   };
+
+  it.each(["entries", "depth"])(
+    "transports compact tool output exceeding the %s limit",
+    (limit) => {
+      const output =
+        limit === "entries"
+          ? Array(50001).fill(0)
+          : JSON.parse("[".repeat(65) + "0" + "]".repeat(65));
+      const tool = {
+        ...item,
+        sourceRecordType: "tool_result",
+        sourceEventType: "tool_result",
+        rawJson: { tool_response: output },
+        metadata: { transcriptBlockIndex: 2 },
+        projectionStatus: "pending",
+        projectionVersion: item.sourceAdapterVersion
+      };
+      expect(Buffer.byteLength(JSON.stringify({ items: [tool] }))).toBeLessThan(
+        180000
+      );
+      expect(
+        createConversationItemsSchema.safeParse({ items: [tool] }).success
+      ).toBe(false);
+      const chunks = rawConversationItemBatches([tool]).flatMap(
+        (items) => createConversationItemsSchema.parse({ items }).items
+      );
+      expect(
+        JSON.parse(chunks.map((chunk) => chunk.transportChunkText).join(""))
+          .rawJson
+      ).toEqual(tool.rawJson);
+    }
+  );
 
   it("accepts the native transcript tuple and rejects mixed source provenance", () => {
     expect(
