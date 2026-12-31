@@ -132,6 +132,33 @@ describe.each(["cli", "desktop"] as const)(
       }
     );
 
+    it("reports a recovered prefix as partial even after a restart", async () => {
+      const { client, adapter, selection } = fixture();
+      client.prepareGrokBuildHistory.mockResolvedValue({
+        status: "ready",
+        digest: "b".repeat(64),
+        artifactId: session,
+        partial: true
+      });
+      const prepared = await adapter.processNextBatch({ selection });
+      client.lookupHistoricalImportSource.mockResolvedValue({
+        source: {
+          id: first,
+          sessionId: session,
+          runId: second,
+          state: "completed",
+          historicalCursorOffset: 99,
+          registrationFrontierOffset: 99
+        }
+      });
+      expect(
+        await adapter.processNextBatch({ selection: prepared.selection })
+      ).toMatchObject({
+        state: "completed",
+        partial: true,
+        diagnosticCode: "grok_history_incomplete_turn"
+      });
+    });
     it("settles a registered source excluded before its first write", async () => {
       const { client, adapter, selection } = fixture();
       client.lookupHistoricalImportSource.mockResolvedValue({

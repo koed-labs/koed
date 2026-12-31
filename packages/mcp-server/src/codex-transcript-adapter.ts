@@ -110,6 +110,31 @@ const rawItemsForObservation = (
     ? observation.parsedItems
     : [{ item: null, itemDiscriminator: "raw", sourceOffset: 0 }];
 
+function codexOutcome(observation: CodexTranscriptObservation) {
+  if (observation.sourceEventType === "task_complete")
+    return { turnOutcome: "completed" };
+  if (observation.sourceEventType !== "turn_aborted") return {};
+  const raw = observation.record;
+  const payload =
+    raw && typeof raw === "object" && "payload" in raw ? raw.payload : raw;
+  const reason =
+    payload && typeof payload === "object" && "reason" in payload
+      ? payload.reason
+      : undefined;
+  switch (reason) {
+    case "failed":
+    case "error":
+      return { turnOutcome: "failed" };
+    case "interrupted":
+    case "cancelled":
+    case "canceled":
+    case "replaced":
+      return { turnOutcome: "cancelled" };
+    default:
+      return { turnOutcome: "unknown" };
+  }
+}
+
 const observationMetadata = (input: {
   adapter: CodexTranscriptAdapterInput;
   observation: CodexTranscriptObservation;
@@ -121,6 +146,7 @@ const observationMetadata = (input: {
     content: input.parsed.item?.content,
     metadata: {
       ...(input.parsed.item?.metadata ?? {}),
+      ...codexOutcome(input.observation),
       ...(input.observation.transcriptByteOffset === undefined
         ? {}
         : { transcriptByteOffset: input.observation.transcriptByteOffset }),

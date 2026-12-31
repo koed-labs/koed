@@ -317,44 +317,64 @@ describe("Codex Capture Hook signal", () => {
     });
   });
 
-  it("preserves a Claude turn boundary while later wakes are coalesced", () => {
-    const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-hook-"));
-    temporaryDirectories.push(koedHome);
-    const environment = { KOED_HOME: koedHome };
-    const metadata = {
-      sourceSessionId: "claude-session",
-      transcriptPath: path.join(
-        os.homedir(),
-        ".claude",
-        "projects",
-        "project",
-        "claude-session.jsonl"
-      ),
-      cwd: "/tmp/project"
-    };
+  it.each(["Stop", "StopFailure"])(
+    "preserves Claude %s while later wakes are coalesced",
+    (hookEventName) => {
+      const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-hook-"));
+      temporaryDirectories.push(koedHome);
+      const environment = { KOED_HOME: koedHome };
+      const metadata = {
+        sourceSessionId: "claude-session",
+        transcriptPath: path.join(
+          os.homedir(),
+          ".claude",
+          "projects",
+          "project",
+          "claude-session.jsonl"
+        ),
+        cwd: "/tmp/project"
+      };
 
-    signalCaptureHook(environment, { ...metadata, hookEventName: "Stop" }, [
-      "--source",
-      "claude"
-    ]);
-    signalCaptureHook(
-      environment,
-      { ...metadata, hookEventName: "PostToolUse" },
-      ["--source", "claude"]
-    );
+      signalCaptureHook(environment, { ...metadata, hookEventName }, [
+        "--source",
+        "claude"
+      ]);
+      signalCaptureHook(
+        environment,
+        { ...metadata, hookEventName: "PostToolUse" },
+        ["--source", "claude"]
+      );
 
-    const [name] = fs.readdirSync(claudeWatcherSignalDirectory(environment));
-    const signal: unknown = JSON.parse(
-      fs.readFileSync(
-        path.join(claudeWatcherSignalDirectory(environment), name!),
-        "utf8"
-      )
-    );
-    expect(signal).toMatchObject({
-      hookEventName: "PostToolUse",
-      turnBoundary: true
-    });
-  });
+      signalCaptureHook(
+        environment,
+        { ...metadata, hookEventName: "UserPromptSubmit" },
+        ["--source", "claude"]
+      );
+      const directory = claudeWatcherSignalDirectory(environment);
+      const signals = fs
+        .readdirSync(directory)
+        .map(
+          (name) =>
+            JSON.parse(
+              fs.readFileSync(path.join(directory, name), "utf8")
+            ) as unknown
+        );
+      expect(signals).toHaveLength(2);
+      expect(signals).toContainEqual(
+        expect.objectContaining({
+          hookEventName: "UserPromptSubmit",
+          turnBoundary: false
+        })
+      );
+      expect(signals).toContainEqual(
+        expect.objectContaining({
+          hookEventName,
+          boundaryHook: hookEventName,
+          turnBoundary: true
+        })
+      );
+    }
+  );
 });
 
 describe("inherited Claude hooks", () => {

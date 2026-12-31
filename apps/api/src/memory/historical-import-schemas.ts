@@ -342,6 +342,7 @@ export const historicalImportBatchSchema = z
 export const historicalImportJournalRangeSchema = z
   .object({
     kind: z.literal("journal_range"),
+    antigravityPage: z.literal(true).optional(),
     codexPage: z
       .object({
         maxBatchRows: z.number().int().min(1).max(500),

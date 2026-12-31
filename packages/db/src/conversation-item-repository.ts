@@ -12,6 +12,7 @@ import {
 import {
   antigravityTurnCompletionEvent,
   findAntigravitySourceAdapter,
+  findGrokBuildSourceAdapter,
   combineStorageSanitizationCounts,
   codexCanonicalConversationItemKey,
   metadataWithStorageSanitization,
@@ -37,7 +38,11 @@ import { conversationSourceRuntime } from "./conversation-source-runtime.js";
 export interface ConversationItemRepository {
   createConversationItems(
     actor: ActorContext,
-    input: { items: ConversationItemInput[] }
+    input: {
+      items: ConversationItemInput[];
+      /** One verified Grok Build turn. */
+      atomicTurn?: true;
+    }
   ): Promise<ConversationItemRecord[]>;
   /** Production-owned adapter capability. Ordinary ingestion must not call this. */
   createTrustedNormalizedImport(
@@ -186,6 +191,10 @@ export const safeConversationMetadataForEncryptedStorage = (
 ): Record<string, unknown> => {
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(metadata)) {
+    if (key === "transcriptBlockIndex" && Number.isSafeInteger(value)) {
+      safe[key] = value;
+      continue;
+    }
     if (!SAFE_CONVERSATION_METADATA_KEYS.has(key)) {
       continue;
     }
@@ -673,6 +682,19 @@ const isPiTerminalBlock = (item: ConversationItemInput): boolean => {
   if (item.sourceKind !== "pi" || item.sourceAdapterVersion !== "pi-session-v1")
     return false;
   const raw = isRecord(item.rawJson) ? item.rawJson : {};
+  if (raw.type === "pi_turn_boundary") {
+    return (
+      item.observationComponent === "control" &&
+      item.sourceEventType === "turn_completed" &&
+      item.rawText === undefined &&
+      typeof raw.entryId === "string" &&
+      typeof raw.blockCount === "number" &&
+      Number.isSafeInteger(raw.blockCount) &&
+      raw.blockCount >= 0 &&
+      item.canonicalStableItemId === `${raw.entryId}:${raw.blockCount}` &&
+      ["stop", "length", "error", "aborted"].includes(String(raw.stopReason))
+    );
+  }
   const entry = isRecord(raw.sourceRecord) ? raw.sourceRecord : {};
   const message = isRecord(entry.message) ? entry.message : {};
   const blocks: unknown[] = Array.isArray(message.content)
@@ -691,6 +713,18 @@ const isPiTerminalBlock = (item: ConversationItemInput): boolean => {
     isDeepStrictEqual(raw.contentBlock, blocks.at(-1))
   );
 };
+
+// Only Historical Import lacks the live Stop hook. A subagent completion
+// cannot seal a parent response, even when the two share a turn ID.
+const isClaudeHistoricalTerminal = (item: ConversationItemInput) =>
+  item.sourceKind === "claude-code" &&
+  item.sourceAdapterVersion === "claude-code-transcript-v1" &&
+  item.sourceTransport === "historical_import" &&
+  item.metadata?.sourceComponentId === "main" &&
+  item.metadata.actor === "assistant" &&
+  ["completed", "failed", "cancelled", "unknown"].includes(
+    String(item.metadata.turnOutcome)
+  );
 
 const isAntigravityTurnCompletion = (item: ConversationItemInput): boolean => {
   const adapter = findAntigravitySourceAdapter(item.sourceKind);
@@ -797,6 +831,7 @@ const withCanonicalConversationIdentity = (
             }
           : {}),
         ...(isPiTerminalBlock(item) ||
+        isClaudeHistoricalTerminal(item) ||
         isAntigravityTurnCompletion(item) ||
         (item.observationComponent === "control" &&
           ((item.sourceAdapterVersion === "codex-app-server-conversation-v1" &&
@@ -1929,24 +1964,26 @@ const observationValues = (input: ObservationInput) => {
   ];
 };
 
-// The importer already owns the transaction and has checked the source policy.
-// Try only unencrypted pages of distinct, session-bound observations. A replay
-// must go through the full conflict and provenance checks below.
-const tryFreshHistoricalPage = async (
+// The caller owns the transaction and has checked Capture Policy. Only
+// distinct, unencrypted observations can use bulk insertion. Replays go
+// through the full conflict and provenance checks below.
+const tryFreshConversationPage = async (
   client: pg.PoolClient,
   actor: ActorContext,
   items: ConversationItemInput[],
-  prepared?: ReturnType<typeof prepareConversationItem>[]
+  prepared?: ReturnType<typeof prepareConversationItem>[],
+  liveTurn = false
 ): Promise<ConversationItemRecord[] | null> => {
   const first = items[0];
   if (
     !first?.sessionId ||
     items.length < 2 ||
-    items.length > 500 ||
+    items.length > (liveTurn ? 1000 : 500) ||
     managedCloudPlaintextConversationItemsDisabled() ||
     !items.every(
       (item) =>
-        item.sourceTransport === "historical_import" &&
+        item.sourceTransport ===
+          (liveTurn ? "transcript" : "historical_import") &&
         item.sessionId === first.sessionId &&
         item.externalSessionId === first.externalSessionId &&
         item.externalThreadId === first.externalThreadId &&
@@ -2275,8 +2312,49 @@ export const createConversationItemRepository = (
   },
 
   async createConversationItems(actor, input) {
+    if (input.atomicTurn && !options.transactionClient) {
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        const scoped = createConversationItemRepository(pool, {
+          ...options,
+          transactionClient: client
+        });
+        const records = await scoped.createConversationItems(actor, input);
+        await client.query("commit");
+        return records;
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+    if (input.atomicTurn && options.transactionClient) {
+      const first = input.items[0];
+      const source = findGrokBuildSourceAdapter(first?.sourceKind);
+      if (
+        !source ||
+        !first?.sessionId ||
+        !first.externalTurnId ||
+        input.items.length > 1000 ||
+        !input.items.every(
+          (item) =>
+            item.sessionId === first.sessionId &&
+            item.externalTurnId === first.externalTurnId &&
+            item.sourceTransport === "transcript" &&
+            item.sourceKind === source.sourceKind &&
+            item.sourceAdapterVersion === source.sourceAdapterVersion
+        )
+      )
+        throw new Error("Expected a single verified Grok Build turn");
+      await options.transactionClient.query(
+        "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`capture-policy:${actor.userId}`]
+      );
+    }
     const page =
-      options.historicalPage && options.transactionClient
+      (options.historicalPage || input.atomicTurn) && options.transactionClient
         ? input.items.map(prepareConversationItem)
         : undefined;
     if (page && options.transactionClient) {
@@ -2300,16 +2378,25 @@ export const createConversationItemRepository = (
         [[...new Set(sessions)].sort().concat([...new Set(keys)].sort())]
       );
     }
+    if (input.atomicTurn && options.transactionClient) {
+      await enforceConversationItemCapturePolicy({
+        actor,
+        item: input.items[0]!,
+        client: options.transactionClient,
+        resolveCapturePolicy: options.resolveCapturePolicy
+      });
+    }
     if (
       options.transactionClient &&
-      !options.resolveCapturePolicy &&
+      (!options.resolveCapturePolicy || input.atomicTurn) &&
       !options.envelopeEncryptionProvider
     ) {
-      const fresh = await tryFreshHistoricalPage(
+      const fresh = await tryFreshConversationPage(
         options.transactionClient,
         actor,
         input.items,
-        page
+        page,
+        input.atomicTurn
       );
       if (fresh) return fresh;
     }
@@ -2372,18 +2459,20 @@ export const createConversationItemRepository = (
         ) {
           item.metadata.normalizedImportAttestation.ownerUserId = actor.userId;
         }
-        await enforceConversationItemCapturePolicy({
-          actor,
-          item,
-          client,
-          resolveCapturePolicy: options.resolveCapturePolicy
-        });
-        await client.query(
-          "select pg_advisory_xact_lock(hashtextextended($1, 0))",
-          [
-            `conversation-item:${ownerUserId ?? "anonymous"}:${visibility}:${canonicalItemKey}`
-          ]
-        );
+        if (!input.atomicTurn) {
+          await enforceConversationItemCapturePolicy({
+            actor,
+            item,
+            client,
+            resolveCapturePolicy: options.resolveCapturePolicy
+          });
+          await client.query(
+            "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [
+              `conversation-item:${ownerUserId ?? "anonymous"}:${visibility}:${canonicalItemKey}`
+            ]
+          );
+        }
 
         const replayRows =
           await client.query<ExistingConversationItemObservationRow>(

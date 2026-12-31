@@ -155,7 +155,8 @@ export const startClaudeTranscriptWatcher = (
           signal: ClaudeTranscriptWatcherSignal;
           target?: string;
         }> = [];
-        for (const name of await readdir(directory)) {
+        // Process queued Stops before the coalesced wake (including SessionEnd).
+        for (const name of (await readdir(directory)).sort()) {
           if (!name.endsWith(".json")) continue;
           const target = path.join(directory, name);
           try {

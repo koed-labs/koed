@@ -9,6 +9,8 @@ import {
   resolveAiClientSourceAdapter,
   codexCanonicalConversationItemKey,
   metadataWithStorageSanitization,
+  RAW_CONVERSATION_JSON_LIMITS,
+  withinConversationJsonLimits,
   RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_BYTES,
   RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_COUNT,
   rawConversationTransportChunkGroupId,
@@ -192,36 +194,6 @@ const withoutClientClassificationOverrides = (
       ([key]) => !serverAuthoritativeMetadataKeys.has(key)
     )
   );
-
-const jsonShape = (
-  value: unknown
-): { bytes: number; depth: number; entries: number } => {
-  const serialized = JSON.stringify(value);
-  const stack: Array<{ value: unknown; depth: number }> = [{ value, depth: 1 }];
-  let depth = 0;
-  let entries = 0;
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    depth = Math.max(depth, current.depth);
-    if (Array.isArray(current.value)) {
-      entries += current.value.length;
-      for (const child of current.value) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-    } else if (current.value && typeof current.value === "object") {
-      const fields = Object.values(current.value as Record<string, unknown>);
-      entries += fields.length;
-      for (const child of fields) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-    }
-  }
-  return {
-    bytes: Buffer.byteLength(serialized ?? "null", "utf8"),
-    depth,
-    entries
-  };
-};
 
 const conversationItemSchema = z
   .object({
@@ -592,19 +564,19 @@ const conversationItemSchema = z
         path: ["metadata", "sourceChunkCount"]
       });
     }
-    for (const [field, value, maxBytes, maxDepth, maxEntries] of [
-      ["rawJson", item.rawJson, 2_000_000, 64, 50_000],
-      ["metadata", item.metadata, 262_144, 32, 4_096]
-    ] as const) {
-      const shape = jsonShape(value);
-      if (shape.bytes > maxBytes) {
+    for (const field of ["rawJson", "metadata"] as const) {
+      const value = item[field];
+      const { maxBytes } = RAW_CONVERSATION_JSON_LIMITS[field];
+      if (
+        Buffer.byteLength(JSON.stringify(value) ?? "null", "utf8") > maxBytes
+      ) {
         context.addIssue({
           code: "custom",
           message: `${field} exceeds ${maxBytes} UTF-8 bytes`,
           path: [field]
         });
       }
-      if (shape.depth > maxDepth || shape.entries > maxEntries) {
+      if (!withinConversationJsonLimits(field, value)) {
         context.addIssue({
           code: "custom",
           message: `${field} structure is too deep or complex`,

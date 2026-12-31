@@ -601,6 +601,7 @@ const processAntigravitySource = async (
           source
         };
         const { parserState } = parseAntigravityTranscriptSegment({
+          stateOnly: true,
           ...turnInput,
           absoluteStartOffset: observedTurn.startOffset,
           lineIndexOffset: 0,

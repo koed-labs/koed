@@ -1,3 +1,4 @@
+import { antigravityTranscriptTools } from "./antigravity-transcript-tools.js";
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -201,7 +202,8 @@ export const createAntigravityHistoricalProviderAdapter = ({
                 file,
                 stat.size,
                 (record) =>
-                  parseAntigravityTranscriptMessage(record)?.eventTime,
+                  parseAntigravityTranscriptMessage(record)?.eventTime ??
+                  antigravityTranscriptTools(record)?.eventTime,
                 { allowPartialTail: true, maximumScanBytes: 16 * 1024 * 1024 }
               );
           if (!latestActivityAt) continue;
@@ -637,14 +639,16 @@ export const createAntigravityHistoricalProviderAdapter = ({
         const segment = journalSegments.parse(page.segments)[0];
         if (
           !segment ||
-          segment.sourceStartOffset !== record.historicalCursorOffset ||
+          segment.sourceStartOffset > record.historicalCursorOffset ||
+          segment.sourceEndOffset <= record.historicalCursorOffset ||
           segment.sourceEndOffset > record.registrationFrontierOffset
         )
           throw new Error("antigravity_historical_journal_segment_missing");
         requireConsent();
         await client.ingestHistoricalImportBatch(record.id, {
           kind: "journal_range",
-          expectedSourceOffset: segment.sourceStartOffset,
+          antigravityPage: true,
+          expectedSourceOffset: record.historicalCursorOffset,
           sourceOffset: segment.sourceEndOffset,
           segmentIndex: segment.segmentIndex,
           lastVerifiedDigest: segment.plaintextDigest,

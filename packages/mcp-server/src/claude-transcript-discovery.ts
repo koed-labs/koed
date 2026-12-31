@@ -8,6 +8,10 @@ import { newlineTerminatedTranscriptBoundary } from "./codex-transcript-journal.
 import { claudeTranscriptRecordTimestamp } from "./claude-transcript-parser.js";
 import type { ClaudeTranscriptWatcherSignal } from "./claude-transcript-watcher-signal.js";
 import type { ClaudeWatcherState } from "./claude-transcript-types.js";
+import {
+  claudeEnvelope,
+  type ClaudeEnvelope
+} from "./transcript-observations.js";
 import { readCompleteTranscriptRecords } from "./transcript-activity.js";
 
 const componentCursorKey = (sessionId: string, componentId: string): string =>
@@ -15,6 +19,8 @@ const componentCursorKey = (sessionId: string, componentId: string): string =>
 
 export interface ClaudeTranscriptIndex {
   timestamps: Map<string, string>;
+  userPositions: Map<string, { offset: number; line: number }>;
+  envelopes: Map<string, ClaudeEnvelope>;
   hasUnterminatedTail: boolean;
   pendingMessageId: string | null;
   activationOffset: number;
@@ -48,6 +54,8 @@ export const transcriptIndex = async (
   activatedAt: string
 ): Promise<ClaudeTranscriptIndex> => {
   const timestamps = new Map<string, string>();
+  const userPositions = new Map<string, { offset: number; line: number }>();
+  const envelopes = new Map<string, ClaudeEnvelope>();
   const activation = Date.parse(activatedAt);
   let activationOffset = -1;
   let activationLine = -1;
@@ -67,6 +75,8 @@ export const transcriptIndex = async (
   if (completeBoundary === 0) {
     return {
       timestamps,
+      userPositions,
+      envelopes,
       hasUnterminatedTail,
       pendingMessageId,
       activationOffset: 0,
@@ -92,6 +102,20 @@ export const transcriptIndex = async (
       ) {
         const timestamp = new Date(entry.timestamp).toISOString();
         timestamps.set(entry.uuid, timestamp);
+        if (entry.type === "user")
+          userPositions.set(entry.uuid, {
+            offset: byteOffset,
+            line: lineNumber
+          });
+        if (entry.toolUseResult || entry.isApiErrorMessage === true) {
+          const detail = claudeEnvelope(entry);
+          if (
+            detail.apiError ||
+            detail.interrupted ||
+            detail.exitCode !== undefined
+          )
+            envelopes.set(entry.uuid, detail);
+        }
         if (activationOffset < 0 && Date.parse(timestamp) >= activation) {
           activationOffset = byteOffset;
           activationLine = lineNumber;
@@ -108,6 +132,8 @@ export const transcriptIndex = async (
   }
   return {
     timestamps,
+    userPositions,
+    envelopes,
     hasUnterminatedTail,
     pendingMessageId,
     activationOffset: Math.max(0, activationOffset),

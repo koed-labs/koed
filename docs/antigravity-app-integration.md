@@ -46,6 +46,12 @@ Conversation in a new signed journal generation.
 App and Koed running on different operating systems, and the standalone
 Antigravity IDE, are not supported by this setup.
 
+For eligible live and imported turns, Koed saves supported tool calls and
+results in Personal Memory. Tool arguments and output can include commands
+and file contents. The Conversation shows tools collapsed. [Short previews](raw-ingestion-projection.md#personal-tool-activity)
+are searchable. The separate Team source export still contains only visible
+messages.
+
 New local connections allow Historical Import from your regular profile by
 default. In Desktop setup, Historical Import waits for you to confirm the range.
 The range you choose during setup or in **Settings → History** applies

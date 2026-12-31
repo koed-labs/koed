@@ -60,17 +60,64 @@ async function fixture(installation: GrokBuildInstallation) {
 
 describe.each(["cli", "desktop"] as const)("Grok Build %s", (installation) => {
   const desktop = installation === "desktop";
-  it("returns only the exact User text and final reply", () => {
+  it("keeps exact messages and structured calls without intermediate prose", () => {
     const literal =
       "\n<timestamp>now</timestamp>\n<user_query>\n🐝\n</user_query>\n";
     const bytes = exampleTurn(desktop, literal);
     expect(parseGrokBuildTurn(installation, bytes)).toEqual({
       prompt: literal,
       answer: reply,
+      tools: [
+        {
+          line: 1,
+          block: 1,
+          name: "test_fact",
+          value: { detail: "tool only" },
+          kind: "call"
+        }
+      ],
       digest: grokBuildDigest(bytes),
       lines: desktop ? 4 : 3
     });
   });
+  it.each(
+    [
+      [{ id: "" }],
+      [{ id: 7 }],
+      [{ id: "x".repeat(513) }],
+      [{ name: "bad heading" }],
+      [{ id: "same" }, { id: "same" }]
+    ].map((parts) => ({ parts }))
+  )(
+    "preserves completed messages with unusable tool metadata %j",
+    ({ parts }) => {
+      const bytes = jsonl(
+        userRecord(desktop),
+        {
+          role: "assistant",
+          message: {
+            content: [
+              { type: "text", text: "intermediate" },
+              ...parts.map((part) => ({
+                type: "tool_use",
+                name: "lookup",
+                input: {},
+                ...part
+              }))
+            ]
+          }
+        },
+        assistantRecord(reply),
+        ...(desktop ? [ended] : [])
+      );
+      expect(parseGrokBuildTurn(installation, bytes)).toMatchObject({
+        prompt,
+        answer: reply,
+        tools: []
+      });
+    }
+  );
+
   it("rejects partial, invalid, oversized and mixed ranges", () => {
     const bytes = exampleTurn(desktop);
     const invalidUtf8 = Buffer.from(bytes);

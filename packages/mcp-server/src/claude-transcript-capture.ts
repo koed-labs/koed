@@ -5,6 +5,7 @@ import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { MemoryApiClient } from "./index.js";
 import {
   adaptMessages,
+  currentClaudeTurn,
   isHumanUserMessage,
   turnBoundaryControl
 } from "./claude-transcript-adapter.js";
@@ -144,6 +145,8 @@ export const processClaudeTranscriptSignal = async (
           capturedSessionId,
           cwd: signal.cwd,
           timestamps: index.timestamps,
+          envelopes: index.envelopes,
+          managed: options.managedProjection !== undefined,
           observedAt: signal.observedAt ?? new Date().toISOString(),
           minimumMessageIndex: cursor,
           ...(cursor === 0 ? { activationTime: activation } : {}),
@@ -166,14 +169,33 @@ export const processClaudeTranscriptSignal = async (
   const mainArtifact =
     artifacts.find((artifact) => artifact.sourceComponentId === "main") ??
     artifacts[0];
-  const currentTurn = [...mainMessages]
-    .reverse()
-    .find(isHumanUserMessage)?.uuid;
+  // A Stop may precede the final flush. Include trailing assistant and tool
+  // records, but never cross a later human request, even after a restart.
+  const nextRequest = signal.boundaryHook
+    ? mainMessages.findIndex((message) => {
+        const position = mainIndex.userPositions.get(message.uuid);
+        if (!position) return false;
+        const later =
+          signal.boundaryOffset !== undefined
+            ? position.offset >= signal.boundaryOffset
+            : Date.parse(mainIndex.timestamps.get(message.uuid)!) >
+              Date.parse(signal.observedAt ?? "");
+        return later && isHumanUserMessage(message);
+      })
+    : -1;
+  const frontier =
+    nextRequest < 0
+      ? undefined
+      : mainIndex.userPositions.get(mainMessages[nextRequest]!.uuid);
+  const completedMessages =
+    nextRequest < 0 ? mainMessages : mainMessages.slice(0, nextRequest);
+  const currentTurn = currentClaudeTurn(completedMessages, mainIndex.envelopes);
   if (
     !waitingForNewline &&
     capturedSessionId &&
     currentTurn &&
     mainArtifact &&
+    (!frontier || frontier.offset > mainArtifact.journalStartOffset) &&
     (signal.turnBoundary === true ||
       ["Stop", "StopFailure", "SessionEnd"].includes(
         signal.hookEventName ?? ""
@@ -183,10 +205,11 @@ export const processClaudeTranscriptSignal = async (
       turnBoundaryControl({
         signal,
         capturedSessionId,
-        externalTurnId: currentTurn,
-        frontierOffset: mainArtifact.providerCursorOffset,
-        frontierLine: mainArtifact.providerCursorLine,
-        sourceSequence: mainMessages.length * 1_000 + 999
+        externalTurnId: currentTurn.id,
+        frontierOffset: frontier?.offset ?? mainArtifact.providerCursorOffset,
+        frontierLine: frontier?.line ?? mainArtifact.providerCursorLine,
+        sourceSequence: completedMessages.length * 1_000 - 1,
+        nativeOutcome: currentTurn.outcome
       })
     );
   }

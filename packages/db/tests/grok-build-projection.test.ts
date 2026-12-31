@@ -28,8 +28,50 @@ describe.skipIf(!databaseUrl)("Grok Build live sources", () => {
   const pool = createDbPool({ connectionString: databaseUrl });
   beforeAll(() => runDbMigrations(pool), 60_000);
   afterAll(() => pool.end());
+  it("inserts a full 1,000-item Grok Build turn in a single transaction", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: randomUUID() + "@example.test"
+    });
+    const actor = { userId: owner.id };
+    const externalSessionId = randomUUID();
+    const captured = await repo.createCapturedSession(actor, {
+      externalSessionId,
+      captureMethod: "api",
+      sourceKind: "grok-build-cli",
+      sourceRuntime: "grok-build-cli"
+    });
+    const turn = parseGrokBuildTurn("cli", exampleTurn(false))!;
+    const items = grokBuildItems({
+      installation: "cli",
+      sessionId: captured.id,
+      externalSessionId,
+      turnId: first,
+      sourceFingerprint: "1".repeat(64),
+      observedAt: new Date().toISOString(),
+      lineIndexOffset: 0,
+      turn: {
+        ...turn,
+        tools: Array.from({ length: 998 }, (_, block) => ({
+          ...turn.tools[0]!,
+          block
+        }))
+      }
+    });
+    const saved = await repo.createConversationItems(actor, {
+      items,
+      atomicTurn: true
+    });
+    expect(saved).toHaveLength(1000);
+    const result = await pool.query<{ transactions: number }>(
+      "select count(distinct xmin::text)::int as transactions from conversation_item_observations where session_id=$1",
+      [captured.id]
+    );
+    expect(result.rows[0]?.transactions).toBe(1);
+  }, 30000);
+
   it.each(["cli", "desktop"] as const)(
-    "keeps %s local and projects only the two messages once",
+    "keeps %s local and projects the request and agent turn with tools once",
     async (installation) => {
       const source = grokBuildSourceAdapters[installation];
       expect(isSupportedAiClientSourceAdapter(source)).toBe(false);
@@ -129,11 +171,38 @@ describe.skipIf(!databaseUrl)("Grok Build live sources", () => {
         threadId: externalSessionId,
         includeContent: true
       });
-      expect(events).toHaveLength(2);
-      expect(events.map((event) => event.content).sort()).toEqual(
+      expect(events).toHaveLength(3);
+      const messages = events.filter((e) => e.actor !== "tool");
+      expect(messages).toHaveLength(2);
+      expect(events.find((e) => e.actor === "tool")?.content).toContain(
+        "test_fact"
+      );
+      expect(messages.map((event) => event.content).sort()).toEqual(
         [prompt, reply].sort()
       );
-      for (const event of events)
+      const memory = await pool.query<{ body: string }>(
+        "select payload->>'content' as body from memory_events where session_id=$1 and payload->>'actor'='agent' and include_in_lcm and include_in_embedding",
+        [captured.id]
+      );
+      expect(memory.rows).toHaveLength(1);
+      const agent = memory.rows[0]?.body;
+      expect(agent).toContain("Tool call: test_fact");
+      expect(agent).toContain("tool only");
+      expect(agent).not.toContain("Intermediate update");
+      expect(agent).toContain(reply);
+      const tools = await pool.query(
+        "select tool_name,tool_input,tool_response,presentation_mode from tool_events where session_id=$1",
+        [captured.id]
+      );
+      expect(tools.rows).toEqual([
+        {
+          tool_name: "test_fact",
+          tool_input: { detail: "tool only" },
+          tool_response: null,
+          presentation_mode: "collapsed"
+        }
+      ]);
+      for (const event of messages)
         expect(event).toMatchObject({
           sourceRuntime: source.sourceRuntime,
           metadata: { providerTurnId: first }

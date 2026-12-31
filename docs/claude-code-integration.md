@@ -183,8 +183,12 @@ setup subprocesses receive a strict system/profile environment allowlist; Koed
 service secrets and provider credential environment variables are not passed
 through.
 
-The watcher coalesces transcript filesystem writes and lifecycle signals for a
-short quiet period before reading the source frontier. This prevents a Stop or
+The watcher coalesces transcript filesystem writes and ordinary lifecycle
+signals for a short quiet period before reading the source frontier. Each
+Stop and StopFailure waits separately for the watcher, so a new prompt
+cannot replace an unprocessed completion. The Capture Hook records the
+transcript file size when available. The watcher uses it to keep the
+completion before the next human request. This prevents a Stop or
 SessionEnd signal from sealing a turn before Claude Code has flushed its final
 assistant record. Configure the bounded quiet period with
 `MEMORY_CLAUDE_TRANSCRIPT_DEBOUNCE_MS` when filesystem behavior requires it.

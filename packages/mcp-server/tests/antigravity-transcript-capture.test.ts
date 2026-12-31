@@ -789,7 +789,11 @@ describe.skipIf(process.platform === "win32")(
               ),
               ingestHistoricalImportBatch: vi.fn(
                 async (_id: string, input: { sourceOffset: number }) => {
-                  source!.historicalCursorOffset = input.sourceOffset;
+                  // Simulate an expanded page ending inside the signed segment.
+                  source!.historicalCursorOffset =
+                    source!.historicalCursorOffset === 0
+                      ? Buffer.byteLength(older)
+                      : input.sourceOffset;
                   return {};
                 }
               )
@@ -949,17 +953,21 @@ describe.skipIf(process.platform === "win32")(
                 antigravityHistoryConsentId: consentId
               })
             );
+            const page = {
+              kind: "journal_range",
+              antigravityPage: true,
+              sourceOffset: olderBytes,
+              antigravityHistoryConsentId: consentId
+            };
             expect(
-              historical.ingestHistoricalImportBatch
-            ).toHaveBeenCalledExactlyOnceWith(
-              sourceId,
-              expect.objectContaining({
-                kind: "journal_range",
-                expectedSourceOffset: 0,
-                sourceOffset: olderBytes,
-                antigravityHistoryConsentId: consentId
-              })
-            );
+              historical.ingestHistoricalImportBatch.mock.calls
+            ).toMatchObject([
+              [sourceId, { ...page, expectedSourceOffset: 0 }],
+              [
+                sourceId,
+                { ...page, expectedSourceOffset: Buffer.byteLength(older) }
+              ]
+            ]);
             expect(
               historical.createHistoricalImportSource
             ).toHaveBeenCalledExactlyOnceWith(
@@ -1034,7 +1042,7 @@ describe.skipIf(process.platform === "win32")(
             });
             expect(
               historical.ingestHistoricalImportBatch
-            ).toHaveBeenCalledOnce();
+            ).toHaveBeenCalledTimes(2);
             expect(retained()).toBe(
               journalBeforeImport +
                 older +

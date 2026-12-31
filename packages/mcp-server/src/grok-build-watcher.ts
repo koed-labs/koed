@@ -117,7 +117,7 @@ export async function drainGrokBuildInbox(
               continue;
             }
           }
-          inbox.acknowledge(turnId);
+          inbox.acknowledge(turnId, "incomplete");
           onError();
           continue;
         }

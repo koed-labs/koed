@@ -85,6 +85,12 @@ Git Anchor for grouping, when that Folder matches the native session list.
 Koed does not infer an original identity for an older Conversation from the
 current filesystem.
 
+For eligible live and imported turns, Koed saves supported tool calls and
+results in Personal Memory. Tool arguments and output can include commands
+and file contents. The Conversation shows tools collapsed. [Short previews](raw-ingestion-projection.md#personal-tool-activity)
+are searchable. The separate Team source export still contains only visible
+messages.
+
 ## Historical Import
 
 New local connections allow Historical Import from your regular Antigravity

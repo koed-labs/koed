@@ -1328,6 +1328,35 @@ export const memoryEmbedQueueName = "memory-embed";
 export const lcmCompactQueueName = "lcm-compact";
 export const lcmEmbedQueueName = "lcm-embed";
 
+export const RAW_CONVERSATION_JSON_LIMITS = {
+  rawJson: { maxBytes: 2_000_000, maxDepth: 64, maxEntries: 50_000 },
+  metadata: { maxBytes: 262_144, maxDepth: 32, maxEntries: 4_096 }
+} as const;
+
+// The wire format can exceed the API's structural limits long before the
+// byte limit. Check without recursively walking an unbounded source tree.
+export function withinConversationJsonLimits(
+  field: keyof typeof RAW_CONVERSATION_JSON_LIMITS,
+  value: unknown
+): boolean {
+  const { maxDepth, maxEntries } = RAW_CONVERSATION_JSON_LIMITS[field];
+  const stack = [{ value, depth: 1 }];
+  let entries = 0;
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (current.depth > maxDepth) return false;
+    if (!current.value || typeof current.value !== "object") continue;
+    const children = Array.isArray(current.value)
+      ? current.value
+      : Object.values(current.value);
+    entries += children.length;
+    if (entries > maxEntries) return false;
+    for (const child of children)
+      stack.push({ value: child, depth: current.depth + 1 });
+  }
+  return true;
+}
+
 export const RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_BYTES = 256 * 1024;
 export const RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_COUNT = 64;
 export const RAW_CONVERSATION_LOGICAL_ITEM_MAX_BYTES =

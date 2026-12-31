@@ -6,6 +6,8 @@ import {
   canonicalConversationItemKey
 } from "@koed-labs/shared";
 import { z } from "zod";
+import { antigravityTranscriptTools } from "./antigravity-transcript-tools.js";
+import { transcriptToolFields } from "./transcript-tool.js";
 import { parseAntigravityTranscriptMessage } from "./antigravity-transcript.js";
 import type { RawConversationItemRequest } from "./conversation-source-types.js";
 
@@ -22,6 +24,9 @@ const parserStateSchema = z
 const terminalStepSchema = z.object({
   step_index: stepIndex,
   created_at: z.iso.datetime({ offset: true }),
+  type: z.string().optional(),
+  source: z.string().optional(),
+  tool_calls: z.unknown().optional(),
   status: z.enum(["DONE", "ERROR", "CANCELED", "CANCELLED"])
 });
 
@@ -95,7 +100,22 @@ export const buildAntigravityTurnCompletion = (input: {
     projectionVersion: source.sourceAdapterVersion,
     metadata: {
       sourceRole: "system",
-      transcriptType: antigravityTurnCompletionEvent
+      transcriptType: antigravityTurnCompletionEvent,
+      // The signed Stop proves the boundary. Only a final model response
+      // proves success. A DONE request or tool step alone does not.
+      turnOutcome:
+        terminal.data.status === "ERROR"
+          ? "failed"
+          : terminal.data.status !== "DONE"
+            ? "cancelled"
+            : terminal.data.type === "PLANNER_RESPONSE" &&
+                terminal.data.source === "MODEL" &&
+                !(
+                  Array.isArray(terminal.data.tool_calls) &&
+                  terminal.data.tool_calls.length
+                )
+              ? "completed"
+              : "unknown"
     }
   };
 };
@@ -111,6 +131,10 @@ export interface AntigravityTranscriptSegmentInput {
   captureNotBeforeMs?: number;
   prior?: unknown;
   maximumItems?: number;
+  /** Completion verification checks the same steps without creating Personal items. */
+  stateOnly?: boolean;
+  /** Stop on a complete record boundary when the next step would overflow. */
+  allowPartialPage?: boolean;
 }
 
 export interface AntigravityTranscriptSegmentResult {
@@ -129,7 +153,9 @@ export const parseAntigravityTranscriptSegment = ({
   source = antigravityCliSourceAdapter,
   captureNotBeforeMs,
   prior,
-  maximumItems
+  maximumItems,
+  stateOnly,
+  allowPartialPage
 }: AntigravityTranscriptSegmentInput): AntigravityTranscriptSegmentResult => {
   if (bytes.length > 0 && bytes.at(-1) !== 10)
     throw new Error("antigravity_transcript_segment_incomplete");
@@ -155,84 +181,132 @@ export const parseAntigravityTranscriptSegment = ({
   for (const [index, line] of lines.entries()) {
     const transcriptByteOffset = absoluteStartOffset + relativeOffset;
     relativeOffset = sourceBytes.indexOf(10, relativeOffset) + 1;
-    const message = parseAntigravityTranscriptMessage(JSON.parse(line));
-    if (!message) continue;
+    const record: unknown = JSON.parse(line);
+    const message = parseAntigravityTranscriptMessage(record);
+    const activity =
+      stateOnly && message
+        ? undefined
+        : antigravityTranscriptTools(record, stateOnly);
+    const step = message ?? activity;
+    if (!step) continue;
     if (
       captureNotBeforeMs !== undefined &&
-      Date.parse(message.eventTime) <= captureNotBeforeMs
+      Date.parse(step.eventTime) <= captureNotBeforeMs
     ) {
       delete state.userStepIndex;
       continue;
     }
     if (
       state.lastStepIndex !== undefined &&
-      message.stepIndex <= state.lastStepIndex
+      step.stepIndex <= state.lastStepIndex
     ) {
       throw new Error("antigravity_transcript_semantic_steps_not_in_order");
     }
-    state.lastStepIndex = message.stepIndex;
-    if (message.actor === "user") state.userStepIndex = message.stepIndex;
-    // At a consent boundary do not capture a reply to an excluded request.
-    if (state.userStepIndex === undefined) continue;
-    if (maximumItems !== undefined && items.length >= maximumItems)
-      throw new Error("antigravity_transcript_too_many_items");
-
     const sourceLineNumber = lineIndexOffset + index;
+    const toolCount = activity?.tools.length ?? 0;
+    const count = Number(Boolean(message)) + toolCount;
+    // A single native record cannot be split across cursors. Preserve its
+    // visible message and leave an unrepresentable tool group in the journal.
+    const omitTools =
+      allowPartialPage && maximumItems !== undefined && count > maximumItems;
+    const emitted = omitTools ? Number(Boolean(message)) : count;
+    if (
+      allowPartialPage &&
+      maximumItems !== undefined &&
+      items.length + emitted > maximumItems
+    ) {
+      return {
+        items,
+        checkpoint: {
+          offset: transcriptByteOffset,
+          lineCount: sourceLineNumber
+        },
+        parserState: state
+      };
+    }
+    state.lastStepIndex = step.stepIndex;
+    if (message?.actor === "user") state.userStepIndex = step.stepIndex;
+    // At a consent boundary do not capture a reply to an excluded request.
+    if (stateOnly || state.userStepIndex === undefined) continue;
     const externalTurnId = `step:${state.userStepIndex}`;
-    const externalItemId = `step:${message.stepIndex}`;
-    const transcriptType =
-      message.actor === "user" ? "user_message" : "agent_message";
-    const rawJson = {
-      type: transcriptType,
-      role: message.actor,
-      stepIndex: message.stepIndex,
-      text: message.text,
-      ...(message.model ? { model: message.model } : {})
-    };
-    items.push({
-      sessionId: capturedSessionId,
-      sourceKind,
-      sourceAdapterVersion,
-      sourceTransport: "transcript",
-      externalSessionId,
-      externalThreadId: externalSessionId,
-      externalTurnId,
-      externalItemId,
-      canonicalStableItemId: externalItemId,
-      canonicalItemKey: canonicalConversationItemKey({
-        provider: sourceKind,
+    const parts = [
+      ...(message ? [message] : []),
+      ...(omitTools ? [] : (activity?.tools ?? []))
+    ];
+    for (const [blockIndex, part] of parts.entries()) {
+      if (maximumItems !== undefined && items.length >= maximumItems)
+        throw new Error("antigravity_transcript_too_many_items");
+      const block =
+        "kind" in part
+          ? transcriptToolFields(part, externalTurnId, blockIndex)
+          : {
+              component: "message",
+              text: part.text,
+              raw: {
+                type: part.actor === "user" ? "user_message" : "agent_message",
+                role: part.actor,
+                stepIndex: part.stepIndex,
+                text: part.text,
+                ...(part.model ? { model: part.model } : {})
+              },
+              metadata: {
+                ...(part.model ? { modelIdentity: part.model } : {}),
+                ...(omitTools ? { omittedToolItems: toolCount } : {})
+              }
+            };
+      const {
+        component,
+        raw: { type: transcriptType, role: actor }
+      } = block;
+      const externalItemId =
+        `step:${step.stepIndex}` +
+        (component === "message" ? "" : `:${component}:${blockIndex}`);
+      const rawJson = { ...block.raw, stepIndex: step.stepIndex };
+      items.push({
+        sessionId: capturedSessionId,
+        sourceKind,
+        sourceAdapterVersion,
+        sourceTransport: "transcript",
+        externalSessionId,
         externalThreadId: externalSessionId,
         externalTurnId,
-        stableItemId: externalItemId,
-        component: "message"
-      }),
-      sourceRecordType: transcriptType,
-      sourceEventType: transcriptType,
-      sourceLineNumber,
-      sourceSequence: message.stepIndex,
-      eventTime: message.eventTime,
-      observedAt: message.eventTime,
-      rawJson,
-      rawText: message.text,
-      sourceHash: createHash("sha256")
-        .update(JSON.stringify(rawJson))
-        .digest("hex"),
-      idempotencyKey: `${sourceRuntime}:${externalSessionId}:${externalItemId}`,
-      observationKind: "reconciliation",
-      observationComponent: "message",
-      projectionStatus: "pending",
-      projectionVersion: sourceAdapterVersion,
-      metadata: {
-        actor: message.actor,
-        transcriptType,
-        transcriptItemDiscriminator: externalItemId,
-        transcriptByteOffset,
-        transcriptSourceLineNumber: sourceLineNumber,
-        sourceRuntime,
-        sourceFingerprint,
-        ...(message.model ? { modelIdentity: message.model } : {})
-      }
-    });
+        externalItemId,
+        canonicalStableItemId: externalItemId,
+        canonicalItemKey: canonicalConversationItemKey({
+          provider: sourceKind,
+          externalThreadId: externalSessionId,
+          externalTurnId,
+          stableItemId: externalItemId,
+          component
+        }),
+        sourceRecordType: transcriptType,
+        sourceEventType: transcriptType,
+        sourceLineNumber,
+        sourceSequence: step.stepIndex,
+        eventTime: step.eventTime,
+        observedAt: step.eventTime,
+        rawJson,
+        rawText: block.text,
+        sourceHash: createHash("sha256")
+          .update(JSON.stringify(rawJson))
+          .digest("hex"),
+        idempotencyKey: `${sourceRuntime}:${externalSessionId}:${externalItemId}`,
+        observationKind: "reconciliation",
+        observationComponent: component,
+        projectionStatus: "pending",
+        projectionVersion: sourceAdapterVersion,
+        metadata: {
+          actor,
+          ...block.metadata,
+          transcriptType,
+          transcriptItemDiscriminator: externalItemId,
+          transcriptByteOffset,
+          transcriptSourceLineNumber: sourceLineNumber,
+          sourceRuntime,
+          sourceFingerprint
+        }
+      });
+    }
   }
   return {
     items,
@@ -281,6 +355,7 @@ export const buildAntigravityHistoricalJournalRange = (
       projectionVersion: item.projectionVersion,
       metadata: item.metadata
     })),
+    pageEndOffset: parsed.checkpoint.offset,
     sourceLine: parsed.checkpoint.lineCount,
     parserState: {
       antigravityLastStepIndex: parsed.parserState.lastStepIndex,

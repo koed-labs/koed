@@ -221,6 +221,40 @@ no Folders gives different evidence from a client that omits Folder information.
 4. Before each write, make sure that the connection still permits Capture.
 5. Before each write, apply the Capture Policy and any Capture Pause to the Conversation and every applicable Folder.
 
+### Capture tool activity with the turn
+
+Follow the [Codex transcript adapter](../packages/mcp-server/src/codex-transcript-parser.ts).
+The same connection consent, Capture Policy and Capture Pause cover messages
+and tool activity. A separate tool Capture setting is unnecessary. Native
+permission to **run** a tool stays with the AI Client. Keep tool arguments
+and results out of hook signals and diagnostics.
+
+For each installation, inspect the native transcript for a successful command,
+a failed command followed by a successful reply, and a cancelled turn.
+Record which fields are present and which are missing.
+
+| Native evidence | What Koed should keep                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| A tool call     | Its name, arguments and native call ID when available. Use the source position to distinguish calls even when the same tool runs twice. |
+| A tool result   | The reported output, exit code and status. Match it to the call within the same Conversation and turn. Leave missing values unknown.    |
+| A turn ending   | Record the outcome separately. A failed command can be followed by a successful turn.                                                   |
+
+Keep the eligible original data in the journal. Give each supported tool
+record its own canonical item and collapsed tool renderer. Add explicit
+Projection and presentation rules for each source adapter. Include compact
+tool text in the agent turn for retrieval, embeddings and LCM. Use the
+[shared display limits](../packages/mcp-server/src/transcript-tool.ts) of
+800 characters for input and 1,200 for output. A shortened preview can
+still contain secrets. Tell Users that commands, file contents and output
+can become searchable. Keep internal reasoning, approval activity and
+unidentified provider data out of Memory. Review Team sharing separately.
+
+Test live Capture, replay and Historical Import with the same fixtures.
+Check that each tool appears once in order, that only the preview enters
+the searchable turn, and that the full value remains available in the
+authorized tool view. Repeat with Capture paused and with a denied Folder.
+Verify that a later successful turn cannot recover excluded tool data.
+
 ### Save the records
 
 The live cursor marks the last position Koed processed successfully.
@@ -506,6 +540,7 @@ only clients that offer a particular feature.
 
 - [ ] Update the [README](../README.md) introduction, **Supported AI Clients** badge and [feature descriptions](../README.md#features). Add the setup command or Desktop steps and a guide link to [Connect an AI Client](../README.md#connect-an-ai-client).
 - [ ] Write a client guide and link it from [Running Koed](running-koed.md). Cover installation, permissions, troubleshooting, Repair and Disconnect. For each installation, list supported platforms, tested versions and any known minimum version.
+- [ ] Document [tool Capture](#capture-tool-activity-with-the-turn) for each installation, including missing fields, size limits and any differences between live Capture and Historical Import.
 - [ ] Check [configuration](configuration.md), [Desktop settings](desktop-settings.md) and [Memory Model settings](local-memory-agent-settings.md). Document profile locations, shared settings, history defaults and available model options where they apply.
 - [ ] Update the [source contract](raw-ingestion-projection.md), [service sequence](service-sequence-overview.md), [Project Recall guide](personal-project-recall.md) and any affected protocols. Explain how Capture, Historical Import and Recall work and where their limits differ by installation.
 - [ ] Review [Current Product Boundaries](../AGENTS.md#current-product-boundaries). Check that the supported clients, platforms and preview limits agree with the user guides.

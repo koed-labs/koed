@@ -150,7 +150,7 @@ describe.each(["cli", "desktop"] as const)(
         grokBuildSignals(home, current, () => current).completed()
       ).toEqual([]);
     });
-    it.each(["failed", "reordered"])(
+    it.each(["failed", "cancelled", "reordered"])(
       "discards %s requests even if a successful Stop follows",
       async (reason) => {
         const { registration, events, append } = await fixture(installation);
@@ -162,7 +162,24 @@ describe.each(["cli", "desktop"] as const)(
         const { request, complete, failure } = events();
         if (reason === "reordered") await inbox.observe(complete);
         await inbox.observe(request);
-        if (reason === "failed") await inbox.observe(failure);
+        if (reason !== "reordered") {
+          const event =
+            reason === "failed"
+              ? failure
+              : { ...complete, reason: "cancelled", status: "cancelled" };
+          await inbox.observe(event);
+          await inbox.observe(event);
+        }
+        const reopened = grokBuildSignals(
+          registration.profile,
+          registration,
+          () => registration
+        );
+        expect(reopened.skipped()).toEqual({
+          failed: reason === "failed" ? 1 : 0,
+          cancelled: reason === "cancelled" ? 1 : 0,
+          incomplete: 0
+        });
         await append();
         await inbox.observe(complete);
         expect(inbox.completed()).toEqual([]);

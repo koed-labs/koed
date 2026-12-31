@@ -39,6 +39,7 @@ export async function captureManagedPiTurn(input: {
   }
   const state = {
     version: 1 as const,
+    managedProjection: true,
     activatedAt: new Date().toISOString(),
     baselines: { [transcriptPath]: 0 }
   };

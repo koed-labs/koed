@@ -454,3 +454,27 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     expect(items.every((item) => item.canonicalItemKey)).toBe(true);
   });
 });
+
+it.each([false, true])(
+  "preserves Codex terminal outcomes with stable response preference %s",
+  (preferStableResponseItems) => {
+    for (const [type, reason, outcome] of [
+      ["task_complete", undefined, "completed"],
+      ["turn_aborted", "interrupted", "cancelled"],
+      ["turn_aborted", "error", "failed"],
+      ["turn_aborted", undefined, "unknown"]
+    ] as const) {
+      const items = buildCodexTranscriptConversationItems({
+        records: [{ ...record, payload: { type, reason, turn_id: "turn" } }],
+        sourceSessionId: "outcomes",
+        threadKind: "conversation",
+        sourceTransport: "transcript",
+        preferStableResponseItems
+      });
+      expect(items[0]).toMatchObject({
+        sourceEventType: type,
+        metadata: { turnOutcome: outcome }
+      });
+    }
+  }
+);

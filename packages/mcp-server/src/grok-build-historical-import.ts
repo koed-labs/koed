@@ -26,9 +26,16 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const prepared = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("skipped"),
-    diagnosticCode: z.literal("grok_history_invalid_timestamp").optional()
+    diagnosticCode: z
+      .enum(["grok_history_invalid_timestamp", "grok_history_incomplete_turn"])
+      .optional()
   }),
-  z.object({ status: z.literal("ready"), artifactId: z.uuid(), digest })
+  z.object({
+    status: z.literal("ready"),
+    artifactId: z.uuid(),
+    digest,
+    partial: z.literal(true).optional()
+  })
 ]);
 const source = z.object({
   id: z.uuid(),
@@ -91,6 +98,13 @@ export function createGrokBuildHistoricalProvider(
       const state = selection.adapterState;
       const waiting = { state: "waiting" as const, selection, runId };
       const progress = { state: "progress" as const, selection, runId };
+      const completed = () => ({
+        ...progress,
+        state: "completed" as const,
+        ...(state?.partial === true
+          ? { partial: true, diagnosticCode: "grok_history_incomplete_turn" }
+          : {})
+      });
       const skip = (diagnosticCode: string) => ({
         state: "skipped" as const,
         selection,
@@ -160,7 +174,11 @@ export function createGrokBuildHistoricalProvider(
           selection: {
             ...selection,
             artifactId: result.artifactId,
-            adapterState: { ...state, digest: result.digest }
+            adapterState: {
+              ...state,
+              digest: result.digest,
+              ...(result.partial ? { partial: true } : {})
+            }
           }
         };
       }
@@ -187,8 +205,7 @@ export function createGrokBuildHistoricalProvider(
       }
       requireGrant();
       progress.runId = record.runId;
-      if (record.state === "completed")
-        return { ...progress, state: "completed" };
+      if (record.state === "completed") return completed();
       if (
         record.state === "skipped" &&
         !historicalSourceExcludedByRange(record)
@@ -226,7 +243,7 @@ export function createGrokBuildHistoricalProvider(
         client,
         record
       );
-      if (completion.completed) return { ...progress, state: "completed" };
+      if (completion.completed) return completed();
       return {
         ...progress,
         state: "source_exhausted",

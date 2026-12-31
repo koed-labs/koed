@@ -6,6 +6,14 @@ import { canonicalConversationItemKey } from "@koed-labs/shared";
 import type { RawConversationItemRequest } from "./conversation-source-types.js";
 import type { ClaudeTranscriptWatcherSignal } from "./claude-transcript-watcher-signal.js";
 
+import {
+  claudeAssistantMetadata,
+  type ClaudeEnvelope,
+  type TranscriptOutcome,
+  claudeTurnOutcome,
+  toolResultMetadata
+} from "./transcript-observations.js";
+
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -143,6 +151,36 @@ const canonicalKey = (input: {
     component: input.component
   });
 
+// The last assistant record may already have been ingested on a previous
+// wake. Resolve its outcome within the most recent user turn only.
+export function currentClaudeTurn(
+  messages: SessionMessage[],
+  envelopes: Map<string, ClaudeEnvelope>
+) {
+  let assistant: SessionMessage | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (isHumanUserMessage(message))
+      return {
+        id: message.uuid,
+        outcome: assistant
+          ? claudeTurnOutcome(
+              record(assistant.message),
+              envelopes.get(assistant.uuid)?.apiError === true
+            )
+          : undefined
+      };
+    if (
+      !assistant &&
+      message.type === "assistant" &&
+      !message.parent_agent_id &&
+      !message.parent_tool_use_id
+    )
+      assistant = message;
+  }
+  return undefined;
+}
+
 export const turnBoundaryControl = (input: {
   signal: ClaudeTranscriptWatcherSignal;
   capturedSessionId: string;
@@ -150,9 +188,11 @@ export const turnBoundaryControl = (input: {
   frontierOffset: number;
   frontierLine: number;
   sourceSequence: number;
+  nativeOutcome?: TranscriptOutcome;
 }): RawConversationItemRequest => {
   const stableItemId = `turn:${input.externalTurnId}:completed`;
   const eventTime = input.signal.observedAt ?? new Date().toISOString();
+  const boundary = input.signal.boundaryHook ?? input.signal.hookEventName;
   const rawJson = {
     type: "hook_signal",
     payload: {
@@ -198,6 +238,11 @@ export const turnBoundaryControl = (input: {
     metadata: {
       sourceEventTimeAccuracy: "source",
       semanticControl: "turn_completed",
+      turnOutcome:
+        boundary === "StopFailure"
+          ? "failed"
+          : (input.nativeOutcome ??
+            (boundary === "Stop" ? "completed" : "unknown")),
       sourceRuntime: "claude-code"
     }
   };
@@ -209,6 +254,8 @@ export const adaptMessages = (input: {
   capturedSessionId: string;
   cwd: string;
   timestamps: Map<string, string>;
+  envelopes?: Map<string, ClaudeEnvelope>;
+  managed?: boolean;
   observedAt: string;
   minimumMessageIndex: number;
   activationTime?: number;
@@ -232,6 +279,28 @@ export const adaptMessages = (input: {
     }
     const eventTime = sourceTimestamp;
     const blocks = adaptedBlocks(message);
+    const envelope = input.envelopes?.get(message.uuid);
+    const assistantMetadata =
+      !input.managed && message.type === "assistant"
+        ? claudeAssistantMetadata(
+            record(message.message),
+            message.uuid,
+            input.componentId,
+            input.componentId === "main" &&
+              !message.parent_agent_id &&
+              !message.parent_tool_use_id,
+            envelope?.apiError === true
+          )
+        : {};
+    if (!blocks.length && Object.keys(assistantMetadata).length) {
+      blocks.push({
+        actor: "system",
+        transcriptType: "response_metadata",
+        component: "control",
+        text: "",
+        raw: null
+      });
+    }
     const initiatingMainMessage =
       startsTurn &&
       input.componentId === "main" &&
@@ -270,7 +339,7 @@ export const adaptMessages = (input: {
         eventTime,
         observedAt: input.observedAt,
         rawJson,
-        rawText: block.text,
+        ...(block.text ? { rawText: block.text } : {}),
         sourceHash: hash(rawJson),
         idempotencyKey: `claude-code-transcript:${input.sessionId}:${input.componentId}:${stableItemId}`,
         canonicalItemKey: key,
@@ -280,6 +349,14 @@ export const adaptMessages = (input: {
         projectionVersion: "claude-code-transcript-v1",
         metadata: {
           actor: block.actor,
+          ...(blockIndex === blocks.length - 1 ? assistantMetadata : {}),
+          ...(!input.managed && block.transcriptType === "tool_result"
+            ? toolResultMetadata(
+                record(block.raw).is_error,
+                blocks.length === 1 ? envelope?.exitCode : undefined,
+                blocks.length === 1 && envelope?.interrupted
+              )
+            : {}),
           transcriptType: block.transcriptType,
           sourceRuntime: "claude-code",
           sourceComponentId: input.componentId,

@@ -638,6 +638,7 @@ const materializeTarget = async (
       source: antigravity
     };
     const { parserState } = parseAntigravityTranscriptSegment({
+      stateOnly: true,
       ...turn,
       absoluteStartOffset: proof.startOffset,
       lineIndexOffset: 0,
