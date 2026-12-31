@@ -207,17 +207,19 @@ export async function inspectGgufIndex(
     /audit = "koed-audit:([0-9a-f]{64}(?::[0-9]+){7})"/
   );
   if (!match) throw new MigrationBlocked(unavailable);
-  return describeGgufAudit(parseGgufAudit(match[1]!));
+  return describeGgufAudit(parseGgufAudit(match[1]!), history);
 }
 
 export async function inspectMixedIndex(
   paths: KoedServerPaths,
   root: string,
-  database: string
+  database: string,
+  target: "swift-mlx" | "llama-server"
 ) {
   const { mixedIndexAuditSql, parseGgufAudit } =
     await import("./gguf-index-audit.js");
-  const history = readLegacyGgufEvidence(paths.koedHome);
+  const history =
+    target === "swift-mlx" ? readLegacyGgufEvidence(paths.koedHome) : undefined;
   const result = await queryStoppedIndex(
     paths,
     root,
@@ -238,6 +240,7 @@ export async function inspectMixedIndex(
     authorityDigest: authority[1]!,
     indexDigest: fingerprint,
     coverage,
+    hasSignedObservation: !!history,
     ...(history?.work && history.database === match[1]
       ? { legacy: history.revision }
       : {})

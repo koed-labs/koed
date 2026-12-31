@@ -2572,6 +2572,7 @@ export const memoryEmbeddings = pgTable(
     embeddingModel: text("embedding_model").notNull(),
     modelArtifactHash: text("model_artifact_hash"),
     localProcessingContract: text("local_processing_contract"),
+    hostedUpstreamId: text("hosted_upstream_id"),
     pdsEmbeddingReceipt: jsonb("pds_embedding_receipt").$type<{
       artifactId: string;
       processingContract: string;

@@ -341,6 +341,11 @@ local Recall with a synthetic query vector under both rules. Only the rule
 with explicit work permission suppresses another job. Both rules leave the
 unstamped row ineligible for verified cross-runtime publication.
 
+The upgrade fixture also writes a Hosted Personal GGUF artifact through
+the current repository and removes the replication policy. Both the GGUF
+and mixed audits must reject that artifact while preserving the original
+local row, its vector bytes and its transaction IDs.
+
 The test compares GGUF result IDs before and after a blocked review,
 including a custom digest and a partially written source.
 Negative controls include shortened excerpts with valid hashes, damaged
@@ -417,7 +422,8 @@ KOED_LEGACY_RELEASE="$writer" MLX_SWITCH_TEST=gguf-metal node benchmarks/embeddi
 
 Only the first write uses the archived Worker handler and repository on
 the current schema. The real staged GGUF service supplies the vector.
-The parent process records its digest and signs it with a disposable key.
-The first review must block. Supplying the original observation permits
-a new review under the test policy. The other runs use current writers
+The first review must accept the unstamped GGUF source without a signed
+observation. Confirm that both switches retain it and that the Worker
+leaves its vector and missing processing contract unchanged.
+The other runs use current writers
 throughout. The separate upgrade fixture covers original database schemas.

@@ -1865,23 +1865,23 @@ koed runtime status --provider release --check-gguf-index --json
 Koed uses the bundled PostgreSQL executable in single-user mode with a
 read-only transaction. It opens no listener. PostgreSQL can write normal
 recovery and shutdown records. The report contains aggregate counts only.
-`eligible` counts sources passing the GGUF source checks. `blocked` counts
-sources with unverifiable history, unsupported contracts, invalid data or
-incomplete chunks. The offline check cannot verify encrypted source text.
-Team entries and live claims are reported separately.
-A successful exit means the inspection ran. It grants no switch approval.
+`eligible` includes both verified sources and compatible `historical` sources.
+Older versions of Koed did not record a processing contract. For a local
+switch, Koed accepts those GGUF embeddings when they match the bundled
+Qwen3 model and pass the source, chunk and vector checks. They stay
+searchable and count as completed work without re-embedding. A custom
+service that produced indistinguishable records receives the same treatment.
+This does not grant permission to transfer embeddings between devices.
 
-Older GGUF rows can retain the correct model digest and still lack evidence
-of the implementation that produced them. An external embedding service
-could have returned the same metadata. The check verifies that the ordered
-chunks cover the current source and that each input and vector matches its
-evidence. A historical observation can qualify a specific source for Recall
-while still leaving it ineligible for work reuse or transfer to another device.
+Koed records the origin of new Hosted Personal imports. These embeddings
+can still be used with their original model. They count as unsupported
+during a runtime switch because the local compatibility rule excludes
+hosted producers. Disabling replication preserves that origin.
 
-No historical signing authority is enabled in this release. Koed ignores
-local history files until a release trusts an original writer. Keep GGUF
-when the report shows unresolved history. Running the check leaves the
-original embeddings untouched and starts no embedding jobs.
+`blocked` counts unresolved history, unsupported settings, invalid data
+and incomplete chunks. The offline check cannot verify encrypted source
+text. Team entries and live claims are reported separately. A successful
+exit means the inspection ran. Review the switch before activating it.
 
 #### Review a switch between GGUF and MLX
 
@@ -1908,6 +1908,8 @@ fails, choose **Go back**. After confirmation, Desktop stops running
 services again and checks any memories processed while you were deciding.
 The switch can proceed if all memories pass and the database, permissions,
 work claims, runtime, processing policy and download requirements still match.
+When returning to GGUF, removing the last historical GGUF source during
+review does not by itself require another confirmation.
 If a cached model or runtime goes missing, Koed keeps the current selection
 and asks you to review any new download. Select **Check** to review the
 change again. Desktop checks the active backend on restart.
@@ -1931,8 +1933,8 @@ counts, cached assets, download size and required and available disk space.
 On a stopped installation, `currentPolicy: auto` describes the preference.
 Check the actual backend after startup.
 
-Historical sources with unverifiable settings, incomplete or
-unsupported sets, active device claims and Team embeddings block activation.
+An incompatible model or processing contract, invalid or incomplete sources,
+active device claims and Team embeddings block activation.
 If `allowed` is true, set `planId` to the returned value and confirm the
 same target.
 
@@ -1958,7 +1960,9 @@ receipts tied to an entire policy remain limited to that policy.
 If startup reports that Koed cannot verify mixed Recall or completed work,
 leave services stopped. Use the [CLI review](#review-a-switch-between-gguf-and-mlx)
 for the other engine. For example, from MLX, review `gguf-metal` or
-`gguf-cpu`. The review verifies the installed files and checks the
+`gguf-cpu`. GGUF can read its own compatible historical embeddings even
+if MLX loses permission to use them. GGUF still needs permission to use
+stored MLX embeddings. The review verifies the installed files and checks the
 original database with the current rules. Only confirm an allowed plan.
 The installer checks coverage again and runs the destination model before
 activation. If no destination qualifies, keep the installation intact and

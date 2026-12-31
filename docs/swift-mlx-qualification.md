@@ -401,9 +401,10 @@ unpublished events fail verification.
 
 A custom model digest remains detectable. A service override can leave
 exactly the same metadata and vector bytes as a default write. The tagged
-writers did not record independent proof of the service. An unstamped
-source without reliable history still blocks switching. No production
-authority is configured.
+writers did not record independent proof of the service. Local switches
+accept both cases when the stored GGUF format and source checks pass.
+The receipt records this exception without changing the vectors or
+granting transfer permissions. No production signing authority is required.
 
 In the fixture, a trusted observer signs a rule ID, the database identity
 and a list of source digests. Each digest covers the ordered set of row

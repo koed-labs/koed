@@ -182,7 +182,7 @@ export const runRuntimeCommand = async (
           ok: plan.allowed,
           message: plan.allowed
             ? [
-                `Switch from ${plan.current} (${plan.currentPolicy}) to ${plan.destination} and keep ${plan.coverage.verified} verified sources.`,
+                `Switch from ${plan.current} (${plan.currentPolicy}) to ${plan.destination} and keep ${plan.coverage.verified + plan.coverage.historical} compatible sources.`,
                 `Model ${plan.modelCached ? "cached" : "required"}, runtime ${plan.runtimeCached ? "cached" : "required"}. Download ${plan.downloadBytes} bytes. Allow ${plan.requiredFreeBytes} free bytes (${plan.availableFreeBytes} available).`,
                 `Confirm with --confirm-embedding-switch ${plan.destination}:${plan.planId}`
               ].join(" ")

@@ -440,7 +440,7 @@ describe("synthetic macOS release lifecycle", () => {
     const metal = vi.spyOn(validation, "validateMacGguf").mockResolvedValue();
     const coverage = {
       verified: 2,
-      historical: 0,
+      historical: 1,
       invalid: 0,
       unsupported: 0,
       incomplete: 0,
@@ -449,16 +449,23 @@ describe("synthetic macOS release lifecycle", () => {
     };
     let generation = 1;
     let authority = 1;
+    const audit = () => ({
+      database: "b".repeat(64),
+      indexDigest: nativeDigest(String(generation)),
+      authorityDigest: nativeDigest(String(authority)),
+      hasSignedObservation: false,
+      coverage
+    });
     const inspect = vi
       .spyOn(migration, "inspectMixedIndex")
-      .mockImplementation(async () => ({
-        database: "b".repeat(64),
-        indexDigest: nativeDigest(String(generation)),
-        authorityDigest: nativeDigest(String(authority)),
-        coverage
-      }));
+      .mockImplementation(async () => audit());
+    // A signed observation leaves any uncovered history ineligible for MLX.
+    inspect.mockResolvedValueOnce({ ...audit(), hasSignedObservation: true });
+    expect(await preview("mlx-metal")).toMatchObject({
+      allowed: false,
+      coverage: { historical: 1 }
+    });
     for (const reason of [
-      "historical",
       "unsupported",
       "invalid",
       "incomplete",
@@ -466,9 +473,7 @@ describe("synthetic macOS release lifecycle", () => {
       "claims"
     ] as const) {
       inspect.mockResolvedValueOnce({
-        database: "b".repeat(64),
-        indexDigest: "c".repeat(64),
-        authorityDigest: "e".repeat(64),
+        ...audit(),
         coverage: { ...coverage, [reason]: 1 }
       });
       expect(await preview("mlx-metal")).toMatchObject({
@@ -527,6 +532,18 @@ describe("synthetic macOS release lifecycle", () => {
       if (!updated.allowed) throw new Error(updated.reason);
       expect(updated.planId).not.toBe(desktop.planId);
       expect(updated.reviewKey).toBe(desktop.reviewKey);
+      // Desktop resumes indexing after review. Losing the last unstamped
+      // source changes the audited plan but no GGUF switch terms.
+      if (choice !== "mlx-metal") {
+        coverage.historical = 0;
+        generation++;
+        const removed = await management.previewSwitch(choice);
+        if (!removed.allowed) throw new Error(removed.reason);
+        expect(removed.planId).not.toBe(updated.planId);
+        expect(removed.reviewKey).toBe(updated.reviewKey);
+        coverage.historical = 1;
+        generation--;
+      }
       authority++;
       const changed = await management.previewSwitch(choice);
       if (!changed.allowed) throw new Error(changed.reason);
@@ -622,6 +639,12 @@ describe("synthetic macOS release lifecycle", () => {
         ),
         target: choice === "mlx-metal" ? "swift-mlx" : "llama-server"
       });
+      if (choice === "mlx-metal")
+        expect(selected().localRetrieval).toHaveProperty(
+          "legacyGguf",
+          "qwen3-0.6b-v1"
+        );
+      else expect(selected().localRetrieval).not.toHaveProperty("legacyGguf");
       expect(
         preferences.resolveKoedServerConfig(paths, environment, {
           strict: true
@@ -776,20 +799,20 @@ describe("synthetic macOS release lifecycle", () => {
       ).rejects.toThrow("mixed Recall");
       await expect(confirm(prior.planId)).rejects.toThrow("plan changed");
       expect(currentNativeId(paths)).toBe(installed.id);
+      expect(await preview(targetBackend)).toMatchObject({
+        allowed: true,
+        coverage: { historical: 1 }
+      });
     }
     inspect.mockResolvedValueOnce({
-      database: "d".repeat(64),
-      indexDigest: "c".repeat(64),
-      authorityDigest: "e".repeat(64),
-      coverage
+      ...audit(),
+      database: "d".repeat(64)
     });
     const foreign = await preview(targetBackend);
     if (foreign.allowed) throw new Error("Accepted another database");
     expect(foreign.reason).toContain("different database");
     inspect.mockResolvedValueOnce({
-      database: "b".repeat(64),
-      indexDigest: "c".repeat(64),
-      authorityDigest: "e".repeat(64),
+      ...audit(),
       coverage: { ...coverage, unsupported: 1 }
     });
     expect(await preview(targetBackend)).toMatchObject({
@@ -800,6 +823,7 @@ describe("synthetic macOS release lifecycle", () => {
     if (!recovery.allowed) throw new Error(recovery.reason);
     await confirm(recovery.planId);
     expect(selected().pin.recipeId).toBe(gguf.recipeId);
+    expect(selected().localRetrieval).not.toHaveProperty("legacyGguf");
     expect(resolveSelectedCoreForStart(paths, environment)).toBe(
       selected().root
     );
